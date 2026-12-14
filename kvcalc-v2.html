@@ -654,7 +654,9 @@ function compute(cfg){
     cand.conc = Math.min(cand.B_res, cand.slots) * cand.nInst;
     const better = !bestPlain
       || cand.conc > bestPlain.conc
-      || (cand.conc === bestPlain.conc && cand.shape.PP < bestPlain.shape.PP);
+      || (cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
+      || (cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
+          && cand.shape.PP < bestPlain.shape.PP);
     if(better) bestPlain = cand;
   }
 
@@ -704,7 +706,9 @@ function compute(cfg){
           ? throughputOf(perf, {inShare: 1, outShare: 0}, hit)
           : perf.decodeAggTps;
         const better = !best || conc > best.conc
-          || (conc === best.conc && shape.PP < best.shape.PP);
+          || (conc === best.conc && shape.gpus < best.shape.gpus)
+          || (conc === best.conc && shape.gpus === best.shape.gpus
+              && shape.PP < best.shape.PP);
         if(better) best = {shape, perf, cap, conc, slots};
       }
       return best;
