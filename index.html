@@ -600,17 +600,23 @@ function compute(cfg){
   /* ---------- 不分离：枚举 (TP,PP)，取每 GPU 吞吐最大 ---------- */
   let bestPlain = null;
   for(const shape of candidates){
-    const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, "plain");
+    // KV 容量只封顶「常驻批」，不限制排队：B_res = min(用户在途, 可驻留槽位)
+    const slots   = Math.max(0, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
+    const B_res   = Math.max(1, Math.min(B, slots));
+    const kvRes   = B_res * kvPerReq;
+    const perf    = instancePerf(g, cfg, tier, shape, kvTok, actBytes, B_res, kvRes, "plain");
     const tInst = throughputOf(perf, ratio, hit);
     const nInst = Math.floor(gpuTotal / shape.gpus);
     const total = nInst * tInst;
-    const cand  = {shape, perf, tInst, nInst, total, perGpu: total / gpuTotal};
+    const cand  = {shape, perf, tInst, nInst, total, perGpu: total / gpuTotal,
+                   B_res, slots, kvClamped: B_res < B};
     if(!bestPlain || cand.perGpu > bestPlain.perGpu) bestPlain = cand;
   }
 
   const nopd = {
     shape: bestPlain.shape, perf: bestPlain.perf,
     tInst: bestPlain.tInst, nInst: bestPlain.nInst,
+    bRes: bestPlain.B_res, slots: bestPlain.slots, kvClamped: bestPlain.kvClamped,
     totalTok: bestPlain.total,
     prefillTok: bestPlain.total * ratio.inShare * (1 - hit),
     hitTok:     bestPlain.total * ratio.inShare * hit,

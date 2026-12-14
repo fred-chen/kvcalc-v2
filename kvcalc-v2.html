@@ -199,7 +199,7 @@
         </div>
         <div class="row two">
           <div><label>单实例在途请求数</label><input type="number" id="inflight" value="4" min="1" max="512"></div>
-          <div><label>上下文平均长度 <span class="q">tok</span></label><input type="number" id="ctxLen" value="56000" min="256" max="4194304" step="256"></div>
+          
         </div>
         <div class="row two">
           <div><label>TP 覆盖 <span class="q">0=自动推荐</span></label><input type="number" id="tpForce" value="0" min="0" max="64"></div>
@@ -216,7 +216,8 @@
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
         <div class="row two">
-          <div><label>输入长度 <span class="q">tok</span></label><input type="number" id="inLen" value="56000" min="1" max="4194304"></div>
+          <div><label>上下文平均长度 <span class="q">tok</span></label><input type="number" id="ctxLen" value="56000" min="256" max="4194304" step="256"></div>
+        <div><label>输入长度 <span class="q">tok</span></label><input type="number" id="inLen" value="56000" min="1" max="4194304"></div>
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
         </div>
         <div class="row two">
@@ -410,7 +411,9 @@ function pb(v){   // 参数量：十亿 / 万亿
 /* ---------------- 读输入 ---------------- */
 function readCfg(){
   const num = (id, def) => {
-    const v = parseFloat($(id).value);
+    const el = $(id);
+    if(!el) return def;
+    const v = parseFloat(el.value);
     return isFinite(v) ? v : def;
   };
   return {
@@ -459,9 +462,11 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   const budget = g.mem * 1e9 * cfg.memUtil / 100;
   const minG   = Math.ceil((wBytes + kvBytes) / budget);
   const out = [];
+  if(cfg.tpForce && cfg.tpForce > tpMax) return out;   // 跨域 TP 直接判不可行
   for(const TP of [1, 2, 4, 8, 16, 32, 64]){
     if(TP > tpMax) break;
     if(cfg.tpForce && TP !== cfg.tpForce) continue;      // 手动覆盖
+    // 禁止跨域 TP：TP 必须装得进一个 NV 域，tpForce 越过域边界则整体不可行
     for(const PP of [1, 2, 3, 4, 6, 8, 12, 16]){
       if(cfg.ppForce && PP !== cfg.ppForce) continue;
       const G = TP * PP;
