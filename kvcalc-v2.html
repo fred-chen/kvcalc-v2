@@ -572,8 +572,13 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
   const idxEl  = (m.idxElem || 0);
   const totEl  = m.kvElem + idxEl;
-  const kvReadPerStep = B * (aCtx * kvTok * (m.kvElem / totEl) + ctx * kvTok * (idxEl / totEl));
-  const memBytesPerGpu = (actBytes + kvReadPerStep) / TPU;
+  // KV 的等效切分份数：MLA(kvh=1) 只按 PP 分层切，GQA 可再按 min(TP,kvh) 切
+  const kvShard    = PP * Math.min(TP, (m.kvh || 1));
+  const mbs        = Math.min(B, PP);              // 填满 PP 流水所需的 microbatch 数
+  const s          = B / mbs;                      // 每个 microbatch 的请求数
+  const kvRead1    = aCtx * kvTok * (m.kvElem / totEl) + ctx * kvTok * (idxEl / totEl);
+  const kvReadPerStep = s * kvRead1;               // 单个 microbatch 的 KV 读取量
+  const memBytesPerGpu = actBytes / TPU + kvReadPerStep / kvShard;
   const memStepUs      = memBytesPerGpu / bwBytes * 1e6;
   const flopPerStep    = B * (2 * m.active * 1e9
                          + 2 * m.attnLayers * m.heads * m.attnDim * aCtx);
@@ -589,8 +594,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const stepUs = Math.max(memStepUs, flopStepUs) + commUs;
   // PP 流水：B 条请求 = B 个 microbatch，处理完 B 个 token 需 (B+PP−1) × 单级时间
   // → 单流速率 = 1/((B+PP−1)×step)，聚合 = B×单流。原公式乘 etaPP 会放大 B 倍
-  const mbs = Math.min(B, PP);                      // 填满 PP 流水所需的 microbatch 数
-  const decodePerStream = 1e6 / Math.max(1e-6, stepUs * (mbs + PP - 1))
+  // 单请求每 token 要穿过 PP 个 stage → 时间 = PP × 单级时间（与 B 无关）
+  const decodePerStream = 1e6 / Math.max(1e-6, stepUs * PP)
                         * etaDecEff * etaBal * etaPPx * etaPD;
 
   /* ITL P99：混合部署时 prefill chunk 会插入 decode step，把单流 ITL 拉长。
