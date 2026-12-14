@@ -719,8 +719,10 @@ function compute(cfg){
         if(kind === "P"){
           const p0 = instancePerf(g, cfg, tier, shape, kvTok, actBytes, 1, kvInst, "pd");
           const pcap = throughputOf(p0, {inShare: 1, outShare: 0}, hit);   // 该实例 prefill tok/s
+          // pcap 已是「总 token/s」口径（内含 ÷(1−hit)），分母用 inLen 即可；
+          // 再乘 (1−hit) 会把命中折扣算两遍，PD 并发被高估 1/(1−hit)
           conc = Math.max(1, Math.floor(pcap * (cfg.ttftTarget / 1000)
-                                       / Math.max(1, cfg.inLen * (1 - hit))));
+                                       / Math.max(1, cfg.inLen)));
         } else {
           let b = 1;
           for(let k = 1; k <= Math.min(slots, 4096); k++){
