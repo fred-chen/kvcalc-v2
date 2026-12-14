@@ -21,14 +21,21 @@
     font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",
          "Hiragino Sans GB","Microsoft YaHei",sans-serif;
   }
-  /* 左右两栏各自独立滚动：整页定高，栏内 overflow-y:auto */
+  /* 左右两栏各自独立滚动：html/body 定高，两栏内部滚动 */
+  html,body{height:100%}
+  body{overflow:hidden}
   .app{display:grid;grid-template-columns:420px minmax(0,1fr);
        grid-template-rows:auto minmax(0,1fr);gap:18px;box-sizing:border-box;
-       height:100vh;overflow:hidden;padding:18px;
+       height:100%;overflow:hidden;padding:18px;
        max-width:1680px;margin:0 auto;align-items:stretch}
-  .app>.panel,.app>.results{min-height:0;overflow-y:auto;overscroll-behavior:contain;
-       scrollbar-width:thin;padding-right:4px}
+  .app>.panel,.app>.results{
+       min-height:0;height:100%;overflow-y:auto;overflow-x:hidden;
+       scrollbar-width:thin;scrollbar-gutter:stable;padding-right:4px}
+  .app>.panel::-webkit-scrollbar,.app>.results::-webkit-scrollbar{width:8px}
+  .app>.panel::-webkit-scrollbar-thumb,.app>.results::-webkit-scrollbar-thumb{
+       background:#c7d0dd;border-radius:4px}
   @media (max-width:1080px){
+    body{overflow:auto}
     .app{grid-template-columns:1fr;height:auto;overflow:visible;grid-template-rows:auto}
     .app>.panel,.app>.results{overflow:visible;height:auto}
   }
