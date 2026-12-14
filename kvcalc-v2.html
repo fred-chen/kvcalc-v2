@@ -404,6 +404,10 @@ function fmt(v, d = 1){
   if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
   return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
 }
+function nodesOf(gpus, perNode){
+  const n = gpus / Math.max(1, perNode);
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
 function bytes(v){
   if(v == null || !isFinite(v)) return "–";
   const a = Math.abs(v);
@@ -905,6 +909,7 @@ function renderDeploy(r){
       <span class="plan-cfg">
         <span>并行切分<b>${shapeLabel(shape)}</b></span>
         <span>每实例<b>${shape.gpus}</b>GPU</span>
+        <span>跨<b>${nodesOf(shape.gpus, cfg.gpuPerNode)}</b>节点</span>
         <span>实例数<b>${n.nInst}</b></span>
         <span>${n.gpusIdle > 0 ? "空闲<b>" + n.gpusIdle + "</b>GPU" : "GPU<b>全用满</b>"}</span>
       </span>
@@ -951,8 +956,8 @@ function renderDeploy(r){
       <span class="plan-mode">PD 分离</span>
       <span class="plan-arrow">▸</span>
       <span class="plan-cfg">
-        <span>P<b>${best ? best.nP : 0}</b>实例 ×<b>${pShape.gpus}</b>GPU</span>
-        <span>D<b>${best ? best.nD : 0}</b>实例 ×<b>${dShape.gpus}</b>GPU</span>
+        <span>P<b>${best ? best.nP : 0}</b>实例 ×<b>${pShape.gpus}</b>GPU（<b>${nodesOf(pShape.gpus, cfg.gpuPerNode)}</b>节点）</span>
+        <span>D<b>${best ? best.nD : 0}</b>实例 ×<b>${dShape.gpus}</b>GPU（<b>${nodesOf(dShape.gpus, cfg.gpuPerNode)}</b>节点）</span>
         <span>配比 P:D<b>${ratioPD}</b></span>
         <span>${best && best.gpusIdle > 0 ? "空闲<b>" + best.gpusIdle + "</b>GPU" : "GPU<b>全用满</b>"}</span>
       </span>
