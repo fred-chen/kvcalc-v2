@@ -222,7 +222,6 @@
           <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="30" min="0.1" max="1000" step="0.1"></div>
         </div>
         <div class="row two">
-          <div><label>KV 保留窗口 <span class="q">小时</span></label><input type="number" id="retainH" value="168" min="0.1" max="8760" step="0.5"></div>
           <div><label>场景命中率 <span class="q">%</span></label><input type="number" id="hitRate" value="85" min="0" max="100"></div>
         </div>
         <div class="row two">
@@ -436,7 +435,6 @@ function readCfg(){
     outLen: Math.max(1, Math.round(num("outLen", 700))),
     ttftTarget: Math.max(1, num("ttftTarget", 3000)),
     tpsTarget: Math.max(0.1, num("tpsTarget", 30)),
-    retainH: Math.max(0.1, num("retainH", 168)),
     hitRate: clamp(num("hitRate", 85), 0, 100),
     busyFrom: clamp(num("busyFrom", 10), 0, 24),
     busyTo: clamp(num("busyTo", 17), 0, 24),
@@ -715,17 +713,15 @@ function compute(cfg){
 
   const reqPerSec  = activeTok && cfg.outLen > 0
     ? activeTok * ratio.outShare / cfg.outLen : 0;
-  const needReqs   = reqPerSec * cfg.retainH * 3600;
-  const needTokens = needReqs * cfg.ctxLen;
+  // 纯 HBM 口径：命中能力由「能装下多少个请求的 KV」决定，不再按时间窗口反推需求
   const freeTokens = Math.max(0, freeHbm) / Math.max(1, kvTok);
   const canHoldReqs = freeTokens / Math.max(1, cfg.ctxLen);
 
   const hbm = {
     hbmTotal, wCluster, kvInFlight, freeHbm, insts,
-    freeTokens, canHoldReqs, needReqs, needTokens, reqPerSec,
+    freeTokens, canHoldReqs, reqPerSec,
     coverHours: canHoldReqs / Math.max(1e-9, reqPerSec) / 3600,
-    targetHours: cfg.retainH,
-    fits: freeHbm > 0 && freeTokens >= needTokens,
+    fits: freeHbm > 0,
     wShare: wCluster / hbmTotal,
     kvShare: kvInFlight / hbmTotal
   };
@@ -1095,20 +1091,19 @@ function renderHbm(r){
           <td class="num">${(Math.max(0, b.freeHbm) / b.hbmTotal * 100).toFixed(0)}%</td></tr>
       <tr><td>可缓存请求数</td><td>余量 ÷ 单请求 KV</td>
           <td class="num">${fmt(Math.max(0, b.canHoldReqs), 0)} 个</td><td class="num">—</td></tr>
-      <tr><td>命中率所需常驻</td>
-          <td>到达 ${fmt(b.reqPerSec, 2)} req/s × ${fmt(cfg.retainH, 1)} h = ${fmt(b.needReqs, 0)} 个请求</td>
-          <td class="num">${bytes(b.needTokens * r.kvTok)}</td><td class="num">—</td></tr>
+      <tr><td>按到达速率可覆盖</td>
+          <td>可缓存条数 ÷ 到达 ${fmt(b.reqPerSec, 2)} req/s</td>
+          <td class="num">${fmt(b.coverHours, 2)} 小时</td><td class="num">—</td></tr>
     </tbody>
   </table>
   <div class="note">
     ${b.fits
-      ? `HBM 容量够用：剩余 ${bytes(Math.max(0, b.freeHbm))} 可缓存 ${fmt(Math.max(0, b.canHoldReqs), 0)} 个请求的 KV，
-         覆盖 ${fmt(b.needReqs, 0)} 个请求的命中窗口需求。`
+      ? `HBM 剩余 ${bytes(Math.max(0, b.freeHbm))}，可缓存 ${fmt(Math.max(0, b.canHoldReqs), 0)} 个请求的 KV，
+         按当前到达速率可覆盖 ${fmt(b.coverHours, 2)} 小时。`
       : `<span style="color:var(--warn);font-weight:700">
-         HBM 装不下：${fmt(cfg.retainH, 1)} h 窗口按当前到达速率需要 ${fmt(b.needReqs, 0)} 个请求的 KV，
-         但 HBM 只剩 ${fmt(Math.max(0, b.canHoldReqs), 0)} 个请求的空间（最多覆盖 ${fmt(b.coverHours, 2)} 小时）。</span>
+         HBM 已无余量可做前缀缓存：权重 ${bytes(b.wCluster)} + 在途 KV ${bytes(b.kvInFlight)} 已占满。</span>
          <br>本版只算 HBM，缺口要靠 L2 缓存 / RDMA 内存池 / offload 存储兜住 —— 这些在下一版「KV 缓存设备」输入节里接入。
-         眼下可先调：缩短保留窗口、降低命中率、加节点，或提高 KV 量化档位。`}
+         眼下可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
   </div>`;
 }
 
@@ -1245,7 +1240,7 @@ function init(){
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
                "wq","kq","inflight","ctxLen","inLen","outLen","ttftTarget","tpsTarget",
-               "retainH","hitRate","busyFrom","busyTo","busyLoad","idleLoad"];
+               "hitRate","busyFrom","busyTo","busyLoad","idleLoad"];
   for(const id of ids){
     $(id).addEventListener("input", render);
     $(id).addEventListener("change", render);
