@@ -330,7 +330,7 @@ const MODELS = {
     n:"Qwen3.8-2.4T-A95B", id:"Qwen/Qwen3.8-2.4T-A95B",
     total:2440, active:95, ctx:262144, layers:92,
     kvElem:47104, idxElem:0, fixedElem:149.2e6,
-    attnLayers:23, heads:4, qheads:64, attnDim:512, topk:0,
+    attnLayers:23, kvh:4, heads:4, qheads:64, attnDim:512, topk:0,
     arch:"23 层全注意力(GQA 4KV×256) + 69 层线性注意力",
     src:"模型卡 2.4T / A95B（10 路由 + 1 共享）；HF 权重 4892GB(BF16)"
   },
@@ -338,7 +338,7 @@ const MODELS = {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
     total:756, active:45, ctx:1048576, layers:78,
     kvElem:44928, idxElem:2688, fixedElem:0,
-    attnLayers:78, heads:64, qheads:64, attnDim:512, topk:2048,
+    attnLayers:78, kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048)",
     src:"HF 权重 755.6GB(FP8)；激活参数按 config 估算"
   },
@@ -346,7 +346,7 @@ const MODELS = {
     n:"GLM-5.3-Flash", id:"zai-org/GLM-5.3-Flash",
     total:320, active:18, ctx:1048576, layers:45,
     kvElem:5632, idxElem:5760, fixedElem:35.6e6,
-    attnLayers:11, heads:64, qheads:64, attnDim:512, topk:2048,
+    attnLayers:11, kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"11 层 MLA + 34 层 KDA 线性注意力",
     src:"模型卡 320B / 18B；HF 权重 328GB(FP8)"
   },
@@ -354,7 +354,7 @@ const MODELS = {
     n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
     total:519, active:24, ctx:1048576, layers:40,
     kvElem:1280, idxElem:320, fixedElem:0,
-    attnLayers:40, heads:64, qheads:64, attnDim:1024, topk:512,
+    attnLayers:40, kvh:1, heads:64, qheads:64, attnDim:1024, topk:512,
     arch:"共享 KV 池：仅 4 源层按 2/2/2/1 压缩 → 2.5×512 元素/token",
     src:"config 估算 519B；HF 权重 510GB（FP8 + FP4 专家）"
   },
@@ -362,7 +362,7 @@ const MODELS = {
     n:"Qwen3.8-27B（标定用 · ai4090）", id:"（本机实测口径）",
     total:27.8, active:27.3, ctx:262144, layers:64,
     kvElem:32768, idxElem:0, fixedElem:80.6e6,
-    attnLayers:16, heads:4, qheads:64, attnDim:512, topk:0,
+    attnLayers:16, kvh:4, heads:4, qheads:64, attnDim:512, topk:0,
     arch:"16 层全注意力(GQA 4KV×256) + 48 层线性注意力",
     src:"ai4090 实测：KV 17.2KiB/token/rank(FP8)、prefill 5170 tok/s、decode 85 tok/s/流"
   },
@@ -370,7 +370,7 @@ const MODELS = {
     n:"Kimi-K3.1-Pro", id:"moonshotai/Kimi-K3.1-Pro",
     total:2800, active:104, ctx:1048576, layers:93,
     kvElem:13824, idxElem:3072, fixedElem:116.2e6,
-    attnLayers:24, heads:96, qheads:96, attnDim:256, topk:2048,
+    attnLayers:24, kvh:1, heads:96, qheads:96, attnDim:256, topk:2048,
     arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
     src:"模型卡 2.8T / 104B；HF 权重 1561GB(MXFP4 专家)"
   }
@@ -607,7 +607,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
     memStepUs, flopStepUs, commUs, stepUs, aCtx,
     etaTP, etaPP, etaDecEff, etaPD, pressure, nodesSpanned, TPU,
     // 一个请求要顺序穿过 PP 级：TTFT 按 (PP−1) × 单级处理 inLen 的时间累加
-    handoffMs: (PP - 1) * (cfg.inLen / Math.max(1, prefillTps)) * 1000,
+    handoffMs: 0,   // prefillTps 已含 etaPP 流水填充；再加 (PP−1)×单级时间是重复计数
     etaBal
   };
 }
@@ -673,7 +673,9 @@ function compute(cfg){
   let bestPlain = null;
   for(const shape of candidates){
     // 并发数 B 是输出：在该形状的 KV 槽位与两条 SLA 约束下，取最大可行批
-    const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
+    const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes)
+                                  * (shape.PP * Math.min(shape.TP, m.kvh || 1))
+                                  / (shape.gpus * Math.max(1, kvPerReq))));
     let Bsla = 1, perfSla = null;
     for(let b = 1; b <= Math.min(slots, 4096); b++){
       const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
@@ -730,7 +732,9 @@ function compute(cfg){
     const pickSide = (kind, kvInst) => {
       let best = null;
       for(const shape of shapeCandidates(g, cfg, wBytes, kvInst, gpuTotal)){
-        const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
+        const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes)
+                                  * (shape.PP * Math.min(shape.TP, m.kvh || 1))
+                                  / (shape.gpus * Math.max(1, kvPerReq))));
         let conc;
         if(kind === "P"){
           const p0 = instancePerf(g, cfg, tier, shape, kvTok, actBytes, 1, kvInst, "pd");
@@ -814,7 +818,7 @@ function compute(cfg){
   const weighted  = (busyHours * cfg.busyLoad + idleHours * cfg.idleLoad) / 24 / 100;
   const busyIdle = {
     busyHours, idleHours, weighted,
-    busyTok: activeTok,
+    busyTok: activeTok * cfg.busyLoad / 100,
     idleTok: activeTok * cfg.idleLoad / 100,
     avgTok:  activeTok * weighted
   };
