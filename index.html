@@ -84,6 +84,17 @@
   .pill.on{border-color:var(--brand);background:var(--brand-soft);
     color:var(--brand);font-weight:600}
   .pill.red{border-color:var(--warn-line);background:var(--warn-bg);
+  /* 部署方案：左边是"选了哪种形态"，右边是一个整体的配置组 */
+  .plan-mode{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:750;
+    color:#fff;background:var(--brand);padding:4px 11px 4px 10px;border-radius:7px}
+  .plan-mode::after{content:"方案";font-weight:600;opacity:.8;font-size:9.5px;
+    padding-left:6px;border-left:1px solid rgba(255,255,255,.35)}
+  .plan-arrow{color:#98a2b3;font-size:11px;margin:0 1px}
+  .plan-cfg{display:inline-flex;align-items:center;border:1px solid var(--line);
+    border-radius:8px;background:#fbfcfe;overflow:hidden}
+  .plan-cfg>span{padding:4px 10px;font-size:11.5px;color:var(--dim);border-left:1px solid var(--line)}
+  .plan-cfg>span:first-child{border-left:0}
+  .plan-cfg b{color:var(--ink);font-weight:700;font-family:var(--mono);font-size:12px;margin-left:2px}
     color:var(--warn);font-weight:700}
 
   .alerts{padding:0 16px}
@@ -877,11 +888,14 @@ function renderDeploy(r){
     return `
     <div class="t">
       <h3>推荐部署方案</h3>
-      <span class="pill on">不分离（一体化实例）</span>
-      <span class="pill">实例 ${shapeLabel(shape)}</span>
-      <span class="pill">每实例 ${shape.gpus} GPU</span>
-      <span class="pill">实例数 ${n.nInst}</span>
-      <span class="pill">${n.gpusIdle > 0 ? "空闲 " + n.gpusIdle + " GPU" : "GPU 全用满"}</span>
+      <span class="plan-mode">不分离 · 一体化实例</span>
+      <span class="plan-arrow">▸</span>
+      <span class="plan-cfg">
+        <span>并行切分<b>${shapeLabel(shape)}</b></span>
+        <span>每实例<b>${shape.gpus}</b>GPU</span>
+        <span>实例数<b>${n.nInst}</b></span>
+        <span>${n.gpusIdle > 0 ? "空闲<b>" + n.gpusIdle + "</b>GPU" : "GPU<b>全用满</b>"}</span>
+      </span>
     </div>
     <div class="kpis">
       <div class="kpi"><div class="k">集群总吞吐</div>
@@ -922,11 +936,14 @@ function renderDeploy(r){
   return `
     <div class="t">
       <h3>推荐部署方案</h3>
-      <span class="pill on">PD 分离</span>
-      <span class="pill">P ${best ? best.nP : 0} 实例 × ${pShape.gpus} GPU</span>
-      <span class="pill">D ${best ? best.nD : 0} 实例 × ${dShape.gpus} GPU</span>
-      <span class="pill">配比 P:D ≈ ${ratioPD}</span>
-      <span class="pill">${best && best.gpusIdle > 0 ? "空闲 " + best.gpusIdle + " GPU" : "GPU 全用满"}</span>
+      <span class="plan-mode">PD 分离</span>
+      <span class="plan-arrow">▸</span>
+      <span class="plan-cfg">
+        <span>P<b>${best ? best.nP : 0}</b>实例 ×<b>${pShape.gpus}</b>GPU</span>
+        <span>D<b>${best ? best.nD : 0}</b>实例 ×<b>${dShape.gpus}</b>GPU</span>
+        <span>配比 P:D<b>${ratioPD}</b></span>
+        <span>${best && best.gpusIdle > 0 ? "空闲<b>" + best.gpusIdle + "</b>GPU" : "GPU<b>全用满</b>"}</span>
+      </span>
     </div>
     <div class="kpis">
       <div class="kpi"><div class="k">集群总吞吐</div>
