@@ -161,13 +161,13 @@
         <div class="gpuSpec" id="gpuSpec"></div>
         <div class="row two">
           <div><label>单节点 GPU 数</label><input type="number" id="gpuPerNode" value="8" min="1" max="32"></div>
-          <div><label>计算节点总数</label><input type="number" id="nodes" value="8" min="1" max="4096"></div>
+          <div><label>计算节点总数</label><input type="number" id="nodes" value="128" min="1" max="4096"></div>
         </div>
         <div class="row two">
           <div><label>每 NV 域节点数 <span class="q">（域内≈NVLink）</span></label>
-            <input type="number" id="nodesPerDomain" value="2" min="1" max="64"></div>
+            <input type="number" id="nodesPerDomain" value="32" min="1" max="64"></div>
           <div><label>RDMA 点到点带宽 <span class="q">GB/s</span></label>
-            <input type="number" id="rdmaBW" value="50" min="1" max="3200" step="0.1"></div>
+            <input type="number" id="rdmaBW" value="80" min="1" max="3200" step="0.1"></div>
         </div>
         <div class="row two">
           <div><label>域内互联带宽 <span class="q">GB/s / GPU</span></label>
@@ -419,9 +419,9 @@ function readCfg(){
   return {
     gpu: $("gpu").value,
     gpuPerNode: Math.max(1, Math.round(num("gpuPerNode", 8))),
-    nodes: Math.max(1, Math.round(num("nodes", 8))),
-    nodesPerDomain: Math.max(1, Math.round(num("nodesPerDomain", 2))),
-    rdmaBW: Math.max(0.1, num("rdmaBW", 50)),
+    nodes: Math.max(1, Math.round(num("nodes", 128))),
+    nodesPerDomain: Math.max(1, Math.round(num("nodesPerDomain", 32))),
+    rdmaBW: Math.max(0.1, num("rdmaBW", 80)),
     nvBW: Math.max(0.1, num("nvBW", 900)),
     memUtil: clamp(num("memUtil", 90), 30, 99),
     model: $("model").value,
