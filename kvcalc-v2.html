@@ -648,11 +648,11 @@ function compute(cfg){
     const cand  = {shape, perf, tInst, nInst, total, perGpu: total / gpuTotal,
                    B_res: (perfSla ? Bsla : 1), slots, kvClamped: (perfSla ? Bsla : 1) >= slots,
                    slaOk: !!perfSla};
-    // 切分优先级：先 TP、后 PP —— PP 级数越小越好，同 PP 时比每 GPU 吞吐。
-    // 只有在 TP 打满 NV 域上限仍装不下时，才会出现 PP>1 的候选。
+    // 唯一标准：SLA 达标前提下总并发请求数最大
+    cand.conc = Math.min(cand.B_res, cand.slots) * cand.nInst;
     const better = !bestPlain
-      || cand.shape.PP < bestPlain.shape.PP
-      || (cand.shape.PP === bestPlain.shape.PP && cand.perGpu > bestPlain.perGpu);
+      || cand.conc > bestPlain.conc
+      || (cand.conc === bestPlain.conc && cand.shape.PP < bestPlain.shape.PP);
     if(better) bestPlain = cand;
   }
 
@@ -676,17 +676,34 @@ function compute(cfg){
   /* ---------- PD 分离：P、D 各自持有完整权重 ---------- */
   let pd = null;
   if(cfg.pd){
+    // 每个池的「能在 SLA 内同时服务多少条请求」：
+    //   P 池不驻留 KV，上限 = TTFT 窗口内能 prefill 完的请求数
+    //   D 池驻留全部 KV，上限 = min(HBM 槽位, decode 单流仍达标的批)
     const pickSide = (kind, kvInst) => {
       let best = null;
       for(const shape of shapeCandidates(g, cfg, wBytes, kvInst, gpuTotal)){
-        const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInst, "pd");
+        const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
+        let conc;
+        if(kind === "P"){
+          const p0 = instancePerf(g, cfg, tier, shape, kvTok, actBytes, 1, kvInst, "pd");
+          const pcap = throughputOf(p0, {inShare: 1, outShare: 0}, hit);   // 该实例 prefill tok/s
+          conc = Math.max(1, Math.floor(pcap * (cfg.ttftTarget / 1000)
+                                       / Math.max(1, cfg.inLen * (1 - hit))));
+        } else {
+          let b = 1;
+          for(let k = 1; k <= Math.min(slots, 256); k++){
+            const pk = instancePerf(g, cfg, tier, shape, kvTok, actBytes, k, k * kvPerReq, "pd");
+            if(pk.decodePerStream >= cfg.tpsTarget) b = k;
+          }
+          conc = Math.min(slots, b);
+        }
+        const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, conc, conc * kvPerReq, "pd");
         const cap  = kind === "P"
           ? throughputOf(perf, {inShare: 1, outShare: 0}, hit)
           : perf.decodeAggTps;
-        const perGpu = cap / shape.gpus;
-        const better = !best || shape.PP < best.shape.PP
-          || (shape.PP === best.shape.PP && perGpu > best.perGpu);
-        if(better) best = {shape, perf, cap, perGpu};
+        const better = !best || conc > best.conc
+          || (conc === best.conc && shape.PP < best.shape.PP);
+        if(better) best = {shape, perf, cap, conc, slots};
       }
       return best;
     };
@@ -705,8 +722,9 @@ function compute(cfg){
       const evalAt = (nP) => {
         const nD = Math.floor((gpuTotal - nP * pGpus) / dGpus);
         if(nD < 0) return null;
+        const conc = Math.min(nP * pBest.conc, nD * dBest.conc);
         const tot = Math.min((nP * pIn) / ratio.inShare, (nD * dOut) / ratio.outShare);
-        return {nP, nD, P: nP * pIn, D: nD * dOut, tot,
+        return {nP, nD, P: nP * pIn, D: nD * dOut, tot, conc,
                 prefillTok: tot * ratio.inShare, decodeTok: tot * ratio.outShare,
                 gpusUsed: nP * pGpus + nD * dGpus,
                 gpusIdle: gpuTotal - (nP * pGpus + nD * dGpus)};
@@ -714,12 +732,12 @@ function compute(cfg){
       const step = Math.max(1, Math.floor(maxP / 400));
       for(let nP = 0; nP <= maxP; nP += step){
         const c = evalAt(nP);
-        if(c && (!best || c.tot > best.tot)) best = c;
+        if(c && (!best || c.conc > best.conc)) best = c;
       }
       if(best){
         for(let nP = Math.max(0, best.nP - 3); nP <= Math.min(maxP, best.nP + 3); nP++){
           const c = evalAt(nP);
-          if(c && c.tot > best.tot) best = c;
+          if(c && c.conc > best.conc) best = c;
         }
       }
       const kvReqBytes = cfg.inLen * kvTok;
