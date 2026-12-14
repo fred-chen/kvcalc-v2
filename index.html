@@ -1001,6 +1001,9 @@ function renderDeploy(r){
       <div class="kpi"><div class="k">集群总吞吐</div>
         <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（命中复用不计入）</div></div>
+      <div class="kpi"><div class="k">可支持并发用户数</div>
+        <div class="v">${fmt(best ? best.conc : 0, 0)}<span class="u">请求</span></div>
+        <div class="s">P 池 ${best ? best.nP : 0} 实例 ×${pShape.gpus}卡｜D 池 ${best ? best.nD : 0} 实例 ×${dShape.gpus}卡</div></div>
       <div class="kpi"><div class="k">P 集群 prefill</div>
         <div class="v">${fmt(best ? best.prefillTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">只算未命中部分</div></div>
