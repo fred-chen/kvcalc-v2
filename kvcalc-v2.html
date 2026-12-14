@@ -599,16 +599,24 @@ function compute(cfg){
   /* ---------- 不分离：枚举 (TP,PP)，取每 GPU 吞吐最大 ---------- */
   let bestPlain = null;
   for(const shape of candidates){
-    // KV 容量只封顶「常驻批」，不限制排队：B_res = min(用户在途, 可驻留槽位)
-    const slots   = Math.max(0, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
-    const B_res   = Math.max(1, Math.min(B, slots));
-    const kvRes   = B_res * kvPerReq;
-    const perf    = instancePerf(g, cfg, tier, shape, kvTok, actBytes, B_res, kvRes, "plain");
+    // 并发数 B 是输出：在该形状的 KV 槽位与两条 SLA 约束下，取最大可行批
+    const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
+    let Bsla = 1, perfSla = null;
+    for(let b = 1; b <= Math.min(slots, 256); b++){
+      const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
+      const ttft = ttftOf(cfg, perf, hit, 0);
+      // decode 单流随 B 先升后降（PP 填充率随 B 上升），不能提前 break，要全扫取最大可行 B
+      if(ttft.ttftBatch <= cfg.ttftTarget && perf.decodePerStream >= cfg.tpsTarget){
+        Bsla = b; perfSla = perf;
+      }
+    }
+    const perf = perfSla || instancePerf(g, cfg, tier, shape, kvTok, actBytes, 1, kvPerReq, "plain");
     const tInst = throughputOf(perf, ratio, hit);
     const nInst = Math.floor(gpuTotal / shape.gpus);
     const total = nInst * tInst;
     const cand  = {shape, perf, tInst, nInst, total, perGpu: total / gpuTotal,
-                   B_res, slots, kvClamped: B_res < B};
+                   B_res: (perfSla ? Bsla : 1), slots, kvClamped: (perfSla ? Bsla : 1) >= slots,
+                   slaOk: !!perfSla};
     if(!bestPlain || cand.perGpu > bestPlain.perGpu) bestPlain = cand;
   }
 
