@@ -216,7 +216,8 @@
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
         <div class="row two">
-          <div><label>输入长度 <span class="q">tok</span></label><input type="number" id="inLen" value="56000" min="1" max="4194304"></div>
+          <div><label>上下文平均长度 <span class="q">tok</span></label><input type="number" id="ctxLen" value="56000" min="256" max="4194304" step="256"></div>
+        <div><label>输入长度 <span class="q">tok</span></label><input type="number" id="inLen" value="56000" min="1" max="4194304"></div>
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
         </div>
         <div class="row two">
