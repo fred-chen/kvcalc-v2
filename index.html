@@ -313,7 +313,7 @@ const MODELS = {
     n:"Qwen3.8-2.4T-A95B", id:"Qwen/Qwen3.8-2.4T-A95B",
     total:2440, active:95, ctx:262144, layers:92,
     kvElem:47104, idxElem:0, fixedElem:149.2e6,
-    attnLayers:23, heads:4, attnDim:512, topk:0,
+    attnLayers:23, heads:4, qheads:64, attnDim:512, topk:0,
     arch:"23 层全注意力(GQA 4KV×256) + 69 层线性注意力",
     src:"模型卡 2.4T / A95B（10 路由 + 1 共享）；HF 权重 4892GB(BF16)"
   },
@@ -321,7 +321,7 @@ const MODELS = {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
     total:756, active:45, ctx:1048576, layers:78,
     kvElem:44928, idxElem:2688, fixedElem:0,
-    attnLayers:78, heads:64, attnDim:512, topk:2048,
+    attnLayers:78, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048)",
     src:"HF 权重 755.6GB(FP8)；激活参数按 config 估算"
   },
@@ -329,7 +329,7 @@ const MODELS = {
     n:"GLM-5.3-Flash", id:"zai-org/GLM-5.3-Flash",
     total:320, active:18, ctx:1048576, layers:45,
     kvElem:5632, idxElem:5760, fixedElem:35.6e6,
-    attnLayers:11, heads:64, attnDim:512, topk:2048,
+    attnLayers:11, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"11 层 MLA + 34 层 KDA 线性注意力",
     src:"模型卡 320B / 18B；HF 权重 328GB(FP8)"
   },
@@ -337,7 +337,7 @@ const MODELS = {
     n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
     total:519, active:24, ctx:1048576, layers:40,
     kvElem:1280, idxElem:320, fixedElem:0,
-    attnLayers:40, heads:64, attnDim:1024, topk:512,
+    attnLayers:40, heads:64, qheads:64, attnDim:1024, topk:512,
     arch:"共享 KV 池：仅 4 源层按 2/2/2/1 压缩 → 2.5×512 元素/token",
     src:"config 估算 519B；HF 权重 510GB（FP8 + FP4 专家）"
   },
@@ -345,7 +345,7 @@ const MODELS = {
     n:"Qwen3.8-27B（标定用 · ai4090）", id:"（本机实测口径）",
     total:27.8, active:27.3, ctx:262144, layers:64,
     kvElem:32768, idxElem:0, fixedElem:80.6e6,
-    attnLayers:16, heads:4, attnDim:512, topk:0,
+    attnLayers:16, heads:4, qheads:64, attnDim:512, topk:0,
     arch:"16 层全注意力(GQA 4KV×256) + 48 层线性注意力",
     src:"ai4090 实测：KV 17.2KiB/token/rank(FP8)、prefill 5170 tok/s、decode 85 tok/s/流"
   },
@@ -353,7 +353,7 @@ const MODELS = {
     n:"Kimi-K3.1-Pro", id:"moonshotai/Kimi-K3.1-Pro",
     total:2800, active:104, ctx:1048576, layers:93,
     kvElem:13824, idxElem:3072, fixedElem:116.2e6,
-    attnLayers:24, heads:96, attnDim:256, topk:2048,
+    attnLayers:24, heads:96, qheads:96, attnDim:256, topk:2048,
     arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
     src:"模型卡 2.8T / 104B；HF 权重 1561GB(MXFP4 专家)"
   }
@@ -390,7 +390,8 @@ const CAL = {
   spExp: 0.80,          // MoE 稀疏度对 decode 效率的幂律指数（见口径说明）
   pdHandoffMs: 25,      // PD 分离：RDMA KV 交接 + 远端建请求固定开销
   pdSlack: 0.88,        // PD 分离：跨节点协同吞吐折损
-  overHead: 0.05        // 权重之外的运行时显存（CUDA graph / workspace）
+  overHead: 0.05,       // 权重之外的运行时显存（CUDA graph / workspace）
+  ppPenX: 0.125         // 跨 NV 域的 PP：沿用 v1 的 1/8，每多一级扣 12.5%
 };
 
 /* ---------------- 工具 ---------------- */
@@ -483,14 +484,20 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   const minG   = Math.ceil((wBytes + kvBytes) / budget);
   const out = [];
   if(cfg.tpForce && cfg.tpForce > tpMax) return out;   // 跨域 TP 直接判不可行
+  const mQ = MODELS[cfg.model] || {};
+  const tpNodeCap = 32 * cfg.gpuPerNode;               // TP 最多跨 32 个节点
   for(const TP of [1, 2, 4, 8, 16, 32, 64]){
     if(TP > tpMax) break;
+    // 引擎硬约束：TP 必须整除 query heads（否则 vLLM 启动即 ValueError）
+    if(mQ.qheads && (mQ.qheads % TP !== 0)) continue;
+    if(TP > tpNodeCap) continue;                          // TP 不超过 32 节点
     if(cfg.tpForce && TP !== cfg.tpForce) continue;      // 手动覆盖
     // 禁止跨域 TP：TP 必须装得进一个 NV 域，tpForce 越过域边界则整体不可行
     for(const PP of [1, 2, 3, 4, 6, 8, 12, 16]){
       if(cfg.ppForce && PP !== cfg.ppForce) continue;
       const G = TP * PP;
       if(G < minG || G > gpuTotal) continue;
+      if(G > tpNodeCap) continue;               // 单实例不超过 32 节点（否则另一池挤不出 GPU）
       out.push({TP, PP, gpus: G});
     }
   }
@@ -516,6 +523,10 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const etaPP  = B / (B + PP - 1);
   const stageLayers = Math.ceil(m.layers / PP);
   const etaBal = (m.layers / PP) / stageLayers;
+  // 实例超出本 NV 域时 PP 必须跨域：按 v1 口径每多一级扣 12.5%
+  const domainGpus = cfg.gpuPerNode * Math.max(1, cfg.nodesPerDomain);
+  const crossDomain = (TP * PP) > domainGpus;
+  const etaPPx = crossDomain ? 1 / (1 + CAL.ppPenX * Math.max(0, PP - 1)) : 1;
 
   const memBudget = g.mem * 1e9 * cfg.memUtil / 100;
   const pressure  = clamp((kvInstance / TP) / Math.max(1, memBudget), 0, 1);
@@ -537,7 +548,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const flopPerTok = 2 * m.active * 1e9
                    + 2 * m.attnLayers * m.heads * m.attnDim * aCtx;
   // PP 只把层分摊到各级：稳态吞吐 = 总算力 ÷ 每 token FLOPs × 流水填充率
-  const prefillTps = TPU * flopsPerGpu * etaPref * etaPP * etaBal * etaPD / flopPerTok;
+  const prefillTps = TPU * flopsPerGpu * etaPref * etaPP * etaBal * etaPPx * etaPD / flopPerTok;
 
   /* decode：显存腿 vs 算力腿 */
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
@@ -558,7 +569,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // memStepUs 已按 TP×PP 分摊到每卡，就是「每级每步」的耗时
   // TP 的代价已经由 commUs（逐层 all-reduce 延迟）体现，不再叠乘 etaTP（否则重复计）
   const stepUs = Math.max(memStepUs, flopStepUs) + commUs;
-  const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaBal * etaPD;
+  const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaBal * etaPPx * etaPD;
 
   return {
     prefillTps, decodePerStream, decodeAggTps: decodePerStream * B,
