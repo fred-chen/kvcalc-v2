@@ -751,6 +751,12 @@ function compute(cfg){
   const kvInFlight = insts * kvInstance;
   const freeHbm    = hbmTotal - wCluster - kvInFlight - hbmTotal * CAL.overHead;
 
+  // 并发用户数：HBM 能容纳的批 × 实例数；超过则新请求挤掉老 KV、老请求重算
+  const concPerInst = Math.min(nopd.bRes, nopd.slots);
+  const concurrency = concPerInst * nopd.nInst;
+  const concBind    = (nopd.bRes <= nopd.slots) ? "SLA" : "KV";
+  const hbmEvict    = concPerInst >= nopd.slots;
+
   const reqPerSec  = activeTok && cfg.outLen > 0
     ? activeTok * ratio.outShare / cfg.outLen : 0;
   // 纯 HBM 口径：命中能力由「能装下多少个请求的 KV」决定，不再按时间窗口反推需求
@@ -759,7 +765,7 @@ function compute(cfg){
 
   const hbm = {
     hbmTotal, wCluster, kvInFlight, freeHbm, insts,
-    freeTokens, canHoldReqs, reqPerSec,
+    freeTokens, canHoldReqs, reqPerSec, concurrency, concPerInst, concBind, hbmEvict,
     coverHours: canHoldReqs / Math.max(1e-9, reqPerSec) / 3600,
     fits: freeHbm > 0,
     wShare: wCluster / hbmTotal,
@@ -919,6 +925,11 @@ function renderDeploy(r){
       <div class="kpi"><div class="k">集群总吞吐</div>
         <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
+      <div class="kpi"><div class="k">可支持并发用户数</div>
+        <div class="v">${fmt(n.concurrency, 0)}<span class="u">请求</span></div>
+        <div class="s">每实例 ${n.concPerInst} 条${n.hbmEvict
+          ? "，已达 HBM 上限：再多会逐出老 KV、老请求重算"
+          : `，受 ${n.concBind} 约束（HBM 还能再放 ${n.slots - n.concPerInst} 条）`}</div></div>
       <div class="kpi"><div class="k">prefill（新算）</div>
         <div class="v">${fmt(n.prefillTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">命中 ${cfg.hitRate}% 的 ${fmt(n.hitTok, 0)} tok/s 零成本复用</div></div>
