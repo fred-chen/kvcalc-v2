@@ -21,9 +21,17 @@
     font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",
          "Hiragino Sans GB","Microsoft YaHei",sans-serif;
   }
-  .app{display:grid;grid-template-columns:420px minmax(0,1fr);gap:18px;
-       padding:18px;align-items:start;max-width:1680px;margin:0 auto}
-  @media (max-width:1080px){ .app{grid-template-columns:1fr} }
+  /* 左右两栏各自独立滚动：整页定高，栏内 overflow-y:auto */
+  .app{display:grid;grid-template-columns:420px minmax(0,1fr);
+       grid-template-rows:auto minmax(0,1fr);gap:18px;box-sizing:border-box;
+       height:100vh;overflow:hidden;padding:18px;
+       max-width:1680px;margin:0 auto;align-items:stretch}
+  .app>.panel,.app>.results{min-height:0;overflow-y:auto;overscroll-behavior:contain;
+       scrollbar-width:thin;padding-right:4px}
+  @media (max-width:1080px){
+    .app{grid-template-columns:1fr;height:auto;overflow:visible;grid-template-rows:auto}
+    .app>.panel,.app>.results{overflow:visible;height:auto}
+  }
 
   header.top{grid-column:1/-1;display:flex;align-items:baseline;gap:14px;
     padding:2px 4px 10px;border-bottom:2px solid var(--brand)}
@@ -33,7 +41,7 @@
     font-family:var(--mono)}
 
   /* ---------- 左侧输入 ---------- */
-  .panel{display:flex;flex-direction:column;gap:14px;position:sticky;top:18px}
+  .panel{display:flex;flex-direction:column;gap:14px;position:static}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
         box-shadow:0 1px 2px rgba(16,24,40,.04)}
   .card>.hd{display:flex;align-items:center;gap:9px;padding:11px 14px;
