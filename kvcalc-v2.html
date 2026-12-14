@@ -408,7 +408,8 @@ const CAL = {
   pdHandoffMs: 25,      // PD 分离：RDMA KV 交接 + 远端建请求固定开销
   pdSlack: 0.88,        // PD 分离：跨节点协同吞吐折损
   overHead: 0.05,       // 权重之外的运行时显存（CUDA graph / workspace）
-  ppPenX: 0.125         // 跨 NV 域的 PP：沿用 v1 的 1/8，每多一级扣 12.5%
+  ppPenX: 0.125,        // 跨 NV 域的 PP：沿用 v1 的 1/8，每多一级扣 12.5%
+  prefillOverlap: 0.70  // chunked prefill 与 decode 同 step 重叠比例（Sarathi piggyback 收益 0.7~0.9）
 };
 
 /* ---------------- 工具 ---------------- */
@@ -588,8 +589,19 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const stepUs = Math.max(memStepUs, flopStepUs) + commUs;
   const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaBal * etaPPx * etaPD;
 
+  /* ITL P99：混合部署时 prefill chunk 会插入 decode step，把单流 ITL 拉长。
+     chunked prefill 允许同 step 重叠，只有未重叠部分 (1−overlap)×ρ 变成停顿。
+     PD 分离物理隔离，无此项。 */
+  const hP       = clamp((cfg.hitRate || 0) / 100, 0, 1);
+  const pMissSec = cfg.inLen * (1 - hP) / Math.max(1, prefillTps);
+  const decSec   = cfg.outLen / Math.max(1e-6, decodePerStream);
+  const rho      = pMissSec / Math.max(1e-9, pMissSec + decSec);
+  const stall    = kind === "pd" ? 0 : rho * (1 - CAL.prefillOverlap);
+  const itlP99   = decodePerStream * Math.max(0.05, 1 - stall);   // 时间被 prefill 占掉一部分 → 速率下降
+
   return {
     prefillTps, decodePerStream, decodeAggTps: decodePerStream * B,
+    itlP99, rho, stall,
     memStepUs, flopStepUs, commUs, stepUs, aCtx,
     etaTP, etaPP, etaDecEff, etaPD, pressure, nodesSpanned, TPU,
     // 一个请求要顺序穿过 PP 级：TTFT 按 (PP−1) × 单级处理 inLen 的时间累加
@@ -667,7 +679,7 @@ function compute(cfg){
       // 这正是 PD 侧 pConc = pcap × TTFT ÷ (inLen×(1−hit)) 的反解，两条路径口径统一
       const ttftMs = b * cfg.inLen * (1 - hit) / Math.max(1, perf.prefillTps) * 1000 + perf.handoffMs;
       // decode 单流随 B 先升后降（PP 填充率随 B 上升），不能提前 break，要全扫取最大可行 B
-      if(ttftMs <= cfg.ttftTarget && perf.decodePerStream >= cfg.tpsTarget){
+      if(ttftMs <= cfg.ttftTarget && perf.itlP99 >= cfg.tpsTarget){
         Bsla = b; perfSla = perf;
       }
     }
@@ -727,7 +739,7 @@ function compute(cfg){
           let b = 1;
           for(let k = 1; k <= Math.min(slots, 4096); k++){
             const pk = instancePerf(g, cfg, tier, shape, kvTok, actBytes, k, k * kvPerReq, "pd");
-            if(pk.decodePerStream >= cfg.tpsTarget) b = k;
+            if(pk.itlP99 >= cfg.tpsTarget) b = k;
           }
           conc = Math.min(slots, b);
         }
