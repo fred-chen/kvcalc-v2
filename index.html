@@ -285,6 +285,8 @@ const GPUS = {
           note:"Ampere 无 FP8，只能按 BF16 算力跑"},
   s2000: {n:"海光 S2000（未发布·参考值）", fp4:2660, fp8:1330, bf16:665, mem:144, bw:3400, nv:1600,
           note:"FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s（参考值）"},
+  custom:{n:"自定义型号（默认：海光 S2000 口径）", fp4:2660, fp8:1330, bf16:665, mem:144, bw:3400, nv:1600,
+          note:"自定义：默认按海光 S2000 填（FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s / 域内 1600GB/s），可在源码 GPUS.custom 里改"},
   bw1100:{n:"海光 BW1100", fp4:null, fp8:260, bf16:130, mem:144, bw:3350, nv:800,
           note:"144GB HBM3e；算力与带宽为估算口径，可手改"},
   rt4090:{n:"RTX 4090 24GB（标定用）", fp4:null, fp8:null, bf16:165, mem:24, bw:1008, nv:32,
