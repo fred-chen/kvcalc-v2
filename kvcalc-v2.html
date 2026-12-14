@@ -917,8 +917,8 @@ function renderDeploy(r){
     </div>
     <div class="kpis">
       <div class="kpi"><div class="k">集群总吞吐</div>
-        <div class="v">${fmt(n.totalTok, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode 合计</div></div>
+        <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
       <div class="kpi"><div class="k">prefill（新算）</div>
         <div class="v">${fmt(n.prefillTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">命中 ${cfg.hitRate}% 的 ${fmt(n.hitTok, 0)} tok/s 零成本复用</div></div>
@@ -965,8 +965,8 @@ function renderDeploy(r){
     </div>
     <div class="kpis">
       <div class="kpi"><div class="k">集群总吞吐</div>
-        <div class="v">${fmt(best ? best.tot : 0, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode 合计</div></div>
+        <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（命中复用不计入）</div></div>
       <div class="kpi"><div class="k">P 集群 prefill</div>
         <div class="v">${fmt(best ? best.prefillTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">只算未命中部分</div></div>
