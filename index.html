@@ -31,6 +31,8 @@
   .app>.panel,.app>.results{
        min-height:0;height:100%;overflow-y:auto;overflow-x:hidden;
        scrollbar-width:thin;scrollbar-gutter:stable;padding-right:4px}
+  /* 关键：flex 子项默认 flex-shrink:1，会被压缩成重叠；禁止收缩后才能正常溢出滚动 */
+  .app>.panel>*, .app>.results>*{flex:0 0 auto}
   .app>.panel::-webkit-scrollbar,.app>.results::-webkit-scrollbar{width:8px}
   .app>.panel::-webkit-scrollbar-thumb,.app>.results::-webkit-scrollbar-thumb{
        background:#c7d0dd;border-radius:4px}
