@@ -84,18 +84,20 @@
   .pill.on{border-color:var(--brand);background:var(--brand-soft);
     color:var(--brand);font-weight:600}
   .pill.red{border-color:var(--warn-line);background:var(--warn-bg);
-  /* 部署方案：左边是"选了哪种形态"，右边是一个整体的配置组 */
-  .plan-mode{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:750;
-    color:#fff;background:var(--brand);padding:4px 11px 4px 10px;border-radius:7px}
-  .plan-mode::after{content:"方案";font-weight:600;opacity:.8;font-size:9.5px;
-    padding-left:6px;border-left:1px solid rgba(255,255,255,.35)}
+    color:var(--warn);font-weight:700}
+  /* 部署方案：左侧「形态」是醒目的标签（不可点），右侧「配置」是一个整体分组 */
+  .plan-mode{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:750;
+    color:#fff;background:#243b64;padding:4px 11px;border-radius:7px;letter-spacing:.2px;
+    box-shadow:inset 0 -1px 0 rgba(255,255,255,.12)}
+  .plan-mode::before{content:"";width:6px;height:6px;border-radius:2px;background:#7fa8f0}
+  .plan-mode::after{content:"部署形态";font-weight:600;opacity:.72;font-size:9.5px;
+    padding-left:7px;border-left:1px solid rgba(255,255,255,.28)}
   .plan-arrow{color:#98a2b3;font-size:11px;margin:0 1px}
   .plan-cfg{display:inline-flex;align-items:center;border:1px solid var(--line);
     border-radius:8px;background:#fbfcfe;overflow:hidden}
   .plan-cfg>span{padding:4px 10px;font-size:11.5px;color:var(--dim);border-left:1px solid var(--line)}
   .plan-cfg>span:first-child{border-left:0}
   .plan-cfg b{color:var(--ink);font-weight:700;font-family:var(--mono);font-size:12px;margin-left:2px}
-    color:var(--warn);font-weight:700}
 
   .alerts{padding:0 16px}
   .alert{margin:12px 0;border:1px solid var(--warn-line);border-radius:9px;
@@ -638,7 +640,12 @@ function compute(cfg){
     const cand  = {shape, perf, tInst, nInst, total, perGpu: total / gpuTotal,
                    B_res: (perfSla ? Bsla : 1), slots, kvClamped: (perfSla ? Bsla : 1) >= slots,
                    slaOk: !!perfSla};
-    if(!bestPlain || cand.perGpu > bestPlain.perGpu) bestPlain = cand;
+    // 切分优先级：先 TP、后 PP —— PP 级数越小越好，同 PP 时比每 GPU 吞吐。
+    // 只有在 TP 打满 NV 域上限仍装不下时，才会出现 PP>1 的候选。
+    const better = !bestPlain
+      || cand.shape.PP < bestPlain.shape.PP
+      || (cand.shape.PP === bestPlain.shape.PP && cand.perGpu > bestPlain.perGpu);
+    if(better) bestPlain = cand;
   }
 
   const nopd = {
@@ -664,7 +671,9 @@ function compute(cfg){
           ? throughputOf(perf, {inShare: 1, outShare: 0}, hit)
           : perf.decodeAggTps;
         const perGpu = cap / shape.gpus;
-        if(!best || perGpu > best.perGpu) best = {shape, perf, cap, perGpu};
+        const better = !best || shape.PP < best.shape.PP
+          || (shape.PP === best.shape.PP && perGpu > best.perGpu);
+        if(better) best = {shape, perf, cap, perGpu};
       }
       return best;
     };
