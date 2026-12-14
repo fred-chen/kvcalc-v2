@@ -363,7 +363,8 @@ const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 30);   // 0.03 ms/token
 const TARGET_DECODE_TPS = 80;
 
 const CAL = {
-  etaPrefill: 0.85,     // 2×4090 BF16 330TF ÷ 27.3B 激活 → 理论 6044 tok/s，实测 5170 → 0.855
+  etaPrefill: 0.85,     // 稠密模型 prefill MFU（2×4090 27B BF16：理论 5668、实测 5170）
+  etaPrefillMoE: 0.45,  // MoE prefill MFU：专家 all-to-all + 小 matmul，DeepSeek 官方 V3 推理实测 ≈45%
   etaDecode: 0.75,      // 2×4090 INT4 27.3B，TP2、B=1：逐层 roofline 114 tok/s → 实测 86.5 → 0.75
   kTP: 0.035,           // TP 通信效率（以 NVLink 900GB/s 为基准）
   nvRef: 900,
@@ -506,6 +507,9 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   // decode 效率只保留「可达带宽占比」，不再叠加 spExp / kWPressure 两个经验惩罚
   const etaDecEff  = CAL.etaDecode;
+  // prefill MFU 分稠密 / MoE：MoE 的专家路由 all-to-all 与碎 matmul 会明显拉低 MFU
+  const isMoE      = (m.total / m.active) > 2;
+  const etaPref    = isMoE ? CAL.etaPrefillMoE : CAL.etaPrefill;
   const bwBytes    = g.bw * 1e9;
   const flopsPerGpu = tier.flops * 1e12;
 
@@ -513,7 +517,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const flopPerTok = 2 * m.active * 1e9
                    + 2 * m.attnLayers * m.heads * m.attnDim * aCtx;
   // PP 只把层分摊到各级：稳态吞吐 = 总算力 ÷ 每 token FLOPs × 流水填充率
-  const prefillTps = TPU * flopsPerGpu * CAL.etaPrefill * etaPP * etaPD / flopPerTok;
+  const prefillTps = TPU * flopsPerGpu * etaPref * etaPP * etaPD / flopPerTok;
 
   /* decode：显存腿 vs 算力腿 */
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
