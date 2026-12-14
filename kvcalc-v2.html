@@ -507,8 +507,10 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   const nvBW  = cfg.nvBW || g.nv;
   const etaTP = 1 / (1 + CAL.kTP * (CAL.nvRef / Math.max(1, nvBW)) * (TP - 1));
-  // PP 流水填充率：微批数量不足 PP 级数时，部分级会空转
-  const etaPP = Math.min(1, B / PP);
+  // PP 流水气泡：利用率 = B/(B+PP−1)；层数不均时由最重 stage 决定速度
+  const etaPP  = B / (B + PP - 1);
+  const stageLayers = Math.ceil(m.layers / PP);
+  const etaBal = (m.layers / PP) / stageLayers;
 
   const memBudget = g.mem * 1e9 * cfg.memUtil / 100;
   const pressure  = clamp((kvInstance / TP) / Math.max(1, memBudget), 0, 1);
@@ -530,7 +532,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const flopPerTok = 2 * m.active * 1e9
                    + 2 * m.attnLayers * m.heads * m.attnDim * aCtx;
   // PP 只把层分摊到各级：稳态吞吐 = 总算力 ÷ 每 token FLOPs × 流水填充率
-  const prefillTps = TPU * flopsPerGpu * etaPref * etaPP * etaPD / flopPerTok;
+  const prefillTps = TPU * flopsPerGpu * etaPref * etaPP * etaBal * etaPD / flopPerTok;
 
   /* decode：显存腿 vs 算力腿 */
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
@@ -545,20 +547,21 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   /* 逐层 all-reduce 固定延迟：PP 把层数分摊到各级，每级只有 L/PP 层 */
   const nodesSpanned = Math.ceil(TP / cfg.gpuPerNode);
-  const stageLayers = m.layers / PP;
   const commUs = TP > 1
     ? stageLayers * 2 * (nodesSpanned > 1 ? CAL.latencyRDMA : CAL.latencyNV) : 0;
 
   // memStepUs 已按 TP×PP 分摊到每卡，就是「每级每步」的耗时
   // TP 的代价已经由 commUs（逐层 all-reduce 延迟）体现，不再叠乘 etaTP（否则重复计）
   const stepUs = Math.max(memStepUs, flopStepUs) + commUs;
-  const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaPD;
+  const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaBal * etaPD;
 
   return {
     prefillTps, decodePerStream, decodeAggTps: decodePerStream * B,
     memStepUs, flopStepUs, commUs, stepUs, aCtx,
     etaTP, etaPP, etaDecEff, etaPD, pressure, nodesSpanned, TPU,
-    handoffMs: (PP - 1) * (shape.gpus > cfg.gpuPerNode ? CAL.handoffRDMA : CAL.handoffNV)
+    // 一个请求要顺序穿过 PP 级：TTFT 按 (PP−1) × 单级处理 inLen 的时间累加
+    handoffMs: (PP - 1) * (cfg.inLen / Math.max(1, prefillTps)) * 1000,
+    etaBal
   };
 }
 
