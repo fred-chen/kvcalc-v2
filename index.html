@@ -485,19 +485,19 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   const out = [];
   if(cfg.tpForce && cfg.tpForce > tpMax) return out;   // 跨域 TP 直接判不可行
   const mQ = MODELS[cfg.model] || {};
-  const tpNodeCap = 32 * cfg.gpuPerNode;               // TP 最多跨 32 个节点
+  const tpNodeCap = tpMax;   // TP 与单实例规模都以「一个 NV 域」为上限
   for(const TP of [1, 2, 4, 8, 16, 32, 64]){
     if(TP > tpMax) break;
     // 引擎硬约束：TP 必须整除 query heads（否则 vLLM 启动即 ValueError）
     if(mQ.qheads && (mQ.qheads % TP !== 0)) continue;
-    if(TP > tpNodeCap) continue;                          // TP 不超过 32 节点
+    if(TP > tpNodeCap) continue;                          // TP 不得超过一个 NV 域
     if(cfg.tpForce && TP !== cfg.tpForce) continue;      // 手动覆盖
     // 禁止跨域 TP：TP 必须装得进一个 NV 域，tpForce 越过域边界则整体不可行
     for(const PP of [1, 2, 3, 4, 6, 8, 12, 16]){
       if(cfg.ppForce && PP !== cfg.ppForce) continue;
       const G = TP * PP;
       if(G < minG || G > gpuTotal) continue;
-      if(G > tpNodeCap) continue;               // 单实例不超过 32 节点（否则另一池挤不出 GPU）
+      if(G > tpNodeCap) continue;               // 单实例不得超过一个 NV 域（否则另一池挤不出 GPU）
       out.push({TP, PP, gpus: G});
     }
   }
