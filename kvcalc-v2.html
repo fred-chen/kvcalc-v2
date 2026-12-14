@@ -633,7 +633,7 @@ function compute(cfg){
     // 并发数 B 是输出：在该形状的 KV 槽位与两条 SLA 约束下，取最大可行批
     const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes) / Math.max(1, kvPerReq)));
     let Bsla = 1, perfSla = null;
-    for(let b = 1; b <= Math.min(slots, 256); b++){
+    for(let b = 1; b <= Math.min(slots, 4096); b++){
       const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
       const ttft = ttftOf(cfg, perf, hit, 0);
       // decode 单流随 B 先升后降（PP 填充率随 B 上升），不能提前 break，要全扫取最大可行 B
@@ -691,7 +691,7 @@ function compute(cfg){
                                        / Math.max(1, cfg.inLen * (1 - hit))));
         } else {
           let b = 1;
-          for(let k = 1; k <= Math.min(slots, 256); k++){
+          for(let k = 1; k <= Math.min(slots, 4096); k++){
             const pk = instancePerf(g, cfg, tier, shape, kvTok, actBytes, k, k * kvPerReq, "pd");
             if(pk.decodePerStream >= cfg.tpsTarget) b = k;
           }
