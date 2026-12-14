@@ -500,7 +500,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const spEff     = Math.pow(sp, CAL.spExp);
   const etaPD     = kind === "pd" ? CAL.pdSlack : 1;
 
-  const etaDecEff  = CAL.etaDecode * spEff * (1 - CAL.kWPressure * pressure);
+  // decode 效率只保留「可达带宽占比」，不再叠加 spExp / kWPressure 两个经验惩罚
+  const etaDecEff  = CAL.etaDecode;
   const bwBytes    = g.bw * 1e9;
   const flopsPerGpu = tier.flops * 1e12;
 
@@ -508,10 +509,13 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const flopPerTok = 2 * m.active * 1e9
                    + 2 * m.attnLayers * m.heads * m.attnDim * aCtx;
   // PP 只把层分摊到各级：稳态吞吐 = 总算力 ÷ 每 token FLOPs × 流水填充率
-  const prefillTps = TPU * flopsPerGpu * CAL.etaPrefill * etaTP * etaPP * etaPD / flopPerTok;
+  const prefillTps = TPU * flopsPerGpu * CAL.etaPrefill * etaPP * etaPD / flopPerTok;
 
   /* decode：显存腿 vs 算力腿 */
-  const kvReadPerStep  = B * aCtx * kvTok;
+  // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
+  const idxEl  = (m.idxElem || 0);
+  const totEl  = m.kvElem + idxEl;
+  const kvReadPerStep = B * (aCtx * kvTok * (m.kvElem / totEl) + ctx * kvTok * (idxEl / totEl));
   const memBytesPerGpu = (actBytes + kvReadPerStep) / TPU;
   const memStepUs      = memBytesPerGpu / bwBytes * 1e6;
   const flopPerStep    = B * (2 * m.active * 1e9
