@@ -587,7 +587,11 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // memStepUs 已按 TP×PP 分摊到每卡，就是「每级每步」的耗时
   // TP 的代价已经由 commUs（逐层 all-reduce 延迟）体现，不再叠乘 etaTP（否则重复计）
   const stepUs = Math.max(memStepUs, flopStepUs) + commUs;
-  const decodePerStream = 1e6 / Math.max(1e-6, stepUs) * etaDecEff * etaPP * etaBal * etaPPx * etaPD;
+  // PP 流水：B 条请求 = B 个 microbatch，处理完 B 个 token 需 (B+PP−1) × 单级时间
+  // → 单流速率 = 1/((B+PP−1)×step)，聚合 = B×单流。原公式乘 etaPP 会放大 B 倍
+  const mbs = Math.min(B, PP);                      // 填满 PP 流水所需的 microbatch 数
+  const decodePerStream = 1e6 / Math.max(1e-6, stepUs * (mbs + PP - 1))
+                        * etaDecEff * etaBal * etaPPx * etaPD;
 
   /* ITL P99：混合部署时 prefill chunk 会插入 decode step，把单流 ITL 拉长。
      chunked prefill 允许同 step 重叠，只有未重叠部分 (1−overlap)×ρ 变成停顿。
@@ -651,7 +655,7 @@ function compute(cfg){
   const actBytes   = m.active * 1e9 * wb;
   const kvTok      = (m.kvElem + (m.idxElem || 0)) * kb;
   const fixedBytes = (m.fixedElem || 0) * 2;
-  const kvPerReq   = cfg.ctxLen * kvTok + fixedBytes;
+  const kvPerReq   = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + fixedBytes;
   const B          = cfg.inflight;
   const kvInstance = B * kvPerReq;
 
