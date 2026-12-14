@@ -667,6 +667,11 @@ function compute(cfg){
     gpusUsed:   bestPlain.nInst * bestPlain.shape.gpus,
     gpusIdle:   gpuTotal - bestPlain.nInst * bestPlain.shape.gpus
   };
+  // 可支持并发用户数（纯 HBM）：min(SLA 允许的批, HBM 槽位) × 实例数
+  nopd.concPerInst = Math.min(nopd.bRes, nopd.slots);
+  nopd.concurrency = nopd.concPerInst * nopd.nInst;
+  nopd.concBind    = (nopd.bRes <= nopd.slots) ? "SLA" : "KV";
+  nopd.hbmEvict    = nopd.concPerInst >= nopd.slots;
 
   /* ---------- PD 分离：P、D 各自持有完整权重 ---------- */
   let pd = null;
