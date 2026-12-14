@@ -218,8 +218,8 @@
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
         </div>
         <div class="row two">
-          <div><label>TTFT 目标 <span class="q">ms / 流</span></label><input type="number" id="ttftTarget" value="3000" min="1" max="600000"></div>
-          <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="30" min="0.1" max="1000" step="0.1"></div>
+          <div><label>TTFT 目标 <span class="q">ms / 流</span></label><input type="number" id="ttftTarget" value="1680" min="1" max="600000"></div>
+          <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="80" min="0.1" max="1000" step="0.1"></div>
         </div>
         <div class="row two">
           <div><label>场景命中率 <span class="q">%</span></label><input type="number" id="hitRate" value="85" min="0" max="100"></div>
@@ -358,6 +358,10 @@ const SCENARIOS = {
 };
 
 /* ---------------- 实测校准常数（ai4090，2026-12） ---------------- */
+// 目标口径：1M token prefill 30s 内完成 → 33,333 tok/s；TTFT 目标 = inLen × 1000/33333 ms
+const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 30);   // 0.03 ms/token
+const TARGET_DECODE_TPS = 80;
+
 const CAL = {
   etaPrefill: 0.85,     // 2×4090 BF16 330TF ÷ 27.3B 激活 → 理论 6044 tok/s，实测 5170 → 0.855
   etaDecode: 0.75,      // 2×4090 INT4 27.3B，TP2、B=1：逐层 roofline 114 tok/s → 实测 86.5 → 0.75
@@ -433,8 +437,8 @@ function readCfg(){
     scenario: $("scenario").value,
     inLen: Math.max(1, Math.round(num("inLen", 56000))),
     outLen: Math.max(1, Math.round(num("outLen", 700))),
-    ttftTarget: Math.max(1, num("ttftTarget", 3000)),
-    tpsTarget: Math.max(0.1, num("tpsTarget", 30)),
+    ttftTarget: Math.max(1, num("ttftTarget", 1680)),
+    tpsTarget: Math.max(0.1, num("tpsTarget", 80)),
     hitRate: clamp(num("hitRate", 85), 0, 100),
     busyFrom: clamp(num("busyFrom", 10), 0, 24),
     busyTo: clamp(num("busyTo", 17), 0, 24),
@@ -1224,6 +1228,9 @@ function syncScenario(){
   $("outLen").value = s.outLen;
   $("hitRate").value = s.hit;
   $("ctxLen").value = s.inLen;
+  // TTFT 目标统一按「1M token prefill 在 30s 内完成」折算：33,333 tok/s → inLen × 0.03 ms
+  $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
+  $("tpsTarget").value   = TARGET_DECODE_TPS;
   $("loadTag").textContent = s.n;
 }
 
