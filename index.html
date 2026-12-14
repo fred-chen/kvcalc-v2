@@ -979,14 +979,14 @@ function renderDeploy(r){
       </span>
     </div>
     <div class="kpis">
-      <div class="kpi"><div class="k">集群总吞吐</div>
-        <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
       <div class="kpi"><div class="k">可支持并发用户数</div>
         <div class="v">${fmt(n.concurrency, 0)}<span class="u">请求</span></div>
         <div class="s">每实例 ${n.concPerInst} 条${n.hbmEvict
           ? "，已达 HBM 上限：再多会逐出老 KV、老请求重算"
           : `，受 ${n.concBind} 约束（HBM 还能再放 ${n.slots - n.concPerInst} 条）`}</div></div>
+      <div class="kpi"><div class="k">集群总吞吐</div>
+        <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
       <div class="kpi"><div class="k">prefill（新算）</div>
         <div class="v">${fmt(n.prefillTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">命中 ${cfg.hitRate}% 的 ${fmt(n.hitTok, 0)} tok/s 零成本复用</div></div>
@@ -1032,12 +1032,12 @@ function renderDeploy(r){
       </span>
     </div>
     <div class="kpis">
-      <div class="kpi"><div class="k">集群总吞吐</div>
-        <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode（命中复用不计入）</div></div>
       <div class="kpi"><div class="k">可支持并发用户数</div>
         <div class="v">${fmt(best ? best.conc : 0, 0)}<span class="u">请求</span></div>
         <div class="s">P 池 ${best ? best.nP : 0} 实例 ×${pShape.gpus}卡｜D 池 ${best ? best.nD : 0} 实例 ×${dShape.gpus}卡</div></div>
+      <div class="kpi"><div class="k">集群总吞吐</div>
+        <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（命中复用不计入）</div></div>
       <div class="kpi"><div class="k">P 集群 prefill</div>
         <div class="v">${fmt(best ? best.prefillTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">只算未命中部分</div></div>
