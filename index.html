@@ -897,10 +897,15 @@ function compute(cfg){
   });
 
   /* ---------- SLA（软约束：仍给推荐，只标达标） ---------- */
+  // SLA 与求解器同口径：批内 (b−1) 条按平均命中、P99 这条完全未命中且排最后
+  const bForTtft = usePD ? (pd.best ? pd.best.dConc : 1) : Math.max(1, nopd.bRes);
+  const missEq    = Math.max(1, (bForTtft - 1) * (1 - hit) + 1);
+  const ttftP99   = missEq * cfg.inLen / Math.max(1, activePerf.prefillTps) * 1000
+                  + activePerf.handoffMs;
   result.sla = {
-    ttftOk: ttft.ttftHit <= cfg.ttftTarget,
+    ttftOk: ttftP99 <= cfg.ttftTarget,
     tpsOk:  decPerStream >= cfg.tpsTarget,
-    ttftVal: ttft.ttftHit,
+    ttftVal: ttftP99,
     ttftMissVal: ttft.ttftMiss,
     ttftBatchVal: ttft.ttftBatch,
     tpsVal: decPerStream
@@ -1054,7 +1059,8 @@ function renderDeploy(r){
         <div class="kv"><span>每卡显存占用</span><b>${bytes(r.perGPUMem)} / ${g.mem} GB（${(r.perGPUMem / (g.mem * 1e9) * 100).toFixed(0)}%）</b></div>
         <div class="kv"><span>权重总量</span><b>${bytes(r.wBytes)}（${B_LABEL[cfg.wq]}）</b></div>
         <div class="kv"><span>算力档位</span><b>${r.tier.tier} · ${fmt(r.tier.flops, 0)} TF/卡</b></div>
-        <div class="kv"><span>TP / PP 效率</span><b>${(perf.etaTP * 100).toFixed(1)}% / ${(perf.etaPP * 100).toFixed(1)}%</b></div>
+        <div class="kv"><span>PP 流水效率</span><b>${(perf.etaPP * 100).toFixed(1)}%</b></div>
+        <div class="kv"><span>每级通信</span><b>${fmt(perf.commUs, 0)} µs（占 ${(perf.commUs / Math.max(1, perf.stepUs) * 100).toFixed(0)}%）</b></div>
       </div>
       <div class="mini"><h4>关键指标</h4>
         <div class="kv"><span>单实例 prefill</span><b>${fmt(perf.prefillTps, 0)} tok/s</b></div>
