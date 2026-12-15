@@ -498,6 +498,10 @@ function readCfg(){
     histLen: Math.max(0, Math.round(num("histLen", 47600))),
     newLen: Math.max(1, Math.round(num("newLen", 8400))),
     outLen: Math.max(1, Math.round(num("outLen", 700))),
+    inLen:   Math.round(num("histLen", 47600)) + Math.round(num("newLen", 8400)),
+    ctxLen:  Math.max(256, Math.round(num("histLen", 47600)) + Math.round(num("newLen", 8400))),
+    hitRate: clamp(Math.round(num("histLen", 47600)) /
+                   Math.max(1, Math.round(num("histLen", 47600)) + Math.round(num("newLen", 8400))) * 100, 0, 100),
     ttftTarget: Math.max(1, num("ttftTarget", 1680)),
     tpsTarget: Math.max(0.1, num("tpsTarget", 80)),
     hitRate: clamp(num("hitRate", 85), 0, 100),
@@ -514,9 +518,6 @@ function readCfg(){
     dwpd: Math.max(0.1, num("dwpd", 1)),
     lifeYr: Math.max(1, num("lifeYr", 3))
   };
-  cfg.inLen   = cfg.histLen + cfg.newLen;
-  cfg.ctxLen  = Math.max(256, cfg.inLen);
-  cfg.hitRate = clamp(cfg.histLen / Math.max(1, cfg.inLen) * 100, 0, 100);
   return cfg;
 }
 
@@ -585,18 +586,20 @@ function computeKV(cfg, nopd, m, kvPerReq, perf){
   // 有存储：读回比重算便宜，TTFT 惩罚取两者较小
   const penaltyMs = Math.min(recomputeMs, reloadMs);
 
-  function concWith(slots, pen){
+  // 集群并发 = 单实例并发 × 实例数；缓存池是集群级，按实例均分
+  const nInst = Math.max(1, nopd.nInst);
+  function concWith(slotsPerInst, pen){
+    const slots = slotsPerInst;
     const b = nopd.bRes;
-    if(b <= slots) return {conc: b, pen: 0, bind: "SLA"};
+    if(b <= slots) return {conc: b * nInst, pen: 0, bind: "SLA"};
     const budget = Math.max(0, cfg.ttftTarget - pen);
-    // 溢出部分受 TTFT 预算挤压：可用并发按 (目标−惩罚)/原TTFT 比例收缩
     const ttft0 = nopd.perf ? (cfg.newLen / Math.max(1, nopd.perf.prefillTps) * 1000) : 1;
     const scale = budget / Math.max(1, ttft0);
     const bAdj  = Math.max(1, Math.floor(b * Math.min(1, scale)));
-    return {conc: Math.min(bAdj, slots), pen, bind: "KV"};
+    return {conc: Math.min(bAdj, slots) * nInst, pen, bind: "KV"};
   }
-  const base = concWith(slotsHBM, 0);          // 纯 HBM（溢出即重算）
-  const withKV = concWith(slotsAll, penaltyMs);
+  const base   = concWith(slotsHBM, 0);                       // 纯 HBM（溢出即重算）
+  const withKV = concWith(slotsHBM + Math.floor(extraSlots / nInst), penaltyMs);
 
   // 寿命：写入量 = 并发 × 每秒完成请求数 × 单请求 KV
   const reqSec  = withKV.conc / Math.max(1e-6, cfg.outLen / Math.max(1, perf.decodePerStream));
