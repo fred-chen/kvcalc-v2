@@ -827,13 +827,28 @@ function compute(cfg){
                                                : shape.PP * Math.min(shape.TP, m.kvh || 1))
                                   / (shape.gpus * Math.max(1, kvPerReq))));
     let Bsla = 1, perfSla = null;
-    for(let b = 1; b <= Math.min(slots, 4096); b++){
+    // 允许排队：b 可以超过 HBM 槽位，超出的请求 KV 会被换出；代价是重算或读回
+    const kvReloadMs  = (cfg.kvOn && cfg.g2GB + cfg.g25GB + cfg.g4CapTB > 0)
+        ? kvPerReq / (Math.max(1, cfg.g2GB > 0 ? 50 : 0) * 1e9
+                    + Math.max(0, cfg.g25GB > 0 ? (cfg.rdmaBW || 80) : 0) * 1e9
+                    + Math.max(0, cfg.g4CapTB > 0 ? cfg.g4Bw * cfg.g4N : 0) * 1e9) * 1000
+        : Infinity;
+    for(let b = 1; b <= 4096; b++){
       const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
       // 批量 TTFT：b 条请求共享同一份 prefill 吞吐，总时长 = b × 单条未命中 token ÷ 吞吐
       // 这正是 PD 侧 pConc = pcap × TTFT ÷ (inLen×(1−hit)) 的反解，两条路径口径统一
       // 批内前 (b−1) 条按平均命中率折算，P99 这条按「完全未命中」计，排在最后
       const missEquiv = (b - 1) * (1 - hit) + 1;
-      const ttftMs = missEquiv * cfg.inLen / Math.max(1, perf.prefillTps) * 1000 + perf.handoffMs;
+      // 超出 HBM 槽位的部分：有 KV 存储则读回（便宜），否则重算整段新增前缀（贵）
+      const recomputeMs = missEquiv * cfg.newLen / Math.max(1, perf.prefillTps) * 1000;
+      const overflow    = Math.max(0, b - slots);
+      // 无 KV 存储：溢出请求每次调度都要重算整段新增前缀，按溢出比例放大；
+      // 有 KV 存储：只需从缓存读回，代价与溢出数量无关
+      const penMs   = overflow > 0
+        ? (cfg.kvOn ? kvReloadMs : recomputeMs * overflow / Math.max(1, b))
+        : 0;
+      const ttftMs = missEquiv * cfg.inLen / Math.max(1, perf.prefillTps) * 1000
+                   + perf.handoffMs + penMs;
       // decode 单流随 B 先升后降（PP 填充率随 B 上升），不能提前 break，要全扫取最大可行 B
       if(ttftMs <= cfg.ttftTarget && perf.tpsP99 >= cfg.tpsTarget){
         Bsla = b; perfSla = perf;
