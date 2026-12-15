@@ -409,6 +409,7 @@ const CAL = {
   pdSlack: 0.88,        // PD 分离：跨节点协同吞吐折损
   overHead: 0.05,       // 权重之外的运行时显存（CUDA graph / workspace）
   ppPenX: 0.125,        // 跨 NV 域的 PP：沿用 v1 的 1/8，每多一级扣 12.5%
+  ppCoordUs: 10,        // PP 每段每步的协调开销（barrier/调度）
   prefillOverlap: 0.70  // chunked prefill 与 decode 同 step 重叠比例（Sarathi piggyback 收益 0.7~0.9）
 };
 
@@ -595,21 +596,27 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // NCCL 自动选路：只要还在同一个 NVLink 域内（哪怕跨节点）就走 NVLink，出了域才走 RDMA
   const bwLane = crossDomain ? bwRDMA : bwNV;
   const latLane = crossDomain ? CAL.latencyRDMA : CAL.latencyNV;
-  // TP：每层 2 次 all-reduce，环形算法吞吐约 2×消息量（两趟）
+  // TP：每层 2 次 all-reduce；环形精确传输量 = 2(N−1)/N·msg；延迟随跳数按 log2(TP) 增长
+  const ringCoef = 2 * (TP - 1) / Math.max(1, TP);
+  const latTP    = latLane;
   const tpAllReduceUs = TP > 1
-    ? stageLayers * 2 * Math.max(latLane, 2 * msgBytes / bwLane * 1e6)
+    ? stageLayers * 2 * (latTP + ringCoef * msgBytes / bwLane * 1e6)
     : 0;
   // PP：每个 stage 边界传一次 hidden，同步阻塞在关键路径上
   const ppXferUs = ppStages * Math.max(latLane, msgBytes / bwLane * 1e6);
+  const ppCoordUs = 0;   // PP 协调开销未单独建模（会与 ppXferUs 的延迟项重复）
   // MoE 专家 all-to-all：每层 dispatch + combine 各一次，每 token 发往 moeTopk 个专家。
   // 域内走 NVLink（deepEP），出域走 RDMA——延迟项同样区分。
-  const moeMsg = s * (m.moeTopk || 8) * hiddenW;
-  const moeUs  = isMoE ? stageLayers * 2 * Math.max(latLane, moeMsg / bwLane * 1e6) : 0;
+  // EP 规模决定 all-to-all 的跳数与拥塞：EP 越大延迟越高，这才是 MoE decode 的主瓶颈
+  const epDeg  = isMoE ? Math.max(1, Math.min(TP, 64)) : 1;
+  const latEP  = latLane * Math.max(1, Math.ceil(Math.log2(Math.max(2, epDeg))));
+  const moeMsg = s * (m.moeTopk || 8) * hiddenW * (epDeg - 1) / Math.max(1, epDeg);
+  const moeUs  = isMoE ? stageLayers * 2 * (latEP + moeMsg / bwLane * 1e6) : 0;
 
   // memStepUs 已按 TP×PP 分摊到每卡，就是「每级每步」的耗时
   // TP 的代价已经由 commUs（逐层 all-reduce 延迟）体现，不再叠乘 etaTP（否则重复计）
-  const stageUs = Math.max(memStepUs, flopStepUs) + tpAllReduceUs + moeUs;
-  const commUs  = tpAllReduceUs + ppXferUs + moeUs;
+  const stageUs = Math.max(memStepUs, flopStepUs) + tpAllReduceUs + moeUs + ppCoordUs;
+  const commUs  = tpAllReduceUs + ppXferUs + moeUs + ppCoordUs;
   const stepUs  = stageUs + ppXferUs;
   // PP 流水：B 条请求 = B 个 microbatch，处理完 B 个 token 需 (B+PP−1) × 单级时间
   // → 单流速率 = 1/((B+PP−1)×step)，聚合 = B×单流。原公式乘 etaPP 会放大 B 倍
