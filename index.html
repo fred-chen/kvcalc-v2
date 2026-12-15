@@ -586,12 +586,20 @@ function computeKV(cfg, nopd, m, kvPerReq, perf, kvTok){
     weighted += take * (kvGB / Math.max(1, t.bw) * 1000);
     covered  += take;
   }
+  // 聚合带宽校验：读回需求 = 每秒读回条数 × 单请求 KV，必须 ≤ 各层带宽之和
+  const reqSecEst = (bRes * nInst) / Math.max(1e-6, cfg.outLen / Math.max(1, perf.decodePerStream));
+  const readDemandGBs = Math.min(overflow * nInst, 1e9) * kvGB * reqSecEst / Math.max(1, bRes * nInst);
+  const readSupplyGBs = tiers.reduce((a,t)=>a+t.bw,0);
+  const bwShort = readDemandGBs > Math.max(1e-6, readSupplyGBs);
   const uncovered  = Math.max(0, overflow - covered);
   const reloadMs   = covered > 0 ? weighted / covered : 0;
-  const recomputeMs= cfg.newLen / Math.max(1, perf.prefillTps) * 1000;
+  // 与 TTFT 同口径：批内 (b−1) 条按平均命中摊薄，这条完全未命中
+  const missEquiv = (bRes - 1) * (1 - cfg.hitRate / 100) + 1;
+  const recomputeMs = missEquiv * cfg.newLen / Math.max(1, perf.prefillTps) * 1000;
   // 惩罚 = 落在缓存里的按读回、落不下的按重算，加权
+  const bwFactor = bwShort ? readDemandGBs / Math.max(1e-6, readSupplyGBs) : 1;
   const penaltyMs  = overflow > 0
-    ? (covered * reloadMs + uncovered * recomputeMs) / overflow : 0;
+    ? (covered * reloadMs * bwFactor + uncovered * recomputeMs) / overflow : 0;
 
   const slotsSpill = Math.floor(tiers.reduce((a,t)=>a+t.slots,0) / nInst);
   const slotsAll   = slotsHBM + slotsSpill;
@@ -609,7 +617,9 @@ function computeKV(cfg, nopd, m, kvPerReq, perf, kvTok){
 
   // 寿命：只有未命中前缀需要写入 KV
   const reqSec   = withKV.conc / Math.max(1e-6, cfg.outLen / Math.max(1, perf.decodePerStream));
+  // 策略 A（写穿）：每个请求的新增前缀都写盘；策略 B（去重）：只有共享前缀写一次
   const writeGBPerDay = reqSec * 86400 * (cfg.newLen * kvTok / 1e9);
+  const dedupGBPerDay = writeGBPerDay * Math.max(0.01, cfg.hitRate / 100) * 0.1;
   const g4OnlyGB = (cfg.g4CapTB > 0 && cfg.g4N > 0) ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
   const tbwGB    = g4OnlyGB * cfg.dwpd;                       // 每天可写
   const lifeYr   = writeGBPerDay > 0 ? tbwGB / writeGBPerDay / 365 : Infinity;
@@ -1551,6 +1561,9 @@ function renderKV(r, cfg){
         <tr><td class="k">并发请求数</td><td class="v">${fmt(k.base.conc, 0)}</td>
             <td class="v">${fmt(k.withKV.conc, 0)}</td>
             <td class="v">${gain >= 0 ? "+" : ""}${fmt(gain, 0)}（${fmt(k.base.conc ? gain / k.base.conc * 100 : 0, 1)}%）</td></tr>
+        <tr><td class="k">HBM 可常驻</td><td class="v">${fmt(k.slotsHBM * Math.max(1, r.nopd.nInst), 0)} 条</td>
+            <td class="v">${fmt(k.slotsAll * Math.max(1, r.nopd.nInst), 0)} 条</td>
+            <td class="v">${k.slotsHBM * Math.max(1,r.nopd.nInst) >= k.base.conc ? "已足够（不缺 KV）" : "不足，需换出"}</td></tr>
         <tr><td class="k">溢出请求惩罚</td><td class="v">${fmt(k.recomputeMs, 1)} ms（重算）</td>
             <td class="v">${fmt(k.penaltyMs, 2)} ms（读回）</td>
             <td class="v">省 ${fmt(k.recomputeMs - k.penaltyMs, 1)} ms</td></tr>
