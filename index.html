@@ -388,8 +388,8 @@ const SCENARIOS = {
 };
 
 /* ---------------- 实测校准常数（ai4090，2026-12） ---------------- */
-// 目标口径：1M token prefill 30s 内完成 → 33,333 tok/s；TTFT 目标 = inLen × 1000/33333 ms
-const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 30);   // 0.03 ms/token
+// 目标口径：1M token prefill 40s 内完成 → 25,000 tok/s；TTFT 目标 = inLen × 0.04 ms
+const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 40);   // 0.04 ms/token
 const TARGET_DECODE_TPS = 80;
 
 const CAL = {
@@ -1403,7 +1403,7 @@ function fillSelects(){
   $("gpu").value = "h200";
   $("model").innerHTML = Object.entries(MODELS)
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
-  $("model").value = "qwen38";
+  $("model").value = "glm53";
   $("scenario").innerHTML = Object.entries(SCENARIOS)
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
   $("scenario").value = "coding";
@@ -1416,7 +1416,7 @@ function syncScenario(){
   $("outLen").value = s.outLen;
   $("hitRate").value = s.hit;
   $("ctxLen").value = s.inLen;
-  // TTFT 目标统一按「1M token prefill 在 30s 内完成」折算：33,333 tok/s → inLen × 0.03 ms
+  // TTFT 目标统一按「1M token prefill 在 40s 内完成」折算：25,000 tok/s → inLen × 0.04 ms
   $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
   $("tpsTarget").value   = TARGET_DECODE_TPS;
   $("loadTag").textContent = s.n;
