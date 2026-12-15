@@ -517,7 +517,10 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
       const G = TP * PP;
       if(G < minG || G > gpuTotal) continue;
       if(G > tpNodeCap) continue;               // 单实例不得超过一个 NV 域（否则另一池挤不出 GPU）
-      out.push({TP, PP, gpus: G});
+      out.push({TP, PP, gpus: G, dpa: false});
+      // DP attention：attention 不做 TP 切分、KV 按请求分片（MLA/MoE 的真实生产形态）
+      const moeModel = (mQ.total / mQ.active) > 2;
+      if((moeModel || (mQ.kvh || 1) === 1) && TP > 1) out.push({TP, PP, gpus: G, dpa: true});
     }
   }
   return out;
@@ -577,7 +580,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const idxEl  = (m.idxElem || 0);
   const totEl  = m.kvElem + idxEl;
   // KV 的等效切分份数：MLA(kvh=1) 只按 PP 分层切，GQA 可再按 min(TP,kvh) 切
-  const kvShard    = PP * Math.min(TP, (m.kvh || 1));
+  const kvShard    = shape.dpa ? PP * TP : PP * Math.min(TP, (m.kvh || 1));
   const mbs        = Math.min(B, PP);              // 填满 PP 流水所需的 microbatch 数
   const s          = B / mbs;                      // 每个 microbatch 的请求数
   const kvRead1    = aCtx * kvTok * (m.kvElem / totEl) + ctx * kvTok * (idxEl / totEl);
@@ -599,7 +602,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // TP：每层 2 次 all-reduce；环形精确传输量 = 2(N−1)/N·msg；延迟随跳数按 log2(TP) 增长
   const ringCoef = 2 * (TP - 1) / Math.max(1, TP);
   const latTP    = latLane;
-  const tpAllReduceUs = TP > 1
+  // DP attention 下 attention 不跨卡切分，只有 MoE 的 all-to-all（见 moeUs）
+  const tpAllReduceUs = (TP > 1 && !shape.dpa)
     ? stageLayers * 2 * (latTP + ringCoef * msgBytes / bwLane * 1e6)
     : 0;
   // PP：每个 stage 边界传一次 hidden，同步阻塞在关键路径上
@@ -608,7 +612,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // MoE 专家 all-to-all：每层 dispatch + combine 各一次，每 token 发往 moeTopk 个专家。
   // 域内走 NVLink（deepEP），出域走 RDMA——延迟项同样区分。
   // EP 规模决定 all-to-all 的跳数与拥塞：EP 越大延迟越高，这才是 MoE decode 的主瓶颈
-  const epDeg  = isMoE ? Math.max(1, Math.min(TP, 64)) : 1;
+  const epDeg  = isMoE ? Math.max(1, Math.min(shape.dpa ? TP * PP : TP, 64)) : 1;
   const latEP  = latLane * Math.max(1, Math.ceil(Math.log2(Math.max(2, epDeg))));
   const moeMsg = s * (m.moeTopk || 8) * hiddenW * (epDeg - 1) / Math.max(1, epDeg);
   const moeUs  = isMoE ? stageLayers * 2 * (latEP + moeMsg / bwLane * 1e6) : 0;
@@ -709,7 +713,8 @@ function compute(cfg){
   for(const shape of candidates){
     // 并发数 B 是输出：在该形状的 KV 槽位与两条 SLA 约束下，取最大可行批
     const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes)
-                                  * (shape.PP * Math.min(shape.TP, m.kvh || 1))
+                                  * (shape.dpa ? shape.PP * shape.TP
+                                               : shape.PP * Math.min(shape.TP, m.kvh || 1))
                                   / (shape.gpus * Math.max(1, kvPerReq))));
     let Bsla = 1, perfSla = null;
     for(let b = 1; b <= Math.min(slots, 4096); b++){
@@ -768,7 +773,8 @@ function compute(cfg){
       let best = null;
       for(const shape of shapeCandidates(g, cfg, wBytes, kvInst, gpuTotal)){
         const slots = Math.max(1, Math.floor((budget * shape.gpus - wBytes)
-                                  * (shape.PP * Math.min(shape.TP, m.kvh || 1))
+                                  * (shape.dpa ? shape.PP * shape.TP
+                                               : shape.PP * Math.min(shape.TP, m.kvh || 1))
                                   / (shape.gpus * Math.max(1, kvPerReq))));
         let conc;
         if(kind === "P"){
@@ -961,6 +967,7 @@ function shapeLabel(shape){
   const parts = [];
   if(shape.TP > 1) parts.push("TP" + shape.TP);
   if(shape.PP > 1) parts.push("PP" + shape.PP);
+  if(shape.dpa) parts.push("DP attention");
   return parts.length ? parts.join(" × ") : "单卡";
 }
 
