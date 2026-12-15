@@ -1231,6 +1231,7 @@ function renderDeploy(r){
         <div class="kv"><span>单实例 prefill</span><b>${fmt(pPerf.prefillTps, 0)} tok/s</b></div>
         <div class="kv"><span>P 集群合计</span><b>${fmt(best ? best.P : 0, 0)} tok/s</b></div>
         <div class="kv"><span>实例数</span><b>${best ? best.nP : 0}</b></div>
+        <div class="kv"><span>P 池节点</span><b>${nodesOf(pShape.gpus * (best ? best.nP : 0), cfg.gpuPerNode)}（配比 ${fmt((best ? best.nP : 0) * pShape.gpus / Math.max(1, (best ? best.nP : 0) * pShape.gpus + (best ? best.nD : 0) * dShape.gpus) * 100, 1)}%）</b></div>
         <div class="kv"><span>每卡显存</span><b>${bytes(r.wBytes / pShape.gpus)}</b></div>
       </div>
       <div class="mini"><h4>D 实例（decode 节点）</h4>
@@ -1239,6 +1240,7 @@ function renderDeploy(r){
         <div class="kv"><span>单实例 decode</span><b>${fmt(dPerf.decodeAggTps, 0)} tok/s</b></div>
         <div class="kv"><span>D 集群合计</span><b>${fmt(best ? best.D : 0, 0)} tok/s</b></div>
         <div class="kv"><span>实例数</span><b>${best ? best.nD : 0}</b></div>
+        <div class="kv"><span>D 池节点</span><b>${nodesOf(dShape.gpus * (best ? best.nD : 0), cfg.gpuPerNode)}（配比 ${fmt((best ? best.nD : 0) * dShape.gpus / Math.max(1, (best ? best.nP : 0) * pShape.gpus + (best ? best.nD : 0) * dShape.gpus) * 100, 1)}%）</b></div>
         <div class="kv"><span>decode 单流</span><b>${fmt(dPerf.decodePerStream, 1)} tok/s</b></div>
         <div class="kv"><span>TPOT P99</span><b>${fmt(dPerf.tpotP99, 1)} ms <i style="font-style:normal;color:var(--dim)">(${fmt(dPerf.tpsP99, 1)} tok/s)</i></b></div>
       </div>
