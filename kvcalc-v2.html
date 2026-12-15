@@ -1123,9 +1123,16 @@ function altModeTok(result){
    ===================================================================== */
 function shapeLabel(shape){
   const parts = [];
-  if(shape.TP > 1) parts.push("TP" + shape.TP);
-  if(shape.PP > 1) parts.push("PP" + shape.PP);
-  if(shape.dpa) parts.push("DP attention" + (shape.epDeg ? " · EP" + shape.epDeg : ""));
+  if(shape.dpa){
+    // DP attention：attention 走数据并行（每卡不同请求、权重全量），MoE 走 EP
+    parts.push("DP" + shape.TP);
+    if(shape.PP > 1) parts.push("PP" + shape.PP);
+    if(shape.epDeg) parts.push("EP" + shape.epDeg);
+  } else {
+    if(shape.TP > 1) parts.push("TP" + shape.TP);
+    if(shape.PP > 1) parts.push("PP" + shape.PP);
+    if(shape.epDeg) parts.push("EP" + shape.epDeg);
+  }
   return parts.length ? parts.join(" × ") : "单卡";
 }
 
