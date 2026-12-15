@@ -65,6 +65,8 @@
   .b-model>.hd .no{background:var(--model)} .b-model>.hd h2{color:var(--model)}
   .b-load>.hd .no{background:var(--load)} .b-load>.hd h2{color:var(--load)}
   .b-kv>.hd .no{background:#7b5cd6}       .b-kv>.hd h2{color:#7b5cd6}
+  .b-kv.off .bd{opacity:.42;filter:grayscale(1);pointer-events:none;user-select:none}
+  .b-kv.off>.hd .no{background:#c5d0de}   .b-kv.off>.hd h2{color:var(--dim)}
 
   .row{display:grid;grid-template-columns:1fr;gap:4px}
   .row.two{grid-template-columns:1fr 1fr;gap:10px}
@@ -277,7 +279,7 @@
     </section>
 
     <!-- 4 KV 存储 -->
-    <section class="card b-kv">
+    <section class="card b-kv" id="kvCard">
       <div class="hd"><div class="no">4</div><h2>KV 存储</h2>
         <label class="sw" title="启用 KV 分层缓存">
           <input type="checkbox" id="kvOn">
@@ -1530,6 +1532,13 @@ function render(){
 
   const kvTag = $("kvTag");
   if(kvTag) kvTag.textContent = cfg.kvOn ? "开启" : "关闭";
+  const kvCard = $("kvCard");
+  if(kvCard){
+    kvCard.classList.toggle("off", !cfg.kvOn);
+    for(const el of kvCard.querySelectorAll("input")){
+      if(el.id !== "kvOn") el.disabled = !cfg.kvOn;
+    }
+  }
   out.innerHTML = `
     <section class="hero">
       ${renderDeploy(r)}
