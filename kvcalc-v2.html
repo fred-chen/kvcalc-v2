@@ -243,16 +243,16 @@
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
         <div class="row two">
-          <div><label>上下文平均长度 <span class="q">tok</span></label><input type="number" id="ctxLen" value="56000" min="256" max="4194304" step="256"></div>
-        <div><label>输入长度 <span class="q">tok</span></label><input type="number" id="inLen" value="56000" min="1" max="4194304"></div>
+          <div><label>历史前缀 <span class="q">tok（可命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
+          <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
+        </div>
+        <div class="row two">
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
+          <div><label>场景命中率 <span class="q">%</span></label><input type="text" id="hitShow" value="85%" readonly style="background:#f6f8fb"></div>
         </div>
         <div class="row two">
           <div><label>TTFT 目标 <span class="q">ms / 流</span></label><input type="number" id="ttftTarget" value="1680" min="1" max="600000"></div>
           <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="80" min="0.1" max="1000" step="0.1"></div>
-        </div>
-        <div class="row two">
-          <div><label>场景命中率 <span class="q">%</span></label><input type="number" id="hitRate" value="85" min="0" max="100"></div>
         </div>
         <div class="row two">
           <div><label>忙时起 <span class="q">时</span></label><input type="number" id="busyFrom" value="10" min="0" max="23"></div>
@@ -262,6 +262,28 @@
           <div><label>忙时负荷 <span class="q">%</span></label><input type="number" id="busyLoad" value="100" min="1" max="100"></div>
           <div><label>闲时负荷 <span class="q">%</span></label><input type="number" id="idleLoad" value="30" min="1" max="100"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- 4 KV 存储 -->
+    <section class="card b-kv">
+      <div class="hd"><div class="no">4</div><h2>KV 存储</h2><span class="tag" id="kvTag">默认关闭</span></div>
+      <div class="bd">
+        <label class="chk"><input type="checkbox" id="kvOn"> <span>启用 KV 分层缓存（关闭则只算 HBM）</span></label>
+        <div class="row two">
+          <div><label>G2 host 缓存 <span class="q">GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
+          <div><label>G2.5 RDMA 内存池 <span class="q">GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
+        </div>
+        <div class="row three">
+          <div><label>G3.5/G4 单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
+          <div><label>单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
+          <div><label>设备台数</label><input type="number" id="g4N" value="10" min="0" max="1000"></div>
+        </div>
+        <div class="row two">
+          <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
+          <div><label>期待寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="3" min="1" max="10"></div>
+        </div>
+        <div class="hint" id="kvHint">关闭时只算 HBM；开启后 KV 可换出到 G2/G2.5/G3.5 再读回，避免重算。</div>
       </div>
     </section>
 
@@ -471,10 +493,10 @@ function readCfg(){
     inflight: Math.max(1, Math.round(num("inflight", 4))),
     tpForce: Math.max(0, Math.round(num("tpForce", 0))),
     ppForce: Math.max(0, Math.round(num("ppForce", 0))),
-    ctxLen: Math.max(256, Math.round(num("ctxLen", 56000))),
     pd: $("pd").checked,
     scenario: $("scenario").value,
-    inLen: Math.max(1, Math.round(num("inLen", 56000))),
+    histLen: Math.max(0, Math.round(num("histLen", 47600))),
+    newLen: Math.max(1, Math.round(num("newLen", 8400))),
     outLen: Math.max(1, Math.round(num("outLen", 700))),
     ttftTarget: Math.max(1, num("ttftTarget", 1680)),
     tpsTarget: Math.max(0.1, num("tpsTarget", 80)),
@@ -482,8 +504,20 @@ function readCfg(){
     busyFrom: clamp(num("busyFrom", 10), 0, 24),
     busyTo: clamp(num("busyTo", 17), 0, 24),
     busyLoad: clamp(num("busyLoad", 100), 1, 100),
-    idleLoad: clamp(num("idleLoad", 30), 1, 100)
+    idleLoad: clamp(num("idleLoad", 30), 1, 100),
+    kvOn: $("kvOn").checked,
+    g2GB: Math.max(0, num("g2GB", 512)),
+    g25GB: Math.max(0, num("g25GB", 1024)),
+    g4CapTB: Math.max(0, num("g4CapTB", 384)),
+    g4Bw: Math.max(0, num("g4Bw", 240)),
+    g4N: Math.max(0, Math.round(num("g4N", 10))),
+    dwpd: Math.max(0.1, num("dwpd", 1)),
+    lifeYr: Math.max(1, num("lifeYr", 3))
   };
+  cfg.inLen   = cfg.histLen + cfg.newLen;
+  cfg.ctxLen  = Math.max(256, cfg.inLen);
+  cfg.hitRate = clamp(cfg.histLen / Math.max(1, cfg.inLen) * 100, 0, 100);
+  return cfg;
 }
 
 /* 算力档位：GPU 支持 ∩ 权重精度。INT4/FP4 权重但卡无 FP4 核心时按 BF16 反量化算。 */
@@ -524,6 +558,56 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
     }
   }
   return out;
+}
+
+/* =====================================================================
+   KV 分层缓存：无存储时被挤出的 KV 只能重算；有存储时可读回，代价是带宽
+   ===================================================================== */
+function computeKV(cfg, nopd, m, kvPerReq, perf){
+  const kvGB  = kvPerReq / 1e9;
+  const tiers = [
+    {k:"G2  host DRAM",   on: cfg.g2GB  > 0, capGB: cfg.g2GB,  bw: 50},
+    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB, bw: (cfg.rdmaBW || 80)},
+    {k:"G3.5|G4 全闪",     on: cfg.g4CapTB > 0 && cfg.g4N > 0,
+     capGB: cfg.g4CapTB * 1024 * cfg.g4N, bw: cfg.g4Bw * Math.max(1, cfg.g4N)}
+  ].filter(t => t.on);
+
+  // 读回一层 KV 的延迟（ms）：取最慢的启用层作为保守估计
+  const reloadMs = tiers.length
+    ? Math.max(...tiers.map(t => kvGB / Math.max(1, t.bw) * 1000)) : 0;
+  const extraSlots = tiers.reduce((a,t) => a + Math.floor(t.capGB / Math.max(1e-6, kvGB)), 0);
+  const capGB = tiers.reduce((a,t) => a + t.capGB, 0);
+
+  const slotsHBM  = nopd.slots;
+  const slotsAll  = slotsHBM + extraSlots;
+  // 无存储：溢出请求的 KV 被挤掉 → 必须重算（按未命中的新增前缀计）
+  const recomputeMs = cfg.newLen / Math.max(1, perf.prefillTps) * 1000;
+  // 有存储：读回比重算便宜，TTFT 惩罚取两者较小
+  const penaltyMs = Math.min(recomputeMs, reloadMs);
+
+  function concWith(slots, pen){
+    const b = nopd.bRes;
+    if(b <= slots) return {conc: b, pen: 0, bind: "SLA"};
+    const budget = Math.max(0, cfg.ttftTarget - pen);
+    // 溢出部分受 TTFT 预算挤压：可用并发按 (目标−惩罚)/原TTFT 比例收缩
+    const ttft0 = nopd.perf ? (cfg.newLen / Math.max(1, nopd.perf.prefillTps) * 1000) : 1;
+    const scale = budget / Math.max(1, ttft0);
+    const bAdj  = Math.max(1, Math.floor(b * Math.min(1, scale)));
+    return {conc: Math.min(bAdj, slots), pen, bind: "KV"};
+  }
+  const base = concWith(slotsHBM, 0);          // 纯 HBM（溢出即重算）
+  const withKV = concWith(slotsAll, penaltyMs);
+
+  // 寿命：写入量 = 并发 × 每秒完成请求数 × 单请求 KV
+  const reqSec  = withKV.conc / Math.max(1e-6, cfg.outLen / Math.max(1, perf.decodePerStream));
+  const writeGBPerDay = reqSec * 86400 * kvGB;
+  const g4OnlyGB = (cfg.g4CapTB > 0 && cfg.g4N > 0) ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
+  const tbwGB   = g4OnlyGB * cfg.dwpd * 365;          // 每年可写
+  const lifeYr  = writeGBPerDay > 0 ? tbwGB / (writeGBPerDay * 365) : Infinity;
+  const retainHr = writeGBPerDay > 0 ? capGB / writeGBPerDay * 24 : Infinity;
+
+  return {tiers, reloadMs, recomputeMs, penaltyMs, extraSlots, capGB,
+          slotsHBM, slotsAll, base, withKV, lifeYr, writeGBPerDay, retainHr, g4OnlyGB};
 }
 
 /* =====================================================================
@@ -906,7 +990,7 @@ function compute(cfg){
     shape: chosenShape,
     perf: activePerf,
     decPerf: usePD ? pd.dPerf : nopd.perf,
-    perGPUMem, candidates: candidates.length,
+    perGPUMem, candidates: candidates.length, kvPerReqGB: kvPerReq / 1e9,
     nopd, pd, usePD, ttft, busyIdle, hbm,
     activeTok, decodePerStream: decPerStream,
     tInst: usePD ? pd.best.tot : nopd.tInst,
@@ -935,6 +1019,9 @@ function compute(cfg){
                          : (pd && pd.best ? pd.best.tot : altModeTok(result));
   // PD 需要 P、D 两套完整权重，GPU 不够时不可行
   result.pdFeasible = !!(pd && pd.best && pd.best.nP > 0 && pd.best.nD > 0);
+
+  /* ---------- KV 分层缓存（G2 host / G2.5 RDMA 池 / G3.5|G4 全闪） ---------- */
+  result.kv = computeKV(cfg, nopd, m, kvPerReq, activePerf);
   return result;
 }
 
@@ -1391,12 +1478,61 @@ function render(){
     <section class="hero">${renderBusyIdle(r)}</section>
     <section class="hero">${renderHbm(r)}</section>
     <section class="hero">${renderCompare(r)}</section>
-    <section class="hero">${renderMethod()}</section>`;
+    <section class="hero">${renderMethod()}</section>
+    ${cfg.kvOn ? renderKV(r, cfg) : ""}`;
 }
 
 /* =====================================================================
    事件
    ===================================================================== */
+function renderKV(r, cfg){
+  const k = r.kv; if(!k) return "";
+  const gain = k.withKV.conc - k.base.conc;
+  const lifeBad = k.lifeYr < cfg.lifeYr;
+  const rows = k.tiers.map(t => `<tr><td class="k">${t.k}</td>
+    <td class="v">${fmt(t.capGB, 0)} GB</td>
+    <td class="v">${fmt(Math.floor(t.capGB / Math.max(1e-6, r.kvPerReqGB)), 0)} 条</td>
+    <td class="v">${fmt(t.bw, 0)} GB/s</td>
+    <td class="v">${fmt(r.kvPerReqGB / Math.max(1, t.bw) * 1000, 2)} ms</td></tr>`).join("");
+
+  return `
+  <section class="hero">
+    <div class="t"><h3>KV 分层缓存</h3>
+      <span class="pill">可容纳 ${fmt(k.slotsAll, 0)} 条（HBM ${fmt(k.slotsHBM, 0)} + 缓存 ${fmt(k.extraSlots, 0)}）</span>
+      <span class="pill ${gain > 0 ? "ok" : ""}">并发 ${gain >= 0 ? "+" : ""}${fmt(gain, 0)}</span></div>
+    <div class="tbl">
+      <table>
+        <tr><th>层级</th><th>容量</th><th>可存请求</th><th>带宽</th><th>读回延迟</th></tr>
+        ${rows}
+      </table>
+    </div>
+    <div class="tbl" style="margin-top:10px">
+      <table>
+        <tr><th>指标</th><th>纯 HBM</th><th>加 KV 存储</th><th>收益</th></tr>
+        <tr><td class="k">并发请求数</td><td class="v">${fmt(k.base.conc, 0)}</td>
+            <td class="v">${fmt(k.withKV.conc, 0)}</td>
+            <td class="v">${gain >= 0 ? "+" : ""}${fmt(gain, 0)}（${fmt(k.base.conc ? gain / k.base.conc * 100 : 0, 1)}%）</td></tr>
+        <tr><td class="k">溢出请求惩罚</td><td class="v">${fmt(k.recomputeMs, 1)} ms（重算）</td>
+            <td class="v">${fmt(k.penaltyMs, 2)} ms（读回）</td>
+            <td class="v">省 ${fmt(k.recomputeMs - k.penaltyMs, 1)} ms</td></tr>
+        <tr><td class="k">受限于</td><td class="v">${k.base.bind}</td>
+            <td class="v">${k.withKV.bind}</td><td class="v">—</td></tr>
+      </table>
+    </div>
+    ${k.g4OnlyGB > 0 ? `
+    <div class="tbl" style="margin-top:10px">
+      <table>
+        <tr><th>全闪持久化层</th><th>数值</th><th>判定</th></tr>
+        <tr><td class="k">每日 KV 写入量</td><td class="v">${fmt(k.writeGBPerDay / 1024, 2)} TB/天</td><td class="v">—</td></tr>
+        <tr><td class="k">预估寿命</td>
+            <td class="v ${lifeBad ? "bad" : ""}">${fmt(k.lifeYr, 1)} 年</td>
+            <td class="v ${lifeBad ? "bad" : ""}">${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
+        <tr><td class="k">KV 保留窗口</td><td class="v">${fmt(k.retainHr, 1)} 小时</td><td class="v">按当前写入速率</td></tr>
+      </table>
+    </div>` : ""}
+  </section>`;
+}
+
 function fillSelects(){
   $("gpu").innerHTML = Object.entries(GPUS)
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
@@ -1412,10 +1548,10 @@ function fillSelects(){
 function syncScenario(){
   const s = SCENARIOS[$("scenario").value];
   if(!s) return;
-  $("inLen").value = s.inLen;
-  $("outLen").value = s.outLen;
-  $("hitRate").value = s.hit;
-  $("ctxLen").value = s.inLen;
+  const hist = Math.round(s.inLen * s.hit / 100);
+  $("histLen").value = hist;
+  $("newLen").value  = Math.max(1, s.inLen - hist);
+  $("outLen").value  = s.outLen;
   // TTFT 目标统一按「1M token prefill 在 40s 内完成」折算：25,000 tok/s → inLen × 0.04 ms
   $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
   $("tpsTarget").value   = TARGET_DECODE_TPS;
@@ -1438,8 +1574,9 @@ function init(){
   $("pd").addEventListener("change", render);
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
-               "wq","kq","ctxLen","inLen","outLen","ttftTarget","tpsTarget",
-               "hitRate","busyFrom","busyTo","busyLoad","idleLoad"];
+               "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
+               "busyFrom","busyTo","busyLoad","idleLoad",
+               "kvOn","g2GB","g25GB","g4CapTB","g4Bw","g4N","dwpd","lifeYr"];
   for(const id of ids){
     const el = $(id);
     if(!el) continue;                     // 控件可能已被移除，跳过而不是抛错
