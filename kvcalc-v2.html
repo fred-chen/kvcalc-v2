@@ -841,7 +841,7 @@ function compute(cfg){
   const budget   = g.mem * 1e9 * cfg.memUtil / 100;
   const hit      = cfg.hitRate / 100;
   // SLA 口径：以「均值 → P99」的线性插值系数作用到求解器（均值=0, P50=.15, P75=.35, P95=.8, P99=1）
-  const kPct = ({"mean":0,"50":0.15,"75":0.35,"95":0.80,"99":1.0})[cfg.slaPct] ?? 1;
+  const kPct = ({"mean":0,"50":0.15,"75":0.35,"95":0.80,"99":1.0})[cfg.slaPct] ?? 0.80;
   const ratio    = loadRatio(cfg);
   const minGpus  = Math.ceil((wBytes + kvInstance) / budget);
 
@@ -1543,7 +1543,7 @@ function renderMethod(){
 function render(){
   const cfg = readCfg();
   const pctEl = $("slaPct");
-  cfg.slaPct = (pctEl && pctEl.value) || "99";
+  cfg.slaPct = (pctEl && pctEl.value) || "95";
   const r = compute(cfg);
   const out = $("out");
 
@@ -1569,7 +1569,7 @@ function render(){
       if(el.id !== "kvOn") el.disabled = !cfg.kvOn;
     }
   }
-  const PCT_OPTS = [["99","P99"],["95","P95"],["75","P75"],["50","P50"],["mean","平均"]]
+  const PCT_OPTS = [["95","P95"],["99","P99"],["75","P75"],["50","P50"],["mean","平均"]]
     .map(([v,t]) => `<option value="${v}"${v===cfg.slaPct?" selected":""}>${t}</option>`).join("");
   out.innerHTML = `
     <section class="hero" style="margin-bottom:12px">
@@ -1608,7 +1608,7 @@ function render(){
    ===================================================================== */
 function renderLatency(r, cfg){
   const p = r.decPerf || r.perf;
-  const cur = cfg.slaPct || "99";
+  const cur = cfg.slaPct || "95";
   const K = {"mean":0, "50":0.15, "75":0.35, "95":0.80, "99":1.0};
   const k = (cur in K) ? K[cur] : 1.0;
   const ttftMean = r.ttft.ttftHit;
