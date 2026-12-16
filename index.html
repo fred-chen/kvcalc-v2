@@ -470,6 +470,10 @@ function fmt(v, d = 1){
   if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
   return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
 }
+function msf(v, d = 0){
+  if(v == null || !isFinite(v)) return "–";
+  return Number(v).toLocaleString("en-US", {maximumFractionDigits: d}) + " ms";
+}
 function gpuTotalOf(cfg){ return cfg.nodes * cfg.gpuPerNode; }
 function nodesOf(gpus, perNode){
   const n = gpus / Math.max(1, perNode);
@@ -1183,17 +1187,17 @@ function renderAlerts(r){
   if(sla.ttftOk && sla.tpsOk){
     return `<div style="margin:12px 0;border:1px solid #abefc6;background:var(--ok-bg);
       border-radius:9px;padding:10px 13px;font-size:12.5px;color:var(--ok)">
-      ✓ SLA 达标：TTFT ${fmt(sla.ttftVal, 0)} ms ≤ 目标 ${fmt(cfg.ttftTarget, 0)} ms ·
+      ✓ SLA 达标：TTFT ${msf(sla.ttftVal)} ≤ 目标 ${msf(cfg.ttftTarget)} ·
       decode ${fmt(sla.tpsVal, 1)} tok/s·流 ≥ 目标 ${fmt(cfg.tpsTarget, 1)} tok/s·流
     </div>`;
   }
   const rows = [];
   if(!sla.ttftOk){
     rows.push(`<tr><td class="k">TTFT（命中 ${cfg.hitRate}%）</td>
-      <td class="v">${fmt(sla.ttftVal, 0)} ms</td>
-      <td class="t">目标 ${fmt(cfg.ttftTarget, 0)} ms，超出 ${fmt(sla.ttftVal - cfg.ttftTarget, 0)} ms</td></tr>`);
+      <td class="v">${msf(sla.ttftVal)}</td>
+      <td class="t">目标 ${msf(cfg.ttftTarget)}，超出 ${msf(sla.ttftVal - cfg.ttftTarget)}</td></tr>`);
     rows.push(`<tr><td class="k">TTFT（冷启动·未命中）</td>
-      <td class="v">${fmt(sla.ttftMissVal, 0)} ms</td>
+      <td class="v">${msf(sla.ttftMissVal)}</td>
       <td class="t">目标 ${fmt(cfg.ttftTarget, 0)} ms</td></tr>`);
   }
   if(!sla.tpsOk){
@@ -1264,8 +1268,8 @@ function renderDeploy(r){
         <div class="kv"><span>单实例 decode</span><b>${fmt(perf.decodeAggTps, 0)} tok/s</b></div>
         <div class="kv"><span>decode 单流</span><b>${fmt(perf.decodePerStream, 1)} tok/s</b></div>
         <div class="kv"><span>TPOT P99</span><b>${fmt(perf.tpotP99, 1)} ms <i style="font-style:normal;color:var(--dim)">(${fmt(perf.tpsP99, 1)} tok/s)</i></b></div>
-        <div class="kv"><span>TTFT（命中）</span><b>${fmt(r.ttft.ttftHit, 0)} ms</b></div>
-        <div class="kv"><span>TTFT（冷启动）</span><b>${fmt(r.ttft.ttftMiss, 0)} ms</b></div>
+        <div class="kv"><span>TTFT（命中）</span><b>${msf(r.ttft.ttftHit)}</b></div>
+        <div class="kv"><span>TTFT（冷启动）</span><b>${msf(r.ttft.ttftMiss)}</b></div>
         <div class="kv"><span>每请求固定状态</span><b>${bytes(r.fixedBytes)}</b></div>
       </div>
     </div>`;
@@ -1627,8 +1631,8 @@ function renderLatency(r, cfg){
     <thead><tr><th>阶段</th><th class="num">${lbl}</th><th class="num">SLA 目标</th></tr></thead>
     <tbody>
       <tr><td>TTFT</td>
-          <td class="num"${ttftQ > cfg.ttftTarget ? ' style="color:#b42318"' : ""}>${fmt(ttftQ, 0)} ms</td>
-          <td class="num">${fmt(cfg.ttftTarget, 0)} ms</td></tr>
+          <td class="num"${ttftQ > cfg.ttftTarget ? ' style="color:#b42318"' : ""}>${msf(ttftQ)}</td>
+          <td class="num">${msf(cfg.ttftTarget)}</td></tr>
       <tr><td>decode（TPOT）</td>
           <td class="num"${tpotQ > 1000/cfg.tpsTarget ? ' style="color:#b42318"' : ""}>${fmt(tpotQ, 2)} ms/tok</td>
           <td class="num">${fmt(1000/cfg.tpsTarget, 2)} ms/tok</td></tr>
