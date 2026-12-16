@@ -159,6 +159,7 @@
   table.grid th{background:#f8fafc;font-size:11.5px;color:var(--dim);
     font-weight:650;letter-spacing:.2px}
   table.grid td.num{font-family:var(--mono);text-align:right;white-space:nowrap}
+  table.grid th.num{text-align:right;white-space:nowrap}
   table.grid tr:last-child td{border-bottom:none}
   table.grid td .warn{color:var(--warn);font-weight:700}
   table.grid td .ok{color:var(--ok);font-weight:600}
@@ -1569,6 +1570,9 @@ function render(){
     <section class="hero">${renderCompare(r)}</section>
     <section class="hero">${renderMethod()}</section>
     ${cfg.kvOn ? renderKV(r, cfg) : ""}`;
+
+  const lp = $("latencyPct");
+  if(lp) lp.addEventListener("change", render);
 }
 
 /* =====================================================================
@@ -1576,26 +1580,39 @@ function render(){
    ===================================================================== */
 function renderLatency(r, cfg){
   const p = r.decPerf || r.perf;
+  const cur = ($("latencyPct") && $("latencyPct").value) || "99";
+  const K = {"mean":0, "50":0.15, "75":0.35, "95":0.80, "99":1.0};
+  const k = (cur in K) ? K[cur] : 1.0;
   const ttftMean = r.ttft.ttftHit;
   const ttftP99  = r.sla ? r.sla.ttftVal : ttftMean;
-  const tpotP99  = (p && p.tpotP99) ? p.tpotP99 : 0;
-  const decSec   = cfg.outLen * tpotP99 / 1000;
-  const totalP99 = ttftP99 / 1000 + decSec;
+  const tpotMean = p ? 1000 / Math.max(1e-6, p.decodePerStream) : 0;
+  const tpotP99  = (p && p.tpotP99) ? p.tpotP99 : tpotMean;
+  const ttftQ    = ttftMean + (ttftP99 - ttftMean) * k;
+  const tpotQ    = tpotMean + (tpotP99 - tpotMean) * k;
+  const totalQ   = ttftQ / 1000 + cfg.outLen * tpotQ / 1000;
+  const lbl = ({"mean":"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cur] || cur;
+  const opts = [["99","P99"],["95","P95"],["75","P75"],["50","P50"],["mean","平均"]]
+    .map(([v,t]) => `<option value="${v}"${v===cur?" selected":""}>${t}</option>`).join("");
   return `
-  <div class="hd"><div class="no">⏱</div><h2>每请求时间</h2><span class="tag">P99 口径</span></div>
-  <div class="tbl">
-    <table>
-      <tr><th>阶段</th><th>平均</th><th>P99</th><th>SLA 目标</th></tr>
-      <tr><td class="k">TTFT</td><td class="v">${fmt(ttftMean, 0)} ms</td>
-          <td class="v ${ttftP99 > cfg.ttftTarget ? "bad" : ""}">${fmt(ttftP99, 0)} ms</td>
-          <td class="v">${fmt(cfg.ttftTarget, 0)} ms</td></tr>
-      <tr><td class="k">decode（TPOT）</td><td class="v">${fmt(p ? 1000 / Math.max(1e-6, p.decodePerStream) : 0, 2)} ms/tok</td>
-          <td class="v ${tpotP99 > 1000 / cfg.tpsTarget ? "bad" : ""}">${fmt(tpotP99, 2)} ms/tok</td>
-          <td class="v">${fmt(1000 / cfg.tpsTarget, 2)} ms/tok</td></tr>
-      <tr><td class="k">总时长（TTFT + ${cfg.outLen} tok）</td><td class="v">—</td>
-          <td class="v">${fmt(totalP99, 2)} s</td><td class="v">—</td></tr>
-    </table>
-  </div>`;
+  <div class="t"><h3>每请求时间</h3>
+    <span class="pill">${lbl} 口径</span>
+    <span class="pill" style="margin-left:8px">切换
+      <select id="latencyPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${opts}</select>
+    </span>
+  </div>
+  <table class="grid" style="margin:0 16px 16px">
+    <thead><tr><th>阶段</th><th class="num">${lbl}</th><th class="num">SLA 目标</th></tr></thead>
+    <tbody>
+      <tr><td>TTFT</td>
+          <td class="num"${ttftQ > cfg.ttftTarget ? ' style="color:#b42318"' : ""}>${fmt(ttftQ, 0)} ms</td>
+          <td class="num">${fmt(cfg.ttftTarget, 0)} ms</td></tr>
+      <tr><td>decode（TPOT）</td>
+          <td class="num"${tpotQ > 1000/cfg.tpsTarget ? ' style="color:#b42318"' : ""}>${fmt(tpotQ, 2)} ms/tok</td>
+          <td class="num">${fmt(1000/cfg.tpsTarget, 2)} ms/tok</td></tr>
+      <tr><td>总时长（TTFT + ${cfg.outLen} tok）</td>
+          <td class="num">${fmt(totalQ, 2)} s</td><td class="num">—</td></tr>
+    </tbody>
+  </table>`;
 }
 
 function renderKV(r, cfg){
