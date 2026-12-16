@@ -1,96 +1,105 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2** · 纯计算节点版（**只算 HBM**）。
+大模型推理容量计算器 **v2.1** · 计算节点 + HBM + 可选 KV 分层存储。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
 ## 这一版算什么
 
-只回答一个问题：**给定这批 GPU 和这个模型，每张卡能装多少 KV、单实例能跑多快、集群总吞吐多少。**
+给定 GPU、模型、精度、负载与 SLA，回答：
 
-- 权重与 KV 全部落在 **HBM**，显存预算 = 显存 × 利用率。
-- KV 命中视为「就在 HBM 前缀缓存里复用」，**不产生搬运耗时**，所以不设「KV 恢复带宽」这条腿。
-- 命中率能否兑现，取决于 HBM 里还剩多少空间做前缀缓存 —— 见「HBM 内的 KV 布局」卡片。
+- 推荐哪种并行形态（TP / PP / DP attention / EP），每实例多少 GPU、多少实例；
+- **SLA 达标下最多能支持多少并发请求**（排队也算，不因为 HBM 不足直接拒绝）；
+- 每请求 TTFT / decode 延迟、集群 prefill / decode 吞吐；
+- 权重与 KV 在 HBM 中占多少、还能缓存多少前缀；
+- 可选 KV 分层（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪）的容量、读回延迟与寿命。
 
-**不包含**（下一版接入）：L2 host 缓存、RDMA 内存池、offload 存储的容量/带宽/命中率与配比推荐。
-本版刻意不做分层，是为了先把纯计算口径做扎实。
+输出区默认折叠明细，只展开结论与关键数字；顶部「展开全部明细」可一次展开。
 
 ## 输入
 
-1. **计算节点**：GPU 型号、单节点 GPU 数、节点总数、每 NV 域节点数（域内 ≈ NVLink）、RDMA 点到点带宽、域内互联带宽、显存利用率。
-2. **模型**：模型、权重精度、KV 精度、单实例在途请求数、上下文平均长度、PD 分离开关、TP/PP 覆盖（0 = 自动推荐）。
-3. **负载**：场景、输入/输出长度、TTFT 目标、decode 目标、KV 保留窗口、场景命中率、忙闲时段与负荷。
+1. **计算节点**：GPU 型号、单节点 GPU 数、节点总数、每 NV 域节点数、RDMA 带宽、域内互联带宽、显存利用率。
+2. **模型**：模型、权重精度、KV 精度、PD 分离开关、TP/PP 覆盖（0 = 自动）。
+3. **负载**：场景、历史前缀 / 每轮新增 / 输出长度、TTFT 目标、decode 目标、忙闲时段。
+4. **KV 存储（可选）**：G2 host（每节点 GB，总量 = 每节点 × 节点数）、G2.5 RDMA 总量、全闪单设备容量/带宽/台数、每计算节点存储带宽、DWPD、期待寿命。
 
 ## 输出
 
-- 推荐部署方案：TP / PP 组合、每实例 GPU 数、实例数（不分离）；P/D 各自选型与 P:D 配比（PD 分离）。
-- 集群总吞吐（prefill / decode 分开）、单 token KV、单请求 KV。
-- TTFT（命中 / 冷启动 / 批量最坏）、decode 单流与聚合。
-- 忙时 / 闲时 / 日均加权产能。
-- HBM 内 KV 布局：权重 / 在途 KV / 剩余可做前缀缓存的空间。
-- SLA 判定：TTFT 或 decode 不达标时**红字告警**，但方案不筛除（软约束）。
+- SLA 口径（P95 / P99 / P75 / P50 / 平均）与判定；
+- 推荐部署：形态、实例数、GPU 占用、并发用户数、计算吞吐、prefill（新算）、decode、单 token KV；
+- 每请求时间：TTFT / TPOT / 总时长，当前口径与 SLA 目标；
+- 折叠明细：容量与产能、忙闲时段、已部署实例 HBM 布局、模式对比、KV 分层、口径与实测校准。
 
 ## 推荐算法
 
-唯一标准是**总吞吐最大**：
+**SLA 达标下，并发请求数最大**；SLA 均不达标时，按 SLA 裕度选「最不坏」的形态。
 
-- 枚举所有可行 `(TP, PP)`，约束是 `TP ≤ 一个 NV 域内的 GPU 数` 且 `权重 + KV` 装得下；
-- TP 只在同一 NV 域内跨节点（域内 ≈ NVLink），跨域一律 PP；
-- 对每个组合算单实例吞吐，按「每 GPU 吞吐」择优；
-- PD 分离时 P、D 各持有**完整权重**（显存双份，这是真实代价），再按两条腿等速求 P:D 配比。
+- 枚举 `(TP, PP)`；PP 必须整除层数；TP attention 要求 `qheads % TP == 0`；DPA 不做 attention TP 切分，但要满足 MoE / MLA 条件；EP 取不超过 `min(TP,64)` 且整除专家数的最大 2 的幂。
+- 权重占用按真实复制关系计：DPA attention 在 TP 个 rank 上复制；EP < TP 时专家权重在 TP/EP 个组间复制。
+- 允许排队：批大小 `b` 可以超过 HBM 槽位。超出部分的 KV 若无存储则整段重算，有存储则从最快可用层读回；代价按批内平均计入 TTFT。
+- PD 分离：P/D 各自持有完整权重；P 池按 TTFT 约束求最大批，D 池按 decode 单流约束求最大批；再用 Little's law `并发 = 到达率 × (TTFT + outLen / decodePerStream)` 枚举 `nP/nD`，取并发最大的组合。
+- **PD 模式下 D 池同时在 decode 的请求数受 HBM 槽位约束**；超出槽位的请求在准入队列等待，不直接拒绝，但等待时间未计入 TTFT 模型。PD 模式不使用 KV 分层存储。
 
 ## 计算口径
 
 ```
 每 token KV     = (注意力元素数 + indexer 元素数) × KV 精度字节
 单请求 KV       = 上下文 × 每 token KV + 线性注意力固定状态
-每卡显存需求    = (权重 + KV) ÷ (TP × PP)
+每卡显存需求    = (实例权重占用 + 常驻 KV) ÷ 实例 GPU 数
 
-prefill 吞吐    = η_prefill × TP × PP × 单卡算力 ÷ 每 token FLOPs × TP 效率 × PP 流水填充率
-每 token FLOPs  = 2 × 激活参数 + 2 × 注意力层 × heads × attnDim × 有效上下文
+prefill 每 token FLOPs = 2 × prefill 激活参数 + 2 × 注意力层 × qheads × attnDim × 有效 prefill 上下文
+prefill 吞吐   = η_prefill × TP × PP × 单卡算力 ÷ 每 token FLOPs × PP 流水填充率/均衡 × PD 折损
 
-decode 每步     = max(显存腿, 算力腿) ÷ TP 效率 + 每级逐层 all-reduce 延迟
-显存腿          = (激活权重 + 在途 × 有效上下文 × 每 token KV) ÷ (TP × PP) ÷ 单卡带宽
-算力腿          = 在途 × 每 token FLOPs ÷ (TP × PP × 单卡算力)
-decode 单流     = 1 ÷ 每步耗时 × η_decode × MoE 稀疏效率 × KV 压力衰减
+decode 每步    = max(显存腿, 算力腿) + 逐层通信 + MoE all-to-all
+显存腿         = (激活权重 + 单 microbatch KV 读取) ÷ (TP × PP) ÷ 单卡带宽
+算力腿         = 批大小 × 每 token decode FLOPs ÷ (TP × PP × 单卡算力)
+decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 × PD 折损
 ```
 
-- **DSA 稀疏注意力**（GLM / Kimi / DeepSeek）：只和最近 top-k（2048 / 512）个 token 做注意力，KV 读取与注意力 FLOPs 都按 top-k 收窄。
-- **PP 流水填充率** = `min(1, 在途 / PP)`：微批数量不足 PP 级数时部分级空转。
-- **PD 分离**：KV 从 P 经 RDMA 搬到 D 的耗时计入 TTFT，并带跨节点协同吞吐折损。
+- **prefill 注意力按因果平均上下文计**：命中率为 h 时平均看 `inLen × (1+h)/2`；冷启动（完全未命中）看 `inLen/2`；DSA 仍按 top-k。批内 P99 请求按完全未命中单算。
+- **P99 / P95 decode 干扰**：其他请求的 prefill 会插入当前请求 decode，停顿比例按 `rho × (1 − overlap) × (B−1)/B` 计；B=1 时不把自身 prefill 算作 decode 停顿。
+- **PP 流水填充率** = `B/(B+PP−1)`；PP 必须整除层数，层数不均按最重 stage 扣效率。
+- **KV 读回**：单请求带宽 = `min(并行读者数 × 每读者带宽, 集群聚合带宽 ÷ 实例数)`；读者数按 DPA 的 PP 级数或 TP attention 的 `PP × min(TP, kvh)` 计。
+- **KV 分层**：G2 host 按每节点容量 × 节点数；G2.5 RDMA 按总量；G4 按单设备容量 × 台数。关闭时溢出整段重算，开启时按读回延迟从快到慢填充。
 
 ## 实测校准（ai4090 · 2026-12）
 
-标定机：Qwen3.8-27B-INT4、TP=2（2×RTX4090，48GB，BF16 330 TFLOPS，2016 GB/s）。
+标定机：Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）。
 
-| 指标 | 模型 | 实测 | 偏差 |
-|---|---|---|---|
-| 每 token KV | 32 KiB | 34.4 KiB | −7% |
-| 冷启动 TTFT（56,000 tok） | 12.04 s | 12.11 s | −0.6% |
-| decode 单流 c1 | 85.9 tok/s | 86.5 tok/s | −1% |
-| decode 单流 c4 | 61.2 tok/s | 50.1 tok/s | +22% |
-| decode 单流 c8 | 42.5 tok/s | 41.6 tok/s | +2% |
-| decode 单流 c12 | 31.2 tok/s | 38.3 tok/s | −19% |
+| 指标 | 当前模型 | 实测 |
+|---|---|---|
+| 每 token KV | 全模型 32 KiB（TP2 每 rank 约 16 KiB） | 17.2 KiB/token/rank |
+| 冷启动 TTFT（56,000 tok） | 12.08 s | 12.1 s |
+| decode 单流 c1 | 88.3 tok/s | 86.5 tok/s |
+| decode 单流 c4 | 66.1 tok/s | 50.1 tok/s |
+| decode 单流 c8 | 49.5 tok/s | 41.6 tok/s |
+| decode 单流 c12 | 39.6 tok/s | 38.3 tok/s |
 
-低并发（c2）实测偏低是波形效应（所有请求同时到达、KV 命中率逐波衰减），模型给的是稳态值，偏差可到 +47%。
-c8 的吻合最能说明「KV 挤占 HBM → decode 效率衰减」这个机制是对的。
+低并发（c4/c8）偏差较大：实测受同批到达、逐波 KV 命中率衰减影响；模型给的是稳态近似。`η_prefill = 0.85`、`η_decode = 0.75`。
 
-复现方式：GPU 选「RTX 4090 24GB（标定用）」、模型选「Qwen3.8-27B（标定用）」，单节点 2 卡、在途 1、INT4 权重、命中率 0，TP 覆盖填 2。
-
-`η_decode` 与 MoE 稀疏效率的幂律指数（`sp^0.8`）是按上表反推的，同时复现了 DeepSeek-V3 级别的公开 decode 水位。
+复现：GPU 选「RTX 4090 24GB（标定用）」、模型选「Qwen3.8-27B（标定用）」，单节点 2 卡、INT4、命中率 0，TP 覆盖填 2。
 
 ## 数据来源
 
-- 总/激活参数：HuggingFace 权重实测（safetensors 字节数）与模型卡。
-- KV 结构：各模型 `config.json`（MLA 取 `kv_lora_rank + qk_rope_head_dim`；GQA 取 `2 × kv_heads × head_dim`；线性注意力按每请求固定状态计入）。
+- 总/激活参数：HuggingFace 权重实测（safetensors 字节数）与模型卡；prefill 激活参数优先用模型卡/技术报告，否则扣除 embedding / lm_head。
+- KV 结构：各模型 `config.json`（MLA 取 `kv_lora_rank + qk_rope_head_dim`；GQA 取 `2 × kv_heads × head_dim`；线性注意力按每请求固定状态计入；DSA 按 `index_topk` 收窄注意力窗口）。
 - GPU 算力：厂商公开**稠密**值（稀疏值 ÷2）。
 - 海光 S2000 为未发布参考值：FP4 2.66 PF / FP8 1.33 PF / BF16 0.665 PF / 144 GB / 3.4 TB/s。
 
 ## 已知边界
 
-- KV 按「上下文平均长度 × 在途请求数」全量驻留，实际引擎用 `--max-total-tokens` 截断，所以真实可容纳的在途请求通常更多（页面给出建议值）。
-- decode 单流是 roofline × 效率的估计，高度稀疏 MoE 的真实值波动较大（±2×）。
-- 只算 HBM；不含 CPU/网络/存储侧的排队与背压。
+- PD 的 D 池并发受 HBM 槽位约束；PD 不使用 KV 分层存储。D 池排队等待时间未计入 TTFT。
+- decode 单流是逐层 roofline + 通信的估计，高度稀疏 MoE 的真实值波动较大。
+- KV 命中视为前缀缓存零搬运；缓存替换策略未建模，KV 写入量按未命中前缀计，未做跨请求去重。
+- 输入长度超过模型 `ctx` 时不会强行截断，结果仅作外推参考。
+
+## 测试
+
+```bash
+cd kvcalc-v2
+node --test tests/kvcalc.test.js   # 单元测试：数据、形态约束、标定点、SLA、PD、KV、渲染
+node tests/sweep.js                # 参数扫描，报告写入 tests/sweep-report.txt
+```
 
 ## 发布
 

@@ -1,0 +1,76 @@
+# 参数扫描 2026-12-16T21:23:02.332Z
+组合数 1152，违规 0，SLA 未达标 58
+
+## 违规
+（无）
+
+## SLA 未达标（按 GPU/模型/场景，去重前 30）
+h200/qwen38/math pd=true kv=false: TTFT 28/16ms BAD, decode 80.0 ok
+h200/qwen38/math pd=true kv=true: TTFT 28/16ms BAD, decode 80.0 ok
+h200/glm53/math pd=true kv=false: TTFT 47/16ms BAD, decode 80.0 ok
+h200/glm53/math pd=true kv=true: TTFT 47/16ms BAD, decode 80.0 ok
+h200/glm53flash/math pd=true kv=false: TTFT 42/16ms BAD, decode 80.0 ok
+h200/glm53flash/math pd=true kv=true: TTFT 42/16ms BAD, decode 80.0 ok
+h200/kimi31/math pd=true kv=false: TTFT 38/16ms BAD, decode 80.0 ok
+h200/kimi31/math pd=true kv=true: TTFT 38/16ms BAD, decode 80.0 ok
+b200/qwen38/math pd=true kv=false: TTFT 28/16ms BAD, decode 80.0 ok
+b200/qwen38/math pd=true kv=true: TTFT 28/16ms BAD, decode 80.0 ok
+b200/glm53/math pd=true kv=false: TTFT 35/16ms BAD, decode 80.0 ok
+b200/glm53/math pd=true kv=true: TTFT 35/16ms BAD, decode 80.0 ok
+b200/glm53flash/math pd=true kv=false: TTFT 29/16ms BAD, decode 81.7 ok
+b200/glm53flash/math pd=true kv=true: TTFT 29/16ms BAD, decode 81.7 ok
+b200/dsv41/math pd=true kv=false: TTFT 26/16ms BAD, decode 84.8 ok
+b200/dsv41/math pd=true kv=true: TTFT 26/16ms BAD, decode 84.8 ok
+b200/qwen27b/math pd=true kv=false: TTFT 31/16ms BAD, decode 85.8 ok
+b200/qwen27b/math pd=true kv=true: TTFT 31/16ms BAD, decode 85.8 ok
+b200/kimi31/math pd=true kv=false: TTFT 31/16ms BAD, decode 80.1 ok
+b200/kimi31/math pd=true kv=true: TTFT 31/16ms BAD, decode 80.1 ok
+b300/qwen38/math pd=true kv=false: TTFT 28/16ms BAD, decode 80.0 ok
+b300/qwen38/math pd=true kv=true: TTFT 28/16ms BAD, decode 80.0 ok
+b300/glm53/math pd=true kv=false: TTFT 44/16ms BAD, decode 80.0 ok
+b300/glm53/math pd=true kv=true: TTFT 44/16ms BAD, decode 80.0 ok
+b300/glm53flash/math pd=true kv=false: TTFT 29/16ms BAD, decode 81.7 ok
+b300/glm53flash/math pd=true kv=true: TTFT 29/16ms BAD, decode 81.7 ok
+b300/dsv41/math pd=true kv=false: TTFT 26/16ms BAD, decode 84.8 ok
+b300/dsv41/math pd=true kv=true: TTFT 26/16ms BAD, decode 84.8 ok
+b300/qwen27b/math pd=true kv=false: TTFT 31/16ms BAD, decode 85.8 ok
+b300/qwen27b/math pd=true kv=true: TTFT 31/16ms BAD, decode 85.8 ok
+
+## KV 开启带来的并发变化（非零项前 30）
+（无：所有组合 KV 存储都不改变推荐并发）
+
+## 形态分布（非 PD）
+TP64×PP1+DPA/EP64: 92
+TP64×PP2/EP64: 78
+TP64×PP2+DPA/EP64: 74
+TP64×PP1/EP64: 62
+TP64×PP1+DPA/EP32: 40
+TP64×PP1/EP32: 32
+TP8×PP16: 32
+TP8×PP1: 28
+TP32×PP1/EP32: 22
+TP8×PP8: 12
+TP2×PP1: 12
+TP32×PP4+DPA/EP32: 8
+TP32×PP1+DPA/EP32: 6
+TP4×PP16: 6
+TP32×PP2+DPA/EP32: 4
+TP8×PP2: 4
+TP32×PP3+DPA/EP32: 2
+TP8×PP4: 2
+
+## 代表行（每模型取 coding 场景、b200、非 PD）
+qwen38: TP32×PP4+DPA/EP32 ×1 b=324 slots=5960 conc=324 TTFT=2238ms decode=93.1
+glm53: TP32×PP2+DPA/EP32 ×2 b=439 slots=3668 conc=878 TTFT=2235ms decode=109.0
+glm53flash: TP64×PP1+DPA/EP32 ×2 b=1230 slots=13131 conc=2460 TTFT=2239ms decode=100.8
+dsv41: TP64×PP1+DPA/EP64 ×2 b=2306 slots=106544 conc=4612 TTFT=2240ms decode=80.2
+qwen27b: TP4×PP16 ×2 b=1147 slots=5475 conc=2294 TTFT=2239ms decode=127.1
+kimi31: TP32×PP1+DPA/EP32 ×4 b=98 slots=1843 conc=392 TTFT=2223ms decode=90.2
+
+## 关键案例
+27B/2×4090 标定点：TP2×PP1 b=1 TTFT=12084ms decode=88.3 SLA=true（P95，tpsQ=88.3）
+GLM 1M ctx / 纯 HBM：b=436 conc=6976 penalty=392.6ms recompute=747.6ms tiers=G2:240GB/s/199ms, G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
+GLM 1M ctx / 加 KV（默认带宽）：b=438 conc=7008 penalty=143.9ms recompute=747.5ms tiers=G2:240GB/s/199ms, G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
+GLM 1M ctx / 加 KV + 大 G2.5：b=439 conc=7024 penalty=56.2ms recompute=747.5ms tiers=G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
+PD / 数学短提示：TTFT=35ms（目标 16ms，RDMA 交接 25.1ms）→ 不达标
+KV 命中/读回：G2.5 大池时 7024 vs 纯 HBM 6976（示例，当前配置）
