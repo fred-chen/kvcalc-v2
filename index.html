@@ -1388,10 +1388,10 @@ function renderTables(r){
           <td class="num">0 ms</td></tr>
       <tr><td>TTFT 冷启动</td>
           <td>${fmt(cfg.inLen, 0)} tok ÷ prefill + PP 交接 ${fmt(perf.handoffMs, 2)} ms</td>
-          <td class="num">${fmt(r.ttft.ttftMiss, 0)} ms</td></tr>
+          <td class="num">${msf(r.ttft.ttftMiss)}</td></tr>
       <tr><td>TTFT 命中 ${cfg.hitRate}%</td>
           <td>只算未命中 ${fmt(cfg.inLen * (1 - r.hit), 0)} tok</td>
-          <td class="num">${fmt(r.ttft.ttftHit, 0)} ms</td></tr>
+          <td class="num">${msf(r.ttft.ttftHit)}</td></tr>
       <tr><td>TTFT 批量最坏</td>
           <td>冷启动 × (1 + (${r.inflightPerInst} − 1) × ${CAL.batchTTFT})</td>
           <td class="num">${fmt(r.ttft.ttftBatch, 0)} ms</td></tr>
