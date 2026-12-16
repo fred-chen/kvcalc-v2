@@ -1649,7 +1649,7 @@ function renderKV(r, cfg){
   const lifeBad = k.lifeYr < cfg.lifeYr;
   const inst = Math.max(1, r.nopd ? r.nopd.nInst : 1);
   const rows = k.tiers.map(t => `<tr><td>${t.k}</td>
-    <td class="num">${fmt(t.capGB, 0)} GB</td>
+    <td class="num">${bytes(t.capGB * 1e9)}</td>
     <td class="num">${fmt(Math.floor(t.capGB / Math.max(1e-6, r.kvPerReqGB)), 0)} 条</td>
     <td class="num">${fmt(t.bw, 0)} GB/s</td>
     <td class="num">${fmt(r.kvPerReqGB / Math.max(1, t.bw) * 1000, 2)} ms</td></tr>`).join("");
@@ -1687,7 +1687,7 @@ function renderKV(r, cfg){
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>项目</th><th class="num">数值</th><th class="num">判定</th></tr></thead>
       <tbody>
-        <tr><td>每日 KV 写入量</td><td class="num">${fmt(k.writeGBPerDay / 1024, 2)} TB/天</td><td class="num">—</td></tr>
+        <tr><td>每日 KV 写入量</td><td class="num">${bytes(k.writeGBPerDay * 1e9)}/天</td><td class="num">—</td></tr>
         <tr><td>预估寿命</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${fmt(k.lifeYr, 1)} 年</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
