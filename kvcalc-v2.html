@@ -327,13 +327,13 @@
    kvcalc-v2 · 大模型推理容量计算器 · 纯计算节点版（只算 HBM）
    ---------------------------------------------------------------------
    本版边界：
-     · 权重、KV 全部落在 HBM；
-     · 不引入 L2 host 缓存 / RDMA 内存池 / offload 存储（下一版接入）；
-     · KV 命中视为「就在 HBM 前缀缓存里复用」，零搬运成本。
+     · 权重在 HBM；KV 默认全部落在 HBM；
+     · 可选 KV 分层：G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪（开关默认关闭）；
+     · KV 命中视为「就在 HBM 前缀缓存里复用」，零搬运成本；溢出时按重算（无存储）/ 读回（有存储）计代价。
    口径：
      · prefill 是算力瓶颈，decode 是「逐层显存读取 + 每层 all-reduce」；
      · 常数由 ai4090（2×RTX4090, Qwen3.8-27B-INT4）实测校准；
-     · 推荐以「总吞吐最大」为唯一标准；TTFT / decode 目标为软约束 → 红字告警。
+     · 推荐以「SLA 达标下并发请求数最大」为唯一标准；TTFT / decode 目标为软约束 → 红字告警。
    ===================================================================== */
 
 /* ---------------- 精度字节 ---------------- */
@@ -1421,7 +1421,7 @@ function renderHbm(r){
   const b = r.hbm;
   return `
   <div class="t"><h3>HBM 内的 KV 布局</h3>
-    <span class="pill">本版只算 HBM</span>
+    <span class="pill">${cfg.kvOn ? "含 KV 分层" : "纯 HBM 口径"}</span>
     <span class="pill">${b.insts} 个实例</span>
     <span class="pill ${b.fits ? "" : "red"}">
       余量 ${bytes(Math.max(0, b.freeHbm))} · 命中率需常驻 ${bytes(b.needTokens * r.kvTok)}
@@ -1461,8 +1461,10 @@ function renderHbm(r){
          按当前到达速率可覆盖 ${fmt(b.coverHours, 2)} 小时。`
       : `<span style="color:var(--warn);font-weight:700">
          HBM 已无余量可做前缀缓存：权重 ${bytes(b.wCluster)} + 在途 KV ${bytes(b.kvInFlight)} 已占满。</span>
-         <br>本版只算 HBM，缺口要靠 L2 缓存 / RDMA 内存池 / offload 存储兜住 —— 这些在下一版「KV 缓存设备」输入节里接入。
-         眼下可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
+         <br>${cfg.kvOn
+           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB / G2.5 ${cfg.g25GB} GB / G3.5|G4 ${cfg.g4CapTB * cfg.g4N} TB 可承接溢出 KV，读回替代重算。`
+           : `如需承接溢出 KV，打开第 4 节「KV 存储」开关（G2 host / G2.5 RDMA 池 / G3.5|G4 全闪）。`}
+         眼下也可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
   </div>`;
 }
 
@@ -1498,23 +1500,24 @@ function renderMethod(){
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8），本工具按模型结构逐层推算，与该值同量级。</li>
       <li>prefill 冷启动 TTFT：模型 12.0 s / 实测 12.1 s（56,000 tok，TP2），故 η_prefill = ${CAL.etaPrefill}。</li>
       <li>decode 逐层 roofline 114 tok/s/流 → <b>实测 86.5 tok/s/流</b>，故 η_decode = ${CAL.etaDecode}。</li>
-      <li>并发升高 KV 挤占 HBM：实测 c1 86.5 → c8 41.6 tok/s，模型给 85.9 → 42.5，对应 KV 压力系数 ${CAL.kWPressure}。</li>
-      <li>批量 TTFT：实测 c1 12.1s → c4 33.0s → c8 64.1s，亚线性系数 ${CAL.batchTTFT}。</li>
     </ul>
     <b>假设：</b>prefill 是算力瓶颈（chunked prefill 串行，并发不加速）；decode 是「逐层显存读取 + 每层 all-reduce」
     串行累加，所以 TP 跨节点会明显拖慢 decode；TP 只在同一 NV 域内跨节点，跨域一律 PP；PP 有流水气泡 B/(B+PP-1)；
     PD 分离时 P、D 各自持有完整权重；KV 从 P 到 D 经 RDMA 搬运计入 TTFT。
     <br><br>
-    <b>本版只算 HBM：</b>KV 命中视为「就在 HBM 前缀缓存里复用」，不产生搬运耗时，因此不设恢复带宽腿。
-    命中率能否兑现，取决于 HBM 里还剩多少空间做前缀缓存（见「HBM 内的 KV 布局」）。
+    <b>KV 命中与恢复：</b>命中部分视为已在 HBM 前缀缓存里复用（零搬运）。若在途 KV 超出 HBM 槽位，
+    第 4 节「KV 存储」关闭时溢出请求按<b>重算</b>新增前缀计代价；开启时可从 G2 / G2.5 / G3.5|G4
+    <b>读回</b>，延迟按层级带宽加权 —— G2 按 PCIe Gen6 x16（每卡 ~120GB/s），G2.5 按 RDMA（320GB/s × 固定 0.70
+    多网卡聚合效率），G3.5|G4 按 min(阵列带宽, 节点数 × 每节点存储带宽)。命中率能否兑现仍取决于 HBM 余量
+    （见「HBM 内的 KV 布局」）。
     <br><br>
     <b>数据来源：</b>模型总/激活参数取自 HuggingFace 权重实测与模型卡；KV 结构取自各模型 <code>config.json</code>
     （MLA 取 kv_lora_rank + qk_rope_head_dim；GQA 取 2×kv_heads×head_dim；线性注意力按每请求固定状态计入；
     DSA 按 index_topk 收窄注意力窗口）。GPU 算力取厂商公开稠密值；海光 S2000 为未发布参考值
     （FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s）。
     <br><br>
-    <b>本版范围：</b>只算计算节点、且只算 HBM。L2 host 缓存 / RDMA 内存池 / offload 存储的容量、带宽、
-    命中率与配比推荐，在下一版「KV 缓存设备」输入节里接入。
+    <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层缓存（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪）。
+    开关默认关闭（只算纯 HBM）；开启后输出区给出分层容量、读回延迟、寿命与保留窗口，并与纯 HBM 做 A/B 对比。
   </div>`;
 }
 
