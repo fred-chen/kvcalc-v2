@@ -579,6 +579,8 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
     // 禁止跨域 TP：TP 必须装得进一个 NV 域，tpForce 越过域边界则整体不可行
     for(const PP of [1, 2, 3, 4, 6, 8, 12, 16]){
       if(cfg.ppForce && PP !== cfg.ppForce) continue;
+      // 引擎硬约束：PP 必须整除总层数（每 stage 层数相等）
+      if(mQ.layers && (mQ.layers % PP !== 0)) continue;
       const G = TP * PP;
       if(G < minG || G > gpuTotal) continue;
       if(G > tpNodeCap) continue;               // 单实例不得超过一个 NV 域（否则另一池挤不出 GPU）
@@ -589,7 +591,8 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
       const moeModel = (mQ.total / mQ.active) > 2;
       if((moeModel || (mQ.kvh || 1) === 1) && TP > 1)
         out.push({TP, PP, gpus: G, dpa: true,
-                  epDeg: moeM ? Math.min(TP * PP, 64) : 0});
+                  // EP 只在「一个流水级内」的并行组展开（跨 PP 阶段不共享专家分片）
+                  epDeg: moeM ? Math.min(TP, 64) : 0});
     }
   }
   return out;
@@ -1277,6 +1280,7 @@ function renderDeploy(r){
   }
 
   const {pShape, dShape, pPerf, dPerf, best, idealRatio, xferMs} = r.pd;
+  const ML = (MODELS[cfg.model] || {}).layers || 0;
   const ratioPD = best && best.nD ? (best.nP / best.nD).toFixed(2) : "—";
   return `
     <div class="t">
@@ -1310,7 +1314,8 @@ function renderDeploy(r){
     <div class="two-col">
       <div class="mini"><h4>P 实例（prefill 节点）</h4>
         <div class="kv"><span>并行切分</span><b>${shapeLabel(pShape)}</b></div>
-        <div class="kv"><span>每实例 GPU</span><b>${pShape.gpus}（TP${pShape.TP} × PP${pShape.PP}）</b></div>
+        <div class="kv"><span>每实例 GPU</span><b>${pShape.gpus}（${shapeLabel(pShape)}）</b></div>
+        <div class="kv"><span>层 / 阶段</span><b>${ML} 层${pShape.PP > 1 ? " ÷ PP" + pShape.PP + " = " + (ML / pShape.PP) + " 层/阶段" : ""}</b></div>
         <div class="kv"><span>单实例 prefill</span><b>${fmt(pPerf.prefillTps, 0)} tok/s</b></div>
         <div class="kv"><span>P 集群合计</span><b>${fmt(best ? best.P : 0, 0)} tok/s</b></div>
         <div class="kv"><span>实例数</span><b>${best ? best.nP : 0}</b></div>
@@ -1319,7 +1324,8 @@ function renderDeploy(r){
       </div>
       <div class="mini"><h4>D 实例（decode 节点）</h4>
         <div class="kv"><span>并行切分</span><b>${shapeLabel(dShape)}</b></div>
-        <div class="kv"><span>每实例 GPU</span><b>${dShape.gpus}（TP${dShape.TP} × PP${dShape.PP}）</b></div>
+        <div class="kv"><span>每实例 GPU</span><b>${dShape.gpus}（${shapeLabel(dShape)}）</b></div>
+        <div class="kv"><span>层 / 阶段</span><b>${ML} 层${dShape.PP > 1 ? " ÷ PP" + dShape.PP + " = " + (ML / dShape.PP) + " 层/阶段" : ""}</b></div>
         <div class="kv"><span>单实例 decode</span><b>${fmt(dPerf.decodeAggTps, 0)} tok/s</b></div>
         <div class="kv"><span>D 集群合计</span><b>${fmt(best ? best.D : 0, 0)} tok/s</b></div>
         <div class="kv"><span>实例数</span><b>${best ? best.nD : 0}</b></div>
