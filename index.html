@@ -831,7 +831,8 @@ function compute(cfg){
   const kvTok      = (m.kvElem + (m.idxElem || 0)) * kb;
   const fixedBytes = (m.fixedElem || 0) * 2;
   const kvPerReq   = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + fixedBytes;
-  const B          = cfg.inflight;
+  // 并发数 B 是求解的输出（bRes），这里只按 1 条请求做最小可行显存判据
+  const B          = 1;
   const kvInstance = B * kvPerReq;
 
   const gpuTotal = cfg.nodes * cfg.gpuPerNode;
@@ -1025,7 +1026,8 @@ function compute(cfg){
   const insts      = usePD ? (pd.best.nP + pd.best.nD) : nopd.nInst;
   const hbmTotal   = gpuTotal * budget;
   const wCluster   = insts * wBytes;
-  const kvInFlight = insts * kvInstance;
+  const perInstInflight = usePD ? (pd && pd.best ? pd.best.dConc : 0) : nopd.bRes;
+  const kvInFlight = insts * perInstInflight * kvPerReq;
   const freeHbm    = hbmTotal - wCluster - kvInFlight - hbmTotal * CAL.overHead;
 
   // 并发用户数：HBM 能容纳的批 × 实例数；超过则新请求挤掉老 KV、老请求重算
@@ -1060,6 +1062,7 @@ function compute(cfg){
     perGPUMem, candidates: candidates.length, kvPerReqGB: kvPerReq / 1e9,
     nopd, pd, usePD, ttft, busyIdle, hbm,
     activeTok, decodePerStream: decPerStream,
+    inflightPerInst: usePD ? (pd && pd.best ? pd.best.dConc : 0) : nopd.bRes,
     tInst: usePD ? pd.best.tot : nopd.tInst,
     nInst: usePD ? (pd.best.nP + pd.best.nD) : nopd.nInst,
     prefillTok: usePD ? pd.best.prefillTok : nopd.prefillTok,
@@ -1175,9 +1178,6 @@ function renderAlerts(r){
       <td class="t">目标 ${fmt(cfg.ttftTarget, 0)} ms，超出 ${fmt(sla.ttftVal - cfg.ttftTarget, 0)} ms</td></tr>`);
     rows.push(`<tr><td class="k">TTFT（冷启动·未命中）</td>
       <td class="v">${fmt(sla.ttftMissVal, 0)} ms</td>
-      <td class="t">目标 ${fmt(cfg.ttftTarget, 0)} ms</td></tr>`);
-    rows.push(`<tr><td class="k">TTFT（批量最坏 ${cfg.inflight} 并发）</td>
-      <td class="v">${fmt(sla.ttftBatchVal, 0)} ms</td>
       <td class="t">目标 ${fmt(cfg.ttftTarget, 0)} ms</td></tr>`);
   }
   if(!sla.tpsOk){
@@ -1335,10 +1335,10 @@ function renderTables(r){
           <td class="num">${bytes(r.fixedBytes)}</td></tr>
       <tr><td>单请求 KV</td><td>${fmt(cfg.ctxLen, 0)} tok × 单 token KV + 固定状态</td>
           <td class="num">${bytes(r.kvPerReq)}</td></tr>
-      <tr><td>实例 KV 占用</td><td>${cfg.inflight} 在途 × 单请求</td>
-          <td class="num">${bytes(r.kvInstance)}</td></tr>
-      <tr><td>max-total-tokens 建议</td><td>在途 ${cfg.inflight} × 上下文 ${fmt(cfg.ctxLen, 0)}（整实例）</td>
-          <td class="num">${fmt(cfg.inflight * cfg.ctxLen, 0)} tok</td></tr>
+      <tr><td>实例 KV 占用</td><td>${r.inflightPerInst} 在途 × ${bytes(r.kvPerReq)}</td>
+          <td class="num">${bytes(r.kvPerReq * r.inflightPerInst)}</td></tr>
+      <tr><td>max-total-tokens 建议</td><td>在途 ${r.inflightPerInst} × 上下文 ${fmt(cfg.ctxLen, 0)}（整实例）</td>
+          <td class="num">${fmt(r.inflightPerInst * cfg.ctxLen, 0)} tok</td></tr>
       <tr><td>每卡显存需求</td><td>(权重 + KV) ÷ ${shape.gpus}</td>
           <td class="num">${bytes(r.perGPUMem)} / ${g.mem} GB</td></tr>
       <tr><td>显存余量</td><td>预算 ${cfg.memUtil}% − 需求</td>
@@ -1362,7 +1362,7 @@ function renderTables(r){
       <tr><td>decode 单流</td>
           <td>η ${CAL.etaDecode} × MoE 稀疏 ${sparseFactor.toFixed(2)} × KV 压力 ${(1 - CAL.kWPressure * perf.pressure).toFixed(2)}</td>
           <td class="num">${fmt(perf.decodePerStream, 1)} tok/s</td></tr>
-      <tr><td>decode 聚合</td><td>${cfg.inflight} 在途 × 单流</td>
+      <tr><td>decode 聚合</td><td>${r.inflightPerInst} 在途 × 单流</td>
           <td class="num">${fmt(perf.decodeAggTps, 0)} tok/s</td></tr>
       <tr><td>KV 命中</td><td>HBM 前缀缓存就地复用，零搬运耗时</td>
           <td class="num">0 ms</td></tr>
@@ -1373,7 +1373,7 @@ function renderTables(r){
           <td>只算未命中 ${fmt(cfg.inLen * (1 - r.hit), 0)} tok</td>
           <td class="num">${fmt(r.ttft.ttftHit, 0)} ms</td></tr>
       <tr><td>TTFT 批量最坏</td>
-          <td>冷启动 × (1 + (${cfg.inflight} − 1) × ${CAL.batchTTFT})</td>
+          <td>冷启动 × (1 + (${r.inflightPerInst} − 1) × ${CAL.batchTTFT})</td>
           <td class="num">${fmt(r.ttft.ttftBatch, 0)} ms</td></tr>
     </tbody>
   </table>`);
@@ -1438,7 +1438,7 @@ function renderHbm(r){
           <td class="num">${bytes(b.wCluster)}</td>
           <td class="num">${(b.wShare * 100).toFixed(0)}%</td></tr>
       <tr><td>在途请求 KV</td>
-          <td>${b.insts} 实例 × ${cfg.inflight} 在途 × ${bytes(r.kvPerReq)}</td>
+          <td>${b.insts} 实例 × ${r.inflightPerInst} 在途 × ${bytes(r.kvPerReq)}</td>
           <td class="num">${bytes(b.kvInFlight)}</td>
           <td class="num">${(b.kvShare * 100).toFixed(0)}%</td></tr>
       <tr><td>运行时开销</td>
@@ -1560,7 +1560,7 @@ function render(){
         当前输入：${esc(r.g.n)} × ${cfg.nodes} 节点（${r.gpuTotal} GPU）·
         ${esc(r.m.n)} · 权重 ${B_LABEL[cfg.wq]} / KV ${B_LABEL[cfg.kq]} ·
         输入 ${fmt(cfg.inLen, 0)} / 输出 ${fmt(cfg.outLen, 0)} tok ·
-        在途 ${cfg.inflight} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 命中 ${cfg.hitRate}%
+        在途 ${r.inflightPerInst} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 命中 ${cfg.hitRate}%
       </div>
     </section>
     <section class="hero">${renderLatency(r, cfg)}</section>
