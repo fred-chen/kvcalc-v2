@@ -839,6 +839,8 @@ function compute(cfg){
   const gpuTotal = cfg.nodes * cfg.gpuPerNode;
   const budget   = g.mem * 1e9 * cfg.memUtil / 100;
   const hit      = cfg.hitRate / 100;
+  // SLA 口径：以「均值 → P99」的线性插值系数作用到求解器（均值=0, P50=.15, P75=.35, P95=.8, P99=1）
+  const kPct = ({"mean":0,"50":0.15,"75":0.35,"95":0.80,"99":1.0})[cfg.slaPct] ?? 1;
   const ratio    = loadRatio(cfg);
   const minGpus  = Math.ceil((wBytes + kvInstance) / budget);
 
@@ -881,8 +883,13 @@ function compute(cfg){
         : 0;
       const ttftMs = missEquiv * cfg.inLen / Math.max(1, perf.prefillTps) * 1000
                    + perf.handoffMs + penMs;
+      // 当前口径：P_q = 均值 + (P99 − 均值) × k
+      const ttftMean = cfg.inLen * (1 - hit) / Math.max(1, perf.prefillTps) * 1000 + perf.handoffMs;
+      const ttftQ    = ttftMean + (ttftMs - ttftMean) * kPct;
+      const tpsMean  = perf.decodePerStream;
+      const tpsQ     = tpsMean + (perf.tpsP99 - tpsMean) * kPct;
       // decode 单流随 B 先升后降（PP 填充率随 B 上升），不能提前 break，要全扫取最大可行 B
-      if(ttftMs <= cfg.ttftTarget && perf.tpsP99 >= cfg.tpsTarget){
+      if(ttftQ <= cfg.ttftTarget && tpsQ >= cfg.tpsTarget){
         Bsla = b; perfSla = perf;
       }
     }
@@ -941,13 +948,16 @@ function compute(cfg){
           const pcap = throughputOf(p0, {inShare: 1, outShare: 0}, hit);   // 该实例 prefill tok/s
           // pcap 已是「总 token/s」口径（内含 ÷(1−hit)），分母用 inLen 即可；
           // 再乘 (1−hit) 会把命中折扣算两遍，PD 并发被高估 1/(1−hit)
-          conc = Math.max(1, Math.floor(pcap * (cfg.ttftTarget / 1000)
-                                       / Math.max(1, cfg.inLen)));
+          const meanMs = cfg.inLen * (1 - hit) / Math.max(1, p0.prefillTps) * 1000;
+          const effMs  = kPct === 0 ? cfg.ttftTarget
+                       : meanMs + (cfg.ttftTarget - meanMs) / Math.max(1e-6, kPct);
+          conc = Math.max(1, Math.floor(pcap * (effMs / 1000) / Math.max(1, cfg.inLen)));
         } else {
           let b = 1;
           for(let k = 1; k <= Math.min(slots, 4096); k++){
             const pk = instancePerf(g, cfg, tier, shape, kvTok, actBytes, k, k * kvPerReq, "pd");
-            if(pk.tpsP99 >= cfg.tpsTarget) b = k;
+            const tpsQ = pk.decodePerStream + (pk.tpsP99 - pk.decodePerStream) * kPct;
+            if(tpsQ >= cfg.tpsTarget) b = k;
           }
           conc = Math.min(slots, b);
         }
@@ -1076,10 +1086,14 @@ function compute(cfg){
   const missEq    = Math.max(1, (bForTtft - 1) * (1 - hit) + 1);
   const ttftP99   = missEq * cfg.inLen / Math.max(1, activePerf.prefillTps) * 1000
                   + activePerf.handoffMs;
+  const ttftMean  = cfg.inLen * (1 - hit) / Math.max(1, activePerf.prefillTps) * 1000
+                  + activePerf.handoffMs;
+  const ttftQ     = ttftMean + (ttftP99 - ttftMean) * kPct;   // 当前 SLA 口径
+  const tpsQ      = decPerStream + (activePerf.tpsP99 - decPerStream) * kPct;
   result.sla = {
-    ttftOk: ttftP99 <= cfg.ttftTarget,
-    tpsOk:  decPerStream >= cfg.tpsTarget,
-    ttftVal: ttftP99,
+    ttftOk: ttftQ <= cfg.ttftTarget,
+    tpsOk:  tpsQ >= cfg.tpsTarget,
+    ttftVal: ttftQ,
     ttftMissVal: ttft.ttftMiss,
     ttftBatchVal: ttft.ttftBatch,
     tpsVal: decPerStream
@@ -1527,6 +1541,8 @@ function renderMethod(){
    ===================================================================== */
 function render(){
   const cfg = readCfg();
+  const pctEl = $("slaPct");
+  cfg.slaPct = (pctEl && pctEl.value) || "99";
   const r = compute(cfg);
   const out = $("out");
 
@@ -1552,7 +1568,18 @@ function render(){
       if(el.id !== "kvOn") el.disabled = !cfg.kvOn;
     }
   }
+  const PCT_OPTS = [["99","P99"],["95","P95"],["75","P75"],["50","P50"],["mean","平均"]]
+    .map(([v,t]) => `<option value="${v}"${v===cfg.slaPct?" selected":""}>${t}</option>`).join("");
   out.innerHTML = `
+    <section class="hero" style="margin-bottom:12px">
+      <div class="t"><h3>SLA 口径</h3>
+        <span class="pill" style="padding:0 10px">
+          <select id="slaPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${PCT_OPTS}</select>
+        </span>
+        <span class="pill">${({mean:"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cfg.slaPct] || cfg.slaPct} 达标口径</span>
+        <span class="note" style="border:none;padding:0">切换后会重算并发上限与全部派生指标</span>
+      </div>
+    </section>
     <section class="hero">
       ${renderDeploy(r)}
       <div class="alerts">${renderAlerts(r)}</div>
@@ -1571,8 +1598,8 @@ function render(){
     <section class="hero">${renderMethod()}</section>
     ${cfg.kvOn ? renderKV(r, cfg) : ""}`;
 
-  const lp = $("latencyPct");
-  if(lp) lp.addEventListener("change", render);
+  const sp = $("slaPct");
+  if(sp) sp.addEventListener("change", render);
 }
 
 /* =====================================================================
@@ -1580,7 +1607,7 @@ function render(){
    ===================================================================== */
 function renderLatency(r, cfg){
   const p = r.decPerf || r.perf;
-  const cur = ($("latencyPct") && $("latencyPct").value) || "99";
+  const cur = cfg.slaPct || "99";
   const K = {"mean":0, "50":0.15, "75":0.35, "95":0.80, "99":1.0};
   const k = (cur in K) ? K[cur] : 1.0;
   const ttftMean = r.ttft.ttftHit;
@@ -1591,14 +1618,9 @@ function renderLatency(r, cfg){
   const tpotQ    = tpotMean + (tpotP99 - tpotMean) * k;
   const totalQ   = ttftQ / 1000 + cfg.outLen * tpotQ / 1000;
   const lbl = ({"mean":"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cur] || cur;
-  const opts = [["99","P99"],["95","P95"],["75","P75"],["50","P50"],["mean","平均"]]
-    .map(([v,t]) => `<option value="${v}"${v===cur?" selected":""}>${t}</option>`).join("");
   return `
   <div class="t"><h3>每请求时间</h3>
     <span class="pill">${lbl} 口径</span>
-    <span class="pill" style="margin-left:8px">切换
-      <select id="latencyPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${opts}</select>
-    </span>
   </div>
   <table class="grid" style="margin:0 16px 16px">
     <thead><tr><th>阶段</th><th class="num">${lbl}</th><th class="num">SLA 目标</th></tr></thead>
