@@ -453,6 +453,7 @@ const CAL = {
   overHead: 0.05,       // 权重之外的运行时显存（CUDA graph / workspace）
   ppPenX: 0.125,        // 跨 NV 域的 PP：沿用 v1 的 1/8，每多一级扣 12.5%
   ppCoordUs: 10,        // PP 每段每步的协调开销（barrier/调度）
+  rdmaEff: 0.70,        // 多网卡聚合效率（实测 40~90%，取 0.7）：理论 4×CX8=320GB/s → 有效 224GB/s
   prefillOverlap: 0.70  // chunked prefill 与 decode 同 step 重叠比例（Sarathi piggyback 收益 0.7~0.9）
 };
 
@@ -594,7 +595,7 @@ function computeKV(cfg, nopd, m, kvPerReq, perf, kvTok){
   const kvGB  = kvPerReq / 1e9;
   const tiers = [
     {k:"G2  host DRAM",    on: cfg.g2GB  > 0, capGB: cfg.g2GB,  bw: 120},
-    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB, bw: (cfg.rdmaBW || 320)},
+    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB, bw: (cfg.rdmaBW || 320) * CAL.rdmaEff},
     {k:"G3.5|G4 全闪",     on: cfg.g4CapTB > 0 && cfg.g4N > 0,
      capGB: cfg.g4CapTB * 1024 * cfg.g4N,
      // 单个计算节点吃不满阵列带宽：取 min(阵列聚合带宽, 节点数 × 每节点存储带宽)
@@ -727,7 +728,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   /* 逐层 all-reduce 固定延迟：PP 把层数分摊到各级，每级只有 L/PP 层 */
   const nodesSpanned = Math.ceil(TP / cfg.gpuPerNode);
   const bwNV   = (cfg.nvBW || g.nv) * 1e9;
-  const bwRDMA = (cfg.rdmaBW || 80) * 1e9;
+  const bwRDMA = (cfg.rdmaBW || 320) * CAL.rdmaEff * 1e9;
   const msgBytes = s * hiddenW;                       // 每个 microbatch 的一次通信量
   // NCCL 自动选路：只要还在同一个 NVLink 域内（哪怕跨节点）就走 NVLink，出了域才走 RDMA
   const bwLane = crossDomain ? bwRDMA : bwNV;
