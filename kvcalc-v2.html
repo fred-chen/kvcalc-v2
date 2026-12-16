@@ -1595,8 +1595,8 @@ function render(){
     <section class="hero">${renderBusyIdle(r)}</section>
     <section class="hero">${renderHbm(r)}</section>
     <section class="hero">${renderCompare(r)}</section>
-    <section class="hero">${renderMethod()}</section>
-    ${cfg.kvOn ? renderKV(r, cfg) : ""}`;
+    ${cfg.kvOn ? renderKV(r, cfg) : ""}
+    <section class="hero">${renderMethod()}</section>`;
 
   const sp = $("slaPct");
   if(sp) sp.addEventListener("change", render);
@@ -1641,50 +1641,53 @@ function renderKV(r, cfg){
   const k = r.kv; if(!k) return "";
   const gain = k.withKV.conc - k.base.conc;
   const lifeBad = k.lifeYr < cfg.lifeYr;
-  const rows = k.tiers.map(t => `<tr><td class="k">${t.k}</td>
-    <td class="v">${fmt(t.capGB, 0)} GB</td>
-    <td class="v">${fmt(Math.floor(t.capGB / Math.max(1e-6, r.kvPerReqGB)), 0)} 条</td>
-    <td class="v">${fmt(t.bw, 0)} GB/s</td>
-    <td class="v">${fmt(r.kvPerReqGB / Math.max(1, t.bw) * 1000, 2)} ms</td></tr>`).join("");
+  const inst = Math.max(1, r.nopd ? r.nopd.nInst : 1);
+  const rows = k.tiers.map(t => `<tr><td>${t.k}</td>
+    <td class="num">${fmt(t.capGB, 0)} GB</td>
+    <td class="num">${fmt(Math.floor(t.capGB / Math.max(1e-6, r.kvPerReqGB)), 0)} 条</td>
+    <td class="num">${fmt(t.bw, 0)} GB/s</td>
+    <td class="num">${fmt(r.kvPerReqGB / Math.max(1, t.bw) * 1000, 2)} ms</td></tr>`).join("");
 
   return `
   <section class="hero">
     <div class="t"><h3>KV 分层缓存</h3>
       <span class="pill">可容纳 ${fmt(k.slotsAll, 0)} 条（HBM ${fmt(k.slotsHBM, 0)} + 缓存 ${fmt(k.extraSlots, 0)}）</span>
       <span class="pill ${gain > 0 ? "ok" : ""}">并发 ${gain >= 0 ? "+" : ""}${fmt(gain, 0)}</span></div>
-    <div class="tbl">
-      <table>
-        <tr><th>层级</th><th>容量</th><th>可存请求</th><th>带宽</th><th>读回延迟</th></tr>
-        ${rows}
-      </table>
-    </div>
-    <div class="tbl" style="margin-top:10px">
-      <table>
-        <tr><th>指标</th><th>纯 HBM</th><th>加 KV 存储</th><th>收益</th></tr>
-        <tr><td class="k">并发请求数</td><td class="v">${fmt(k.base.conc, 0)}</td>
-            <td class="v">${fmt(k.withKV.conc, 0)}</td>
-            <td class="v">${gain >= 0 ? "+" : ""}${fmt(gain, 0)}（${fmt(k.base.conc ? gain / k.base.conc * 100 : 0, 1)}%）</td></tr>
-        <tr><td class="k">HBM 可常驻</td><td class="v">${fmt(k.slotsHBM * Math.max(1, r.nopd.nInst), 0)} 条</td>
-            <td class="v">${fmt(k.slotsAll * Math.max(1, r.nopd.nInst), 0)} 条</td>
-            <td class="v">${k.slotsHBM * Math.max(1,r.nopd.nInst) >= k.base.conc ? "已足够（不缺 KV）" : "不足，需换出"}</td></tr>
-        <tr><td class="k">溢出请求惩罚</td><td class="v">${fmt(k.recomputeMs, 1)} ms（重算）</td>
-            <td class="v">${fmt(k.penaltyMs, 2)} ms（读回）</td>
-            <td class="v">省 ${fmt(k.recomputeMs - k.penaltyMs, 1)} ms</td></tr>
-        <tr><td class="k">受限于</td><td class="v">${k.base.bind}</td>
-            <td class="v">${k.withKV.bind}</td><td class="v">—</td></tr>
-      </table>
-    </div>
+    <table class="grid" style="margin:0 16px 16px">
+      <thead><tr><th>层级</th><th class="num">容量</th><th class="num">可存请求</th>
+        <th class="num">带宽</th><th class="num">单请求读回</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+
+    <div class="sect">纯 HBM vs 加 KV 存储</div>
+    <table class="grid" style="margin:0 16px 16px">
+      <thead><tr><th>指标</th><th class="num">纯 HBM</th><th class="num">加 KV 存储</th><th class="num">收益</th></tr></thead>
+      <tbody>
+        <tr><td>并发请求数</td><td class="num">${fmt(k.base.conc, 0)}</td>
+            <td class="num">${fmt(k.withKV.conc, 0)}</td>
+            <td class="num">${gain >= 0 ? "+" : ""}${fmt(gain, 0)}（${fmt(k.base.conc ? gain / k.base.conc * 100 : 0, 1)}%）</td></tr>
+        <tr><td>HBM 可常驻</td><td class="num">${fmt(k.slotsHBM * inst, 0)} 条</td>
+            <td class="num">${fmt(k.slotsAll * inst, 0)} 条</td>
+            <td class="num">${k.slotsHBM * inst >= k.base.conc ? "已足够（不缺 KV）" : "不足，需换出"}</td></tr>
+        <tr><td>溢出请求惩罚</td><td class="num">${fmt(k.recomputeMs, 1)} ms（重算）</td>
+            <td class="num">${fmt(k.penaltyMs, 2)} ms（读回）</td>
+            <td class="num">省 ${fmt(k.recomputeMs - k.penaltyMs, 1)} ms</td></tr>
+        <tr><td>受限于</td><td class="num">${k.base.bind}</td>
+            <td class="num">${k.withKV.bind}</td><td class="num">—</td></tr>
+      </tbody>
+    </table>
     ${k.g4OnlyGB > 0 ? `
-    <div class="tbl" style="margin-top:10px">
-      <table>
-        <tr><th>全闪持久化层</th><th>数值</th><th>判定</th></tr>
-        <tr><td class="k">每日 KV 写入量</td><td class="v">${fmt(k.writeGBPerDay / 1024, 2)} TB/天</td><td class="v">—</td></tr>
-        <tr><td class="k">预估寿命</td>
-            <td class="v ${lifeBad ? "bad" : ""}">${fmt(k.lifeYr, 1)} 年</td>
-            <td class="v ${lifeBad ? "bad" : ""}">${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
-        <tr><td class="k">KV 保留窗口</td><td class="v">${fmt(k.retainHr, 1)} 小时</td><td class="v">按当前写入速率</td></tr>
-      </table>
-    </div>` : ""}
+    <div class="sect">全闪持久化层</div>
+    <table class="grid" style="margin:0 16px 16px">
+      <thead><tr><th>项目</th><th class="num">数值</th><th class="num">判定</th></tr></thead>
+      <tbody>
+        <tr><td>每日 KV 写入量</td><td class="num">${fmt(k.writeGBPerDay / 1024, 2)} TB/天</td><td class="num">—</td></tr>
+        <tr><td>预估寿命</td>
+            <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${fmt(k.lifeYr, 1)} 年</td>
+            <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
+        <tr><td>KV 保留窗口</td><td class="num">${fmt(k.retainHr, 1)} 小时</td><td class="num">按当前写入速率</td></tr>
+      </tbody>
+    </table>` : ""}
   </section>`;
 }
 
