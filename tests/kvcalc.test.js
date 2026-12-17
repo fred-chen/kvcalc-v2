@@ -269,6 +269,30 @@ test('H200 1024 GPU / GLM-5.3 BF16：DPA 权重占用与页面默认一致', () 
   assert.equal(r.nopd.nInst, 8);
 });
 
+
+test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态/供给', () => {
+  h.cfg({});
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('推荐配置'));
+  assert.ok(html.includes('推荐实例 · 一体化'));
+  assert.ok(html.includes('16 × 8'));
+  assert.ok(html.includes('DP32 × PP2 × EP32'));
+
+  h.cfg({ pd: true });
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('推荐 P 池 · 吞'));
+  assert.ok(html.includes('推荐 D 池 · 吐'));
+  assert.ok(html.includes('2 × 24'));
+  assert.ok(html.includes('3 × 24'));
+  assert.ok(html.includes('TP64 × PP3 × EP64'));
+  assert.ok(html.includes('DP32 × PP6 × EP32'));
+  assert.ok(html.includes('满配'));
+});
+
 test('参数扫描：关键输出有限、形态合法', () => {
   const gpus = Object.keys(api.GPUS).filter(k => k !== 'custom');
   const models = Object.keys(api.MODELS);
