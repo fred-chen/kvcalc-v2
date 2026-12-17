@@ -525,6 +525,12 @@ function fmt(v, d = 1){
   if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
   return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
 }
+function fmtBw(v, d = 1){
+  if(v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if(a >= 1000) return (v / 1000).toLocaleString("zh", {maximumFractionDigits: 2}) + " TB/s";
+  return Number(v).toLocaleString("zh", {maximumFractionDigits: d}) + " GB/s";
+}
 function msf(v, d = 0){
   if(v == null || !isFinite(v)) return "–";
   return Number(v).toLocaleString("en-US", {maximumFractionDigits: d}) + " ms";
@@ -1431,8 +1437,8 @@ function renderGPU(g){
     <div><span>FP8 稠密</span><b>${g.fp8 ? fmt(g.fp8, 0) + " TF" : "—"}</b></div>
     <div><span>BF16 稠密</span><b>${fmt(g.bf16, 0)} TF</b></div>
     <div><span>显存</span><b>${g.mem} GB</b></div>
-    <div><span>显存带宽</span><b>${fmt(g.bw, 0)} GB/s</b></div>
-    <div><span>域内互联</span><b>${fmt(g.nv, 0)} GB/s</b></div>
+    <div><span>显存带宽</span><b>${fmtBw(g.bw)}</b></div>
+    <div><span>域内互联</span><b>${fmtBw(g.nv)}</b></div>
     <div style="grid-column:1/-1"><span>${esc(g.note)}</span></div>`;
   $("nvBW").value = g.nv;
 }
@@ -1663,7 +1669,7 @@ function renderDeploy(r){
     </div></div></details>
     <div class="note">
       <b>PD 交接开销：</b>每请求 KV（${bytes(r.pd.kvReqBytes)}）要从 P 经 RDMA 搬到 D，
-      按 ${fmt(cfg.rdmaBW, 0)} GB/s 计约 <b>${fmt(xferMs, 1)} ms</b>，已计入 TTFT。
+      按 ${fmtBw(cfg.rdmaBW)} 计约 <b>${fmt(xferMs, 1)} ms</b>，已计入 TTFT。
       连续最优配比 nP/nD = ${idealRatio.toFixed(2)}（按请求流平衡）；实际取整数化后在途用户最大的组合。
       <br>注：PD 模式下 D 池按 HBM 槽位约束，KV 分层存储不参与 D 池并发求解；需要 KV 分层时请使用一体化模式。
     </div>`;
@@ -2058,7 +2064,7 @@ function renderKV(r, cfg){
   const rows = k.tiers.map(t => `<tr><td>${t.k}</td>
     <td class="num">${bytes(t.capGB * 1e9)}</td>
     <td class="num">${fmt(Math.floor(t.capGB / Math.max(1e-6, r.kvPerReqGB)), 0)} 条</td>
-    <td class="num">${fmt(t.readBw, 0)} GB/s</td>
+    <td class="num">${fmtBw(t.readBw)}</td>
     <td class="num">${fmt(t.latMs, 2)} ms</td></tr>`).join("");
 
   return `

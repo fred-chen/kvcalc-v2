@@ -297,6 +297,17 @@ test('渲染：所有模式不出现 undefined / NaN', () => {
   }
 });
 
+test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
+  assert.equal(api.fmtBw(4800), '4.8 TB/s');
+  assert.equal(api.fmtBw(1800), '1.8 TB/s');
+  assert.equal(api.fmtBw(900), '900 GB/s');
+  api.renderGPU(api.GPUS.h200);
+  const html = h.document.getElementById('gpuSpec').innerHTML;
+  assert.ok(html.includes('4.8 TB/s'));
+  assert.ok(html.includes('900 GB/s'));
+  assert.ok(!html.includes('4.8k'));
+});
+
 
 test('H200 1024 GPU / GLM-5.3 BF16：DPA 权重占用与页面默认一致', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
