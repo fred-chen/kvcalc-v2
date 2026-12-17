@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>kvcalc-v2 · 大模型推理容量计算器（纯计算节点 · HBM）</title>
+<title>kvcalc-v2 · 大模型推理容量计算器（计算节点 + KV 分层存储）</title>
 <style>
 
   :root{
@@ -116,20 +116,6 @@
     color:var(--brand);font-weight:600}
   .pill.red{border-color:var(--warn-line);background:var(--warn-bg);
     color:var(--warn);font-weight:700}
-  /* 部署方案：左侧「形态」是醒目的标签（不可点），右侧「配置」是一个整体分组 */
-  .plan-mode{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:750;
-    color:#fff;background:#243b64;padding:4px 11px;border-radius:7px;letter-spacing:.2px;
-    box-shadow:inset 0 -1px 0 rgba(255,255,255,.12)}
-  .plan-mode::before{content:"";width:6px;height:6px;border-radius:2px;background:#7fa8f0}
-  .plan-mode::after{content:"部署形态";font-weight:600;opacity:.72;font-size:9.5px;
-    padding-left:7px;border-left:1px solid rgba(255,255,255,.28)}
-  .plan-arrow{color:#98a2b3;font-size:11px;margin:0 1px}
-  .plan-cfg{display:inline-flex;align-items:center;border:1px solid var(--line);
-    border-radius:8px;background:#fbfcfe;overflow:hidden}
-  .plan-cfg>span{padding:4px 10px;font-size:11.5px;color:var(--dim);border-left:1px solid var(--line)}
-  .plan-cfg>span:first-child{border-left:0}
-  .plan-cfg b{color:var(--ink);font-weight:700;font-family:var(--mono);font-size:12px;margin-left:2px}
-
   .alerts{padding:0 16px}
   .alert{margin:12px 0;border:1px solid var(--warn-line);border-radius:9px;
     background:var(--warn-bg);padding:11px 13px}
@@ -152,6 +138,40 @@
     letter-spacing:-.5px;margin-top:3px}
   .kpi .u{font-size:11.5px;color:var(--dim);font-weight:500;margin-left:3px}
   .kpi .s{font-size:11px;color:#98a2b3;margin-top:2px}
+
+  /* 推荐配置：P/D 大卡片（节点数 + 形态 + 供给/吞吐） */
+  .rec-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;
+    padding:14px 16px 4px}
+  .rec-cards.one{grid-template-columns:1fr}
+  .rec-card{background:#fff;border:1px solid #e5edf7;border-left:4px solid var(--brand);
+    border-radius:14px;padding:13px 18px 14px 20px;
+    box-shadow:0 6px 18px rgba(36,59,100,.05);min-width:0}
+  .rec-card.p{border-left-color:#3b82f6}
+  .rec-card.d{border-left-color:#10b981}
+  .rec-card.solo{border-left-color:#2563eb}
+  .rec-h{font-size:12px;font-weight:700;color:#64748b;letter-spacing:.2px;
+    display:flex;align-items:center;gap:7px}
+  .rec-h::before{content:"";width:6px;height:6px;border-radius:50%;
+    background:currentColor;opacity:.55}
+  .rec-big{font-family:var(--mono);font-size:36px;font-weight:800;line-height:1.05;
+    color:#0f172a;letter-spacing:-1.2px;margin-top:6px}
+  .rec-unit{font-family:inherit;font-size:14px;font-weight:600;color:#64748b;
+    margin-left:8px;letter-spacing:0}
+  .rec-cfg{font-family:var(--mono);font-size:13px;font-weight:700;color:#243041;
+    margin-top:3px;overflow-wrap:anywhere}
+  .rec-line{font-family:var(--mono);font-size:13px;font-weight:650;color:#1e293b;
+    margin-top:12px;line-height:1.5;overflow-wrap:anywhere}
+  .rec-sub{font-family:var(--mono);font-size:12px;color:#8a97aa;margin-top:5px;
+    line-height:1.5;overflow-wrap:anywhere}
+  /* 一体化只有一张卡：左列节点数/形态，右列延迟/吞吐，避免横向空荡 */
+  .rec-cards.one .rec-card{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);
+    grid-template-areas:"h h" "big line" "cfg sub";column-gap:28px;align-items:start}
+  .rec-cards.one .rec-h{grid-area:h}
+  .rec-cards.one .rec-big{grid-area:big}
+  .rec-cards.one .rec-cfg{grid-area:cfg}
+  .rec-cards.one .rec-line{grid-area:line;margin-top:6px}
+  .rec-cards.one .rec-sub{grid-area:sub;margin-top:4px}
+  @media (max-width:1100px){ .rec-cards{grid-template-columns:1fr} }
 
   .tbl{padding:0 16px 16px}
   table.grid{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
@@ -1377,6 +1397,68 @@ function renderAlerts(r){
   </div>`;
 }
 
+/* 推荐配置卡片：P/D 两张，或一体化一张 */
+function recNodeCount(gpus, cfg){
+  const n = gpus / Math.max(1, cfg.gpuPerNode);
+  return Number.isInteger(n) ? fmt(n, 0) : n.toFixed(1);
+}
+function recCard(kind, title, big, cfgLine, line1, line2){
+  return `<div class="rec-card ${kind}">
+    <div class="rec-h">${title}</div>
+    <div class="rec-big">${big}<span class="rec-unit">节点</span></div>
+    <div class="rec-cfg">${cfgLine}</div>
+    <div class="rec-line">${line1}</div>
+    <div class="rec-sub">${line2}</div>
+  </div>`;
+}
+function recHeader(r){
+  const cfg = r.cfg;
+  const used = r.usePD ? r.pd.best.gpusUsed : r.nopd.gpusUsed;
+  const idle = r.usePD ? r.pd.best.gpusIdle : r.nopd.gpusIdle;
+  const mode = r.usePD ? "PD 分离" : "不分离 · 一体化";
+  const ratio = r.usePD && r.pd.best && r.pd.best.nD
+    ? `P:D 实例比 ${(r.pd.best.nP / r.pd.best.nD).toFixed(2)}` : "";
+  return `<div class="t"><h3>推荐配置</h3>
+    <span class="pill">SLA 达标下并发最大</span>
+    <span class="pill">${mode}</span>
+    ${ratio ? `<span class="pill">${ratio}</span>` : ""}
+    <span class="pill ${idle > 0 ? "red" : ""}">GPU 占用 ${used}/${gpuTotalOf(cfg)}${idle > 0 ? "（空闲 " + idle + "）" : ""}</span>
+  </div>`;
+}
+function renderRecCards(r){
+  const cfg = r.cfg;
+  if(r.usePD){
+    const pd = r.pd, best = pd.best;
+    const pNodes = recNodeCount(pd.pShape.gpus * best.nP, cfg);
+    const dNodes = recNodeCount(pd.dShape.gpus * best.nD, cfg);
+    const pPerInst = recNodeCount(pd.pShape.gpus, cfg);
+    const dPerInst = recNodeCount(pd.dShape.gpus, cfg);
+    const pPrefillMs = cfg.inLen / Math.max(1, pd.pPerf.prefillTpsCold) * 1000;
+    const decodeSec = cfg.outLen / Math.max(1e-9, pd.dPerf.decodePerStream);
+    const pSupply = best.nP * pd.pIn / Math.max(1, cfg.inLen);
+    const dSupply = best.nD * pd.dOut / Math.max(1, cfg.outLen);
+    const dInFlight = best.nD * best.dConc;
+    const p = recCard("p", "推荐 P 池 · 吞", pNodes,
+      `${best.nP} × ${pPerInst} · ${shapeLabel(pd.pShape)}`,
+      `prefill ${fmt(pPrefillMs, 1)} ms/请求 · 供给 ${fmt(pSupply, 0)} req/s`,
+      `吞 ${fmt(best.P, 0)} tok/s`);
+    const d = recCard("d", "推荐 D 池 · 吐", dNodes,
+      `${best.nD} × ${dPerInst} · ${shapeLabel(pd.dShape)}`,
+      `decode ${fmt(decodeSec, 2)} s/请求 · 可服务 ${fmt(dSupply, 0)} req/s（满配 ${fmt(dInFlight, 0)} 条在途）`,
+      `吐 ${fmt(best.D, 0)} tok/s · 每流 ${fmt(pd.dPerf.decodePerStream, 0)} tok/s`);
+    return `<div class="rec-cards">${p}${d}</div>`;
+  }
+  const n = r.nopd, shape = r.shape;
+  const usedNodes = recNodeCount(n.gpusUsed, cfg);
+  const perInst = recNodeCount(shape.gpus, cfg);
+  const prefillMs = cfg.inLen / Math.max(1, r.perf.prefillTpsCold) * 1000;
+  const card = recCard("solo", "推荐实例 · 一体化", usedNodes,
+    `${n.nInst} × ${perInst} · ${shapeLabel(shape)}`,
+    `prefill ${fmt(prefillMs, 1)} ms/请求 · 可服务 ${fmt(n.concurrency, 0)} 并发`,
+    `吞 ${fmt(n.prefillTok + n.hitTok, 0)} tok/s · 吐 ${fmt(n.decodeTok, 0)} tok/s · 每流 ${fmt(n.perf.decodePerStream, 0)} tok/s`);
+  return `<div class="rec-cards one">${card}</div>`;
+}
+
 /* 部署方案卡 */
 function renderDeploy(r){
   const {cfg, g, shape, perf, usePD} = r;
@@ -1384,18 +1466,8 @@ function renderDeploy(r){
   if(!usePD){
     const n = r.nopd;
     return `
-    <div class="t">
-      <h3>推荐部署方案</h3>
-      <span class="plan-mode">不分离 · 一体化实例</span>
-      <span class="plan-arrow">▸</span>
-      <span class="plan-cfg">
-        <span>并行切分<b>${shapeLabel(shape)}</b></span>
-        <span>每实例<b>${shape.gpus}</b>GPU</span>
-        <span>跨<b>${nodesOf(shape.gpus, cfg.gpuPerNode)}</b>节点</span>
-        <span>实例数<b>${n.nInst}</b></span>
-        <span${n.gpusIdle > 0 ? ' style="color:var(--warn)"' : ''}>GPU 占用<b>${n.gpusUsed}</b>/<b>${gpuTotalOf(cfg)}</b>${n.gpusIdle > 0 ? "（空闲 " + n.gpusIdle + "）" : ""}</span>
-      </span>
-    </div>
+    ${recHeader(r)}
+    ${renderRecCards(r)}
     <div class="kpis">
       <div class="kpi"><div class="k">可支持并发用户数</div>
         <div class="v">${fmt(n.concurrency, 0)}<span class="u">请求</span></div>
@@ -1443,17 +1515,8 @@ function renderDeploy(r){
   const ML = (MODELS[cfg.model] || {}).layers || 0;
   const ratioPD = best && best.nD ? (best.nP / best.nD).toFixed(2) : "—";
   return `
-    <div class="t">
-      <h3>推荐部署方案</h3>
-      <span class="plan-mode">PD 分离</span>
-      <span class="plan-arrow">▸</span>
-      <span class="plan-cfg">
-        <span>P<b>${best ? best.nP : 0}</b>实例 ×<b>${pShape.gpus}</b>GPU（<b>${nodesOf(pShape.gpus, cfg.gpuPerNode)}</b>节点）</span>
-        <span>D<b>${best ? best.nD : 0}</b>实例 ×<b>${dShape.gpus}</b>GPU（<b>${nodesOf(dShape.gpus, cfg.gpuPerNode)}</b>节点）</span>
-        <span>实例配比 P:D<b>${ratioPD}</b></span>
-        <span${best && best.gpusIdle > 0 ? ' style="color:var(--warn)"' : ''}>GPU 占用<b>${best ? best.gpusUsed : 0}</b>/<b>${gpuTotalOf(cfg)}</b>${best && best.gpusIdle > 0 ? "（空闲 " + best.gpusIdle + "）" : ""}</span>
-      </span>
-    </div>
+    ${recHeader(r)}
+    ${renderRecCards(r)}
     <div class="kpis">
       <div class="kpi"><div class="k">可支持并发用户数</div>
         <div class="v">${fmt(best ? best.conc : 0, 0)}<span class="u">请求</span></div>
