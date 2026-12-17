@@ -294,7 +294,14 @@
         </div>
         <div class="row two">
         </div>
-        <label class="chk" for="pd"><input type="checkbox" id="pd"><span>PD 分离部署</span></label>
+        <div class="row">
+          <label>部署形态 <span class="q">自动按 SLA 达标下并发选择</span></label>
+          <select id="pdMode">
+            <option value="auto" selected>自动推荐（并发优先）</option>
+            <option value="split">不分离 · 一体化</option>
+            <option value="pd">PD 分离</option>
+          </select>
+        </div>
         <div class="hint" id="modelHint"></div>
       </div>
     </section>
@@ -555,6 +562,9 @@ function readCfg(){
     const v = parseFloat(el.value);
     return isFinite(v) ? v : def;
   };
+  const pdRaw = $("pdMode") ? $("pdMode").value
+               : (($("pd") && $("pd").checked) ? "pd" : "split");
+  const pdMode = ["auto","split","pd"].includes(pdRaw) ? pdRaw : "split";
   return {
     gpu: $("gpu").value,
     gpuPerNode: Math.max(1, Math.round(num("gpuPerNode", 8))),
@@ -568,7 +578,8 @@ function readCfg(){
     kq: $("kq").value,
     tpForce: Math.max(0, Math.round(num("tpForce", 0))),
     ppForce: Math.max(0, Math.round(num("ppForce", 0))),
-    pd: $("pd").checked,
+    pdMode,
+    pd: pdMode === "pd",
     scenario: $("scenario").value,
     histLen: Math.max(0, Math.round(num("histLen", 47600))),
     newLen: Math.max(1, Math.round(num("newLen", 8400))),
@@ -1294,7 +1305,7 @@ function compute(cfg, noAlt){
 
   /* ---------- 另一模式对比 ---------- */
   // 另一模式用同一套求解器真实跑一遍，避免用 B=1 的粗略估算做对比
-  let altTok = 0, altError = null;
+  let altTok = 0, altError = null, altConc = 0, altSlaOk = false, altMargin = -Infinity;
   if(!noAlt){
     if(cfg.pd && !usePD){
       altError = "PD 形态装不下";
@@ -1303,11 +1314,19 @@ function compute(cfg, noAlt){
       const alt = compute(altCfg, true);
       if(alt.error) altError = alt.error;
       else if(altCfg.pd && !alt.usePD) altError = "PD 形态装不下";
-      else altTok = alt.computeTok;
+      else {
+        altTok = alt.computeTok;
+        altConc = modeConc(alt);
+        altSlaOk = modeSlaOk(alt);
+        altMargin = modeMargin(alt, cfg);
+      }
     }
   }
   result.altTok = altTok;
   result.altError = altError;
+  result.altConc = altConc;
+  result.altSlaOk = altSlaOk;
+  result.altMargin = altMargin;
   // PD 需要 P、D 两套完整权重，GPU 不够时不可行
   result.pdFeasible = !!(pd && pd.best && pd.best.nP > 0 && pd.best.nD > 0);
 
@@ -1325,6 +1344,67 @@ function compute(cfg, noAlt){
                           {base: kvBaseSol, withKV: bestPlain});
   }
   return result;
+}
+
+/* ---------- 部署形态自动选择 ---------- */
+function modeConc(r){
+  if(!r || r.error) return 0;
+  if(r.usePD) return r.pd && r.pd.best ? r.pd.best.conc : 0;
+  return r.nopd ? r.nopd.concurrency : 0;
+}
+function modeSlaOk(r){
+  return !!(r && !r.error && r.sla && r.sla.ttftOk && r.sla.tpsOk);
+}
+function modeMargin(r, cfg){
+  if(!r || r.error || !r.sla) return -Infinity;
+  return Math.min(cfg.ttftTarget / Math.max(1e-9, r.sla.ttftVal),
+                  r.sla.tpsVal / Math.max(1e-9, cfg.tpsTarget));
+}
+function computeAuto(cfg){
+  const cfgS = Object.assign({}, cfg, {pd:false, pdMode:"split"});
+  const cfgP = Object.assign({}, cfg, {pd:true,  pdMode:"pd"});
+  const s = compute(cfgS, true);
+  const p = compute(cfgP, true);
+  const sFeas = !s.error;
+  const pFeas = !!(p && !p.error && p.pdFeasible && p.usePD);
+  const sConc = sFeas ? s.nopd.concurrency : 0;
+  const pConc = pFeas ? p.pd.best.conc : 0;
+  const sOk = sFeas && modeSlaOk(s);
+  const pOk = pFeas && modeSlaOk(p);
+  const sTok = sFeas ? s.computeTok : 0;
+  const pTok = pFeas ? p.computeTok : 0;
+  const sMargin = sFeas ? modeMargin(s, cfg) : -Infinity;
+  const pMargin = pFeas ? modeMargin(p, cfg) : -Infinity;
+
+  if(!sFeas && !pFeas) return s;
+  let pickPD;
+  if(!sFeas) pickPD = true;
+  else if(!pFeas) pickPD = false;
+  else if(sOk !== pOk) pickPD = pOk;
+  else if(sOk && pOk) pickPD = pConc > sConc + 1e-9;
+  else pickPD = pMargin > sMargin + 1e-12
+             || (Math.abs(pMargin - sMargin) <= 1e-12 && pConc > sConc);
+
+  const chosen = pickPD ? p : s;
+  const other = pickPD ? s : p;
+  chosen.autoMode = true;
+  chosen.auto = {
+    pick: pickPD ? "pd" : "split",
+    splitFeasible: sFeas, pdFeasible: pFeas,
+    splitConc: sConc, pdConc: pConc,
+    splitSlaOk: sOk, pdSlaOk: pOk,
+    splitTok: sTok, pdTok: pTok,
+    splitError: s.error || null, pdError: p.error || null,
+    splitMargin: sMargin, pdMargin: pMargin
+  };
+  chosen.altTok = other.error ? 0 : other.computeTok;
+  chosen.altConc = other.error ? 0 : modeConc(other);
+  chosen.altSlaOk = other.error ? false : modeSlaOk(other);
+  chosen.altMargin = other.error ? -Infinity : modeMargin(other, cfg);
+  chosen.altError = other.error || null;
+  if(!pickPD && !pFeas) chosen.altError = p.error || "PD 形态装不下";
+  chosen.cfg.pdMode = "auto";
+  return chosen;
 }
 
 /* =====================================================================
@@ -1413,6 +1493,26 @@ function recCard(kind, title, big, cfgLine, line1, line2){
     <div class="rec-sub">${line2}</div>
   </div>`;
 }
+function autoNote(r){
+  const a = r && r.auto;
+  if(!a) return "";
+  const pick = a.pick === "pd" ? "PD 分离" : "不分离";
+  const sRaw = a.splitFeasible ? `不分离 ${fmt(a.splitConc, 0)} 并发` : "不分离不可行";
+  const pRaw = a.pdFeasible ? `PD ${fmt(a.pdConc, 0)} 并发` : "PD 不可行";
+  let why;
+  if(!a.splitFeasible) why = `${pRaw}；选 ${pick}`;
+  else if(!a.pdFeasible) why = `${pRaw}；选 ${sRaw}`;
+  else if(a.splitSlaOk && a.pdSlaOk){
+    why = `${pRaw} ${a.pdConc > a.splitConc ? ">" : (a.pdConc < a.splitConc ? "<" : "=")} ${sRaw}，均达 SLA；选 ${pick}`;
+  } else if(a.splitSlaOk){
+    why = `${pRaw} 但 SLA 未达标；选 ${sRaw}`;
+  } else if(a.pdSlaOk){
+    why = `${sRaw} 但 SLA 未达标；选 ${pRaw}`;
+  } else {
+    why = `不分离 ${fmt(a.splitConc, 0)} / PD ${fmt(a.pdConc, 0)} 并发均未达 SLA，按 SLA 裕度选 ${pick}`;
+  }
+  return `<div class="note" style="padding:2px 16px 8px">自动比较：${why}。</div>`;
+}
 function recHeader(r){
   const cfg = r.cfg;
   const used = r.usePD ? r.pd.best.gpusUsed : r.nopd.gpusUsed;
@@ -1425,7 +1525,7 @@ function recHeader(r){
     <span class="pill">${mode}</span>
     ${ratio ? `<span class="pill">${ratio}</span>` : ""}
     <span class="pill ${idle > 0 ? "red" : ""}">GPU 占用 ${used}/${gpuTotalOf(cfg)}${idle > 0 ? "（空闲 " + idle + "）" : ""}</span>
-  </div>`;
+  </div>${autoNote(r)}`;
 }
 function renderRecCards(r){
   const cfg = r.cfg;
@@ -1740,26 +1840,47 @@ function renderHbm(r){
 
 /* 模式对比 */
 function renderCompare(r){
-  const cfg = r.cfg;
+  const thisConc = r.usePD ? (r.pd && r.pd.best ? r.pd.best.conc : 0)
+                           : (r.nopd ? r.nopd.concurrency : 0);
+  const otherConc = Number.isFinite(r.altConc) ? r.altConc : 0;
+  const thisSlaOk = !!(r.sla && r.sla.ttftOk && r.sla.tpsOk);
   const thisTok = r.computeTok;
   const otherTok = r.altTok;
-  const altBad = !!r.altError || !(otherTok > 0);
-  const better = !altBad && thisTok >= otherTok;
+  const otherSlaOk = !!r.altSlaOk;
+  const altBad = !!r.altError || !(otherConc > 0);
+  const thisMargin = modeMargin(r, r.cfg);
+  const otherMargin = Number.isFinite(r.altMargin) ? r.altMargin : -Infinity;
+  const better = thisSlaOk !== otherSlaOk ? thisSlaOk
+               : thisSlaOk ? thisConc >= otherConc
+               : thisMargin >= otherMargin;
   const thisName = r.usePD ? "PD 分离" : "不分离";
   const otherName = r.usePD ? "不分离" : "PD 分离";
+  let verdict;
+  if(altBad){
+    verdict = `另一模式 <b>${otherName}</b> 在当前配置下不可行（${r.altError || "显存/形态不满足"}），无法对比。`;
+  } else if(thisSlaOk && otherSlaOk){
+    verdict = thisConc >= otherConc
+      ? `当前 <b>${thisName}</b> 在 SLA 达标下并发更高（${fmt(thisConc, 0)} vs ${fmt(otherConc, 0)}）。`
+      : `另一 <b>${otherName}</b> 在 SLA 达标下并发更高（${fmt(otherConc, 0)} vs ${fmt(thisConc, 0)}）。`;
+  } else if(thisSlaOk && !otherSlaOk){
+    verdict = `当前 <b>${thisName}</b> SLA 达标；另一 <b>${otherName}</b> 未达 SLA（并发 ${fmt(otherConc, 0)}）。`;
+  } else if(!thisSlaOk && otherSlaOk){
+    verdict = `当前 <b>${thisName}</b> 未达 SLA；另一 <b>${otherName}</b> 在 SLA 达标下并发更高（${fmt(otherConc, 0)} vs ${fmt(thisConc, 0)}）。`;
+  } else {
+    verdict = `两种形态均未达 SLA，当前按 SLA 裕度选择 <b>${thisName}</b>。`;
+  }
   return `
-  <div class="t"><h3>模式对比（计算吞吐，不含缓存命中）</h3>
-    <span class="pill ${better ? "on" : ""}">当前 ${thisName} ${fmt(thisTok, 0)} tok/s</span>
-    <span class="pill ${altBad ? "red" : (better ? "" : "on")}">另一 ${otherName} ${altBad ? "不可行" : fmt(otherTok, 0) + " tok/s"}</span>
-    <span class="pill">${altBad ? "—" : "差 " + fmt(Math.abs(thisTok - otherTok), 0) + " tok/s"}</span>
+  <div class="t"><h3>模式对比（SLA 达标下并发 / 计算吞吐）</h3>
+    <span class="pill">${r.autoMode ? "自动推荐" : "手动选择"}</span>
+    <span class="pill ${better ? "on" : ""}">当前 ${thisName} ${fmt(thisConc, 0)} 并发${thisSlaOk ? "" : " · SLA 未达标"}</span>
+    <span class="pill ${altBad ? "red" : (better ? "" : "on")}">另一 ${otherName} ${altBad ? "不可行" : fmt(otherConc, 0) + " 并发" + (otherSlaOk ? "" : " · SLA 未达标")}</span>
+    <span class="pill">${fmt(thisTok, 0)} / ${altBad ? "—" : fmt(otherTok, 0)} tok/s</span>
   </div>
   <div class="note" style="padding-top:10px">
-    ${altBad
-      ? `另一模式 <b>${otherName}</b> 在当前 GPU 数下不可行（${r.altError || "显存/形态不满足"}），无法对比。`
-      : (better
-        ? `计算吞吐口径（prefill 新算 + decode，不含缓存命中）：当前模式为 <b>${thisName}</b>，比 ${otherName} 高 ${((thisTok / Math.max(1, otherTok) - 1) * 100).toFixed(1)}%。`
-        : `计算吞吐口径（prefill 新算 + decode，不含缓存命中）：<b>${otherName}</b> 比 ${thisName} 高 ${((otherTok / Math.max(1, thisTok) - 1) * 100).toFixed(1)}%，可切换勾选状态。`)}
-    注意：PD 分离时 P、D 各自持有完整权重，显存是双份代价。
+    ${verdict}
+    <br>计算吞吐为 prefill 新算 + decode（不含缓存命中），仅作规模参考；本页推荐口径是「SLA 达标下并发最大」。
+    PD 分离时 P、D 各自持有完整权重，显存是双份代价。
+    ${r.autoMode ? `<br>自动模式已按该口径选择；可在输入区切换为固定形态。` : ""}
   </div>`;
 }
 
@@ -1780,6 +1901,10 @@ function renderMethod(){
     PD 分离时 P、D 各自持有完整权重；KV 从 P 到 D 经 RDMA 搬运计入 TTFT。
     D 池同时在 decode 的请求数由 HBM 槽位约束（decode 每 token 都要读全量 KV，逐 token 换出不现实）；
     超出 D 槽位的请求在准入队列等待，不直接拒绝，但等待时间未计入本页 TTFT 模型。
+    <br><br>
+    <b>部署形态选择：</b>默认同时求解「不分离」与「PD 分离」，按同一 SLA 口径判定。
+    先看 TTFT / decode 是否达标，再在达标形态中取可支持并发更大者；若都不达标，按 SLA 裕度选择最不坏的形态。
+    也可在输入区手动固定为不分离或 PD 分离。
     <br><br>
     <b>KV 命中与恢复：</b>命中部分视为已在 HBM 前缀缓存里复用（零搬运）。若在途 KV 超出 HBM 槽位，
     「KV 存储」关闭时溢出请求按<b>整段上下文重算</b>计代价；开启时可从 G2 / G2.5 / G3.5|G4
@@ -1815,7 +1940,7 @@ function render(){
   cfg.slaPct = (pctEl && pctEl.value) || "95";
   const hitEl = $("hitShow");
   if(hitEl) hitEl.value = cfg.hitRate + "%";
-  const r = compute(cfg);
+  const r = cfg.pdMode === "auto" ? computeAuto(cfg) : compute(cfg);
   const out = $("out");
 
   if(r.error){
@@ -1842,14 +1967,18 @@ function render(){
   }
   const PCT_OPTS = [["95","P95"],["99","P99"],["75","P75"],["50","P50"],["mean","平均"]]
     .map(([v,t]) => `<option value="${v}"${v===cfg.slaPct?" selected":""}>${t}</option>`).join("");
-  const thisTok = r.computeTok;
-  const otherTok = r.altTok;
+  const thisConc = r.usePD ? (r.pd && r.pd.best ? r.pd.best.conc : 0)
+                           : (r.nopd ? r.nopd.concurrency : 0);
+  const otherConc = Number.isFinite(r.altConc) ? r.altConc : 0;
+  const thisSlaOk = !!(r.sla && r.sla.ttftOk && r.sla.tpsOk);
   const capPills = `<span class="pill">实例权重 ${bytes(r.wFootprint)}</span><span class="pill">每卡 ${bytes(r.perGPUMem)}</span>`;
   const busyPills = `<span class="pill">忙 ${fmt(cfg.busyFrom, 0)}–${fmt(cfg.busyTo, 0)} 时 ${cfg.busyLoad}%</span><span class="pill">闲 ${cfg.idleLoad}%</span><span class="pill">日均加权 ${(r.busyIdle.weighted * 100).toFixed(0)}%</span><span class="pill">${r.usePD ? "PD 分离" : "不分离"}</span>`;
   const needBytes = r.hbm.needTokens * r.kvTok;
   const hbmPills = `<span class="pill">${r.hbm.insts} 实例</span><span class="pill ${r.hbm.fits ? "" : "red"}">余量 ${bytes(Math.max(0, r.hbm.freeHbm))}</span><span class="pill ${needBytes > Math.max(0, r.hbm.freeHbm) ? "red" : ""}">命中率需常驻 ${bytes(needBytes)}</span>`;
-  const altBad = !!r.altError || !(otherTok > 0);
-  const cmpPills = `<span class="pill ${(!altBad && thisTok >= otherTok) ? "on" : ""}">当前 ${fmt(thisTok, 0)} tok/s</span><span class="pill ${altBad ? "red" : ""}">${altBad ? "另一模式不可行" : "另一 " + fmt(otherTok, 0)}</span>`;
+  const altBad = !!r.altError || !(otherConc > 0);
+  const cmpPills = `<span class="pill ${thisSlaOk ? "on" : "red"}">当前 ${fmt(thisConc, 0)} 并发${thisSlaOk ? "" : " · SLA 未达标"}</span>` +
+    `<span class="pill ${altBad ? "red" : (r.altSlaOk ? "" : "red")}">${altBad ? "另一模式不可行"
+      : "另一 " + fmt(otherConc, 0) + " 并发" + (r.altSlaOk ? "" : " · SLA 未达标")}</span>`;
   const kvPills = cfg.kvOn && r.kv
     ? `<span class="pill">并发 ${fmt(r.kv.base.conc, 0)} → ${fmt(r.kv.withKV.conc, 0)}</span><span class="pill">可容纳 ${fmt(r.kv.slotsAll * (r.nopd ? r.nopd.nInst : 1), 0)} 条</span>`
     : "";
@@ -2014,7 +2143,7 @@ function init(){
   });
   $("model").addEventListener("change", () => { renderModelHint(); render(); });
   $("scenario").addEventListener("change", () => { syncScenario(); render(); });
-  $("pd").addEventListener("change", render);
+  $("pdMode").addEventListener("change", render);
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
                "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",

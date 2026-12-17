@@ -7,7 +7,7 @@ const DEFAULT_INPUTS = {
   memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
-  pd: false, kvOn: false,
+  pd: false, pdMode: 'split', kvOn: false,
   g2GB: 512, g25GB: 1024, g4CapTB: 384, g4Bw: 240, g4N: 10, nodeStoreBw: 80,
   dwpd: 1, lifeYr: 5, slaPct: '95',
   inflight: 0, tpForce: 0, ppForce: 0
@@ -59,11 +59,12 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'throughputOf, loadRatio, ttftOf, shapeLabel, bytes, fmt, msf, pb, clamp, ' +
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, evictPenaltyMs, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
-    'renderKV, renderAlerts, renderCompare, renderMethod};'
+    'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto};'
   )();
 
   function setInputs(overrides = {}) {
     const all = Object.assign({}, DEFAULT_INPUTS, overrides);
+    if(!("pdMode" in overrides)) all.pdMode = all.pd ? 'pd' : 'split';
     for (const [id, v] of Object.entries(all)) {
       const el = document.getElementById(id);
       if (el && (id === 'pd' || id === 'kvOn')) el.checked = !!v;
@@ -75,6 +76,7 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
   // 每次取一份干净的默认配置并施加覆盖；slaPct 由 render() 注入，这里手动带上
   function cfg(overrides = {}) {
     const { slaPct, ...rest } = Object.assign({}, DEFAULT_INPUTS, overrides);
+    if(!("pdMode" in overrides)) rest.pdMode = rest.pd ? 'pd' : 'split';
     for (const k of Object.keys(rest)) {
       const el = document.getElementById(k);
       if (!el) continue;
@@ -87,7 +89,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
   }
 
   function compute(overrides = {}) {
-    return api.compute(cfg(overrides));
+    const c = cfg(overrides);
+    return c.pdMode === 'auto' ? api.computeAuto(c) : api.compute(c);
   }
 
   return { api, cfg, compute, setInputs, document };

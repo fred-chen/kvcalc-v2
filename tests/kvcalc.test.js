@@ -206,6 +206,45 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   assert.ok(Math.abs(r.hbm.hbmTotal - r.hbm.deployedGpus * r.budget) < 1e-6);
 });
 
+test('自动模式：先看 SLA，再在达标形态中取并发更大者', () => {
+  // 页面默认工况：H200 / GLM-5.3 / BF16，PD 并发更高
+  let r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8',
+                      ttftTarget: 1680, nvBW: 900, pdMode: 'auto' });
+  assert.ok(!r.error);
+  assert.equal(r.autoMode, true);
+  assert.ok(r.usePD, 'PD 并发更高时应自动选 PD');
+  assert.ok(r.pd.best.conc > r.nopd.concurrency);
+  assert.equal(r.auto.pick, 'pd');
+
+  // B200 FP8、2240ms：不分离并发更高
+  r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
+                  ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
+  assert.ok(!r.error);
+  assert.ok(!r.usePD, '不分离并发更高时应自动选不分离');
+  assert.ok(r.auto.splitConc > r.auto.pdConc);
+  assert.equal(r.auto.pick, 'split');
+
+  // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
+  r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
+                  nodes: 8, gpuPerNode: 8, nodesPerDomain: 32, nvBW: 900,
+                  histLen: 40, newLen: 360, outLen: 4000,
+                  ttftTarget: 16, tpsTarget: 80, pdMode: 'auto' });
+  assert.ok(!r.error);
+  assert.ok(!r.usePD, 'PD 未达 SLA 时，即使并发更高也不自动选 PD');
+  assert.equal(r.auto.pick, 'split');
+  assert.equal(r.auto.pdSlaOk, false);
+  assert.ok(r.auto.pdConc > r.auto.splitConc);
+});
+
+test('部署形态可手动固定，自动模式不会覆盖手动选择', () => {
+  const pd = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
+                         ttftTarget: 2240, nvBW: 1800, pdMode: 'pd' });
+  assert.ok(pd.usePD, '手动 PD 即使在非 PD 并发更高时也保留 PD');
+  const split = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8',
+                            ttftTarget: 1680, nvBW: 900, pdMode: 'split' });
+  assert.ok(!split.usePD, '手动不分离即使 PD 并发更高也保留不分离');
+});
+
 
 test('KV A/B 与求解器一致；溢出重算按整段上下文计', () => {
   const base = {
@@ -233,11 +272,14 @@ test('吞吐口径一致：计算吞吐 = prefill 新算 + decode；模式对比
   assert.ok(Math.abs(pd.computeTok - (pd.prefillTok + pd.decodeTok)) < 1e-6);
   const alt = h.compute({ pd: false });
   assert.ok(Math.abs(pd.altTok - alt.computeTok) / Math.max(1, alt.computeTok) < 1e-9);
+  assert.ok(Math.abs(pd.altConc - alt.nopd.concurrency) < 1e-9);
+  assert.equal(pd.altSlaOk, true);
 });
 
 test('渲染：所有模式不出现 undefined / NaN', () => {
   const cases = [
     {}, { pd: true }, { kvOn: true }, { kvOn: true, pd: true },
+    { pdMode: 'auto' }, { pdMode: 'auto', kvOn: true },
     { model: 'dsv41' }, { model: 'kimi31' },
     { gpu: 'rt4090', nvBW: 32, nodes: 1, gpuPerNode: 2, nodesPerDomain: 1,
       model: 'qwen27b', wq: 'int4', histLen: 0, newLen: 56000, outLen: 700, ttftTarget: 30000 },
