@@ -304,6 +304,16 @@ test('SSD 寿命按 DWPD × 5 年额定写入量折算', () => {
   assert.ok(r.kv.lifeYr > 1 && r.kv.lifeYr < 5, `H200 BF16 默认工况寿命应在 1~5 年，实际 ${r.kv.lifeYr}`);
 });
 
+
+test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => {
+  const r = h.compute({ kvOn: true, gpu: 'h200', nodes: 128, gpuPerNode: 8,
+                        nodesPerDomain: 32, nvBW: 900, wq: 'bf16' });
+  assert.ok(!r.error);
+  const t = r.kv.tiers.find(x => x.k.includes('G2.5'));
+  assert.ok(t, 'G2.5 tier exists');
+  assert.equal(t.capGB, 1024 * 128);
+});
+
 test('参数扫描：关键输出有限、形态合法', () => {
   const gpus = Object.keys(api.GPUS).filter(k => k !== 'custom');
   const models = Object.keys(api.MODELS);

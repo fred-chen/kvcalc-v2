@@ -1,4 +1,4 @@
-# 参数扫描 2026-12-16T21:23:02.332Z
+# 参数扫描 2026-12-17T02:21:40.417Z
 组合数 1152，违规 0，SLA 未达标 58
 
 ## 违规
@@ -70,7 +70,7 @@ kimi31: TP32×PP1+DPA/EP32 ×4 b=98 slots=1843 conc=392 TTFT=2223ms decode=90.2
 ## 关键案例
 27B/2×4090 标定点：TP2×PP1 b=1 TTFT=12084ms decode=88.3 SLA=true（P95，tpsQ=88.3）
 GLM 1M ctx / 纯 HBM：b=436 conc=6976 penalty=392.6ms recompute=747.6ms tiers=G2:240GB/s/199ms, G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
-GLM 1M ctx / 加 KV（默认带宽）：b=438 conc=7008 penalty=143.9ms recompute=747.5ms tiers=G2:240GB/s/199ms, G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
+GLM 1M ctx / 加 KV（默认带宽）：b=439 conc=7024 penalty=69.0ms recompute=747.5ms tiers=G2:240GB/s/199ms, G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
 GLM 1M ctx / 加 KV + 大 G2.5：b=439 conc=7024 penalty=56.2ms recompute=747.5ms tiers=G2.5:448GB/s/106ms, G3.5|G4:150GB/s/318ms
 PD / 数学短提示：TTFT=35ms（目标 16ms，RDMA 交接 25.1ms）→ 不达标
 KV 命中/读回：G2.5 大池时 7024 vs 纯 HBM 6976（示例，当前配置）

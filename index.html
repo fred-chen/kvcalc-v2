@@ -338,7 +338,7 @@
       <div class="bd">
         <div class="row two">
           <div><label>G2 host 缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
-          <div><label>G2.5 RDMA 总量 <span class="q">GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
+          <div><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
         </div>
         <div class="row three">
           <div><label title="G3.5/G4 全闪单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
@@ -685,7 +685,7 @@ function makeKVTiers(cfg, nInst, kvPerReq, readers){
   const raw = [
     {k:"G2  host DRAM",    on: cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),  bw: 120,
      aggBw: 120 * (cfg.gpuPerNode || 8) * nodes},
-    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB, bw: rdmaBw,
+    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
      aggBw: rdmaBw * nodes},
     {k:"G3.5|G4 全闪",     on: g4Total > 0, capGB: g4Total, bw: Math.max(0.1, cfg.nodeStoreBw || 80),
      aggBw: Math.min(cfg.g4Bw * Math.max(1, cfg.g4N), (cfg.nodeStoreBw || 80) * nodes)}
@@ -1732,7 +1732,7 @@ function renderHbm(r){
       : `<span style="color:var(--warn);font-weight:700">
          HBM 已无余量可做前缀缓存：权重 ${bytes(b.wCluster)} + 在途 KV ${bytes(b.kvInFlight)} 已占满。</span>
          <br>${cfg.kvOn
-           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB / G3.5|G4 ${cfg.g4CapTB * cfg.g4N} TB 可承接溢出 KV，读回替代重算。`
+           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g25GB * cfg.nodes, 0)} GB / G3.5|G4 ${cfg.g4CapTB * cfg.g4N} TB 可承接溢出 KV，读回替代重算。`
            : `如需承接溢出 KV，打开第 4 节「KV 存储」开关（G2 host / G2.5 RDMA 池 / G3.5|G4 全闪）。`}
          眼下也可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
   </div>`;
