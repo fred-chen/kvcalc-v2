@@ -9,7 +9,7 @@ const DEFAULT_INPUTS = {
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
   pd: false, kvOn: false,
   g2GB: 512, g25GB: 1024, g4CapTB: 384, g4Bw: 240, g4N: 10, nodeStoreBw: 80,
-  dwpd: 1, lifeYr: 3, slaPct: '95',
+  dwpd: 1, lifeYr: 5, slaPct: '95',
   inflight: 0, tpForce: 0, ppForce: 0
 };
 

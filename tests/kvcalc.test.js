@@ -293,6 +293,17 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('满配'));
 });
 
+
+test('SSD 寿命按 DWPD × 5 年额定写入量折算', () => {
+  const r = h.compute({ kvOn: true, gpu: 'h200', nodes: 128, gpuPerNode: 8,
+                        nodesPerDomain: 32, nvBW: 900, wq: 'bf16' });
+  assert.ok(!r.error);
+  assert.equal(r.cfg.lifeYr, 5);
+  const expected = 5 * r.kv.g4OnlyGB * r.cfg.dwpd / r.kv.writeGBPerDay;
+  assert.ok(Math.abs(r.kv.lifeYr - expected) / expected < 1e-9, `life ${r.kv.lifeYr} vs ${expected}`);
+  assert.ok(r.kv.lifeYr > 1 && r.kv.lifeYr < 5, `H200 BF16 默认工况寿命应在 1~5 年，实际 ${r.kv.lifeYr}`);
+});
+
 test('参数扫描：关键输出有限、形态合法', () => {
   const gpus = Object.keys(api.GPUS).filter(k => k !== 'custom');
   const models = Object.keys(api.MODELS);
