@@ -311,6 +311,9 @@
       <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
+        <div class="row"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
+          <input type="checkbox" id="singleReq" style="width:auto;margin:0;accent-color:#2f9e6e">
+          单请求实验 <span class="q" style="font-weight:400">强制 B=1，并使用单请求效率；默认不勾选</span></label></div>
         <div class="row two">
           <div><label>历史前缀 <span class="q">tok（可命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
@@ -426,56 +429,57 @@ const GPUS = {
 const MODELS = {
   qwen38: {
     n:"Qwen3.8-2.4T-A95B", id:"Qwen/Qwen3.8-2.4T-A95B",
-    total:2440, active:95, embedParams:2.034, ctx:262144, layers:92,
+    total:2446.182725504, active:95.287866752, embedParams:2.03423744, ctx:262144, layers:92,
     kvElem:47104, idxElem:0, fixedElem:149.2e6, fixedBpe:4,
-    attnLayers:23, attnParams:6.56e9, hidden:8192, moeTopk:10, experts:512, expertParams:2375,
+    attnLayers:23, attnParams:39895618944, hidden:8192, moeTopk:10, experts:512, expertParams:2370.821947392,
     kvh:4, heads:64, qheads:64, attnDim:512, topk:0,
     arch:"23 层全注意力(GQA 4KV×256) + 69 层 Gated DeltaNet 线性注意力",
-    src:"模型卡 2.4T / A95B；config num_experts=512 / topk=10 / shared=1；HF 权重 4892GB(BF16)"
+    src:"HF config/safetensors：2.446T 总参数（含 1 层 MTP），文本主干激活 95.29B；attnParams 含 69 层 GDN + 23 层 GQA 的全部注意力权重"
   },
   glm53: {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
-    total:756, active:45, embedParams:0.952, ctx:1048576, layers:78,
+    total:753.32994048, active:41.081816832, embedParams:0.95158272, ctx:1048576, layers:78,
     kvElem:44928, idxElem:2688, fixedElem:0, fixedBpe:4,
-    attnLayers:78, attnParams:1.287e10, hidden:6144, moeTopk:8, experts:256, expertParams:728,
+    attnLayers:78, attnParams:13068542208, hidden:6144, moeTopk:8, experts:256, expertParams:724.7757312,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048，21 层建 indexer K)",
-    src:"HF 权重 755.6GB(FP8)；config n_routed_experts=256 / topk=8 / index_topk=2048"
+    src:"HF config/safetensors：753.33B 总参数（含 MTP 草稿层，非草稿主干 743.38B），激活 41.08B；config experts=256/topk=8/shared=1"
   },
   glm53flash: {
     n:"GLM-5.3-Flash", id:"zai-org/GLM-5.3-Flash",
-    total:320, active:18, embedParams:0.634, ctx:1048576, layers:45,
+    total:321.32303139, active:17.426254846, embedParams:0.63438848, ctx:1048576, layers:45,
     kvElem:5632, idxElem:5760, fixedElem:35.6e6, fixedBpe:4,
-    attnLayers:11, attnParams:1.29e9, hidden:4096, moeTopk:8, experts:288, expertParams:306,
+    attnLayers:11, attnParams:6056956544, hidden:4096, moeTopk:8, experts:288, expertParams:304.405807104,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"11 层 MLA + 34 层 KDA 线性注意力",
-    src:"模型卡 320B / 18B；config hidden=4096 / n_routed_experts=288 / indexer 45 层全建"
+    src:"HF config/safetensors：321.32B 总参数（含 0.56B 视觉塔与 MTP 草稿层），纯文本路径激活 17.43B；模型卡 320B/18B 为含视觉口径"
   },
   dsv41: {
     n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    total:552, active:16, activePrefill:8, embedParams:0.662, ctx:1048576, layers:40,
+    total:763.205315794, active:16, activePrefill:8, embedParams:0.6619136, ctx:1048576, layers:40,
     kvElem:1280, idxElem:320, fixedElem:2.62144e6, fixedBpe:2,
-    attnLayers:40, attnParams:4.49e9, hidden:5120, moeTopk:6, experts:384, expertParams:545,
+    attnLayers:40, attnParams:4.49e9, hidden:5120, moeTopk:6, experts:384, expertParams:543.5817984,
     kvh:1, heads:64, qheads:64, attnDim:1024, topk:512,
+    weightBytes:510304178606, activeBytes:11.753e9, attnBytes:4.49e9, expertBytes:271.7908992e9,
     arch:"40 层 CSA2 + SWA(128)：4 源层全局 KV 压缩 2/2/2/1；原生 FP4 KV",
-    src:"技术报告：552B backbone / 16B 激活（prefill 8B）；全局 KV 890 B/token；HF 510GB"
+    src:"HF safetensors：763.21B 总参数 / 510.30GB（FP8 专家为 FP4 打包，含 Engram 约 196.6B、Draft/MTP）；技术报告 552B 主干 / 16B 激活（prefill 8B）"
   },
   qwen27b: {
     n:"Qwen3.8-27B（标定用 · ai4090）", id:"Qwen/Qwen3.8-27B",
-    total:27.8, active:27.3, embedParams:1.271, ctx:262144, layers:64,
+    total:27.781427952, active:26.895998464, embedParams:1.2713984, ctx:262144, layers:64,
     kvElem:32768, idxElem:0, fixedElem:39.22e6, fixedBpe:4,
-    attnLayers:16, attnParams:1.68e9, hidden:5120, kvh:4, heads:24, qheads:24, attnDim:512, topk:0,
+    attnLayers:16, attnParams:7239780864, hidden:5120, kvh:4, heads:24, qheads:24, attnDim:512, topk:0,
     arch:"16 层全注意力(GQA 4KV×256) + 48 层 Gated DeltaNet 线性注意力",
-    src:"ai4090 实测基线；config hidden=5120 / 24 头 / 48 GDN 层 / mamba_ssm_dtype=float32"
+    src:"HF safetensors：27.78B（含 0.885B 视觉塔）；纯文本主干激活 26.90B；attnParams 含 48 层 GDN + 16 层 GQA；config hidden=5120 / 24 头"
   },
   kimi31: {
     n:"Kimi-K3.1-Pro", id:"moonshotai/Kimi-K3.1-Pro",
-    total:2800, active:104, embedParams:1.174, ctx:1048576, layers:93,
+    total:2780.110363392, active:97.555813696, embedParams:1.17440512, ctx:1048576, layers:93,
     kvElem:13824, idxElem:3072, fixedElem:116.2e6, fixedBpe:4,
-    attnLayers:24, attnParams:3.46e9, hidden:7168, moeTopk:16, experts:896, expertParams:2729,
+    attnLayers:24, attnParams:28385187136, hidden:7168, moeTopk:16, experts:896, expertParams:2722.740830208,
     kvh:1, heads:96, qheads:96, attnDim:320, topk:2048,
     arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
-    src:"模型卡 2.8T / 104B（16 路由 + 2 共享，896 专家）；HF 权重 1561GB(MXFP4 专家)"
+    src:"HF safetensors：2.780T / 1561GB(MXFP4 专家)；config 文本主干激活 97.56B（16 路由 + 2 共享）；模型卡 2.8T/104B 含多模态/视觉口径"
   }
 };
 
@@ -503,6 +507,9 @@ const CAL = {
   etaPrefill: 0.85,     // 稠密模型 prefill MFU（2×4090 27B BF16：理论 5668、实测 5170）
   etaPrefillMoE: 0.45,  // MoE prefill MFU：专家 all-to-all + 小 matmul，DeepSeek 官方 V3 推理实测 ≈45%
   etaDecode: 0.75,      // 2×4090 INT4 27.3B，TP2、B=1：逐层 roofline ≈118 tok/s → 实测 86.5 → 0.75
+  etaPrefillSingleDense: 0.85, // 单请求实验：稠密模型单流 prefill，沿用 27B 单流标定
+  etaPrefillSingleMoE: 0.0561, // 单请求实验：GLM-5.3 / 8×H200 TP8 FP8 KV / 56K 全 prefill 实测 5.6s 反推
+  etaDecodeSingle: 0.75,       // 单请求实验：decode 单流（原 etaDecode 本身就是 B=1 标定）
   kTP: 0.035,           // TP 通信效率（以 NVLink 900GB/s 为基准）
   nvRef: 900,
   latencyNV: 6,         // 节点内每层两次 all-reduce 延迟 µs
@@ -604,6 +611,7 @@ function readCfg(){
     busyTo: clamp(num("busyTo", 17), 0, 24),
     busyLoad: clamp(num("busyLoad", 100), 1, 100),
     idleLoad: clamp(num("idleLoad", 30), 1, 100),
+    singleReq: !!($("singleReq") && $("singleReq").checked),
     kvOn: $("kvOn").checked,
     g2GB: Math.max(0, num("g2GB", 512)),
     g25GB: Math.max(0, num("g25GB", 1024)),
@@ -910,8 +918,9 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
                     + perf.handoffMs + cacheReadAvgMs(cache, false);
     const ttftP99 = (missIn + qNew) / Math.max(1, perf.prefillTps) * 1000
                    + perf.handoffMs + cacheReadAvgMs(cache, true);
-    const ttftQ = ttftMean + (ttftP99 - ttftMean) * kPct;
-    const tpsQ = perf.decodePerStream + (perf.tpsP99 - perf.decodePerStream) * kPct;
+    const ttftQ = c.singleReq ? ttftMean : ttftMean + (ttftP99 - ttftMean) * kPct;
+    const tpsQ = c.singleReq ? perf.decodePerStream
+                             : perf.decodePerStream + (perf.tpsP99 - perf.decodePerStream) * kPct;
     const rateInst = tInst / Math.max(1, c.inLen + c.outLen);
     const decodeSec = c.outLen / Math.max(1e-9, perf.decodePerStream);
     const concInst = rateInst * (ttftMean / 1000 + decodeSec);
@@ -919,6 +928,21 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     return {b, perf, tInst, cache, eff, ttftMean, ttftP99, ttftQ, tpsQ, slaOk,
             rateInst, concInst};
   };
+  // 单请求实验：固定 B=1，不做 SLA/并发二分；TTFT 与 decode 都取单流均值口径。
+  if(c.singleReq){
+    const ev = evalAt(1);
+    const cand = {shape, perf: ev.perf, tInst: ev.tInst, nInst, total: ev.tInst,
+                  perGpu: ev.tInst / gpuTotal,
+                  B_res: 1, slots, slaOk: true,
+                  concPerInst: 1, concurrency: 1,
+                  effHit: ev.eff, cache: ev.cache,
+                  ttftMean: ev.ttftMean, ttftP95: ev.ttftP99,
+                  ttftQ: ev.ttftMean, tpsQ: ev.perf.decodePerStream,
+                  concBind: "单请求", slaMargin: 1,
+                  singleLatency: ev.ttftMean + c.outLen / Math.max(1e-9, ev.perf.decodePerStream) * 1000};
+    cand.conc = 1;
+    return cand;
+  }
   const hiB = Math.min(4096, slots);
   let lo = 1, hi = hiB, Bsla = 0, bestVal = null;
   while(lo <= hi){
@@ -1046,10 +1070,13 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const etaPD     = kind === "pd" ? CAL.pdSlack : 1;
 
   // decode 效率只保留「可达带宽占比」，不再叠加 spExp / kWPressure 两个经验惩罚
-  const etaDecEff  = CAL.etaDecode;
+  const singleReq = !!cfg.singleReq;
+  const etaDecEff  = singleReq ? CAL.etaDecodeSingle : CAL.etaDecode;
   // prefill MFU 分稠密 / MoE：MoE 的专家路由 all-to-all 与碎 matmul 会明显拉低 MFU
   const isMoE      = (m.total / m.active) > 2;
-  const etaPref    = isMoE ? CAL.etaPrefillMoE : CAL.etaPrefill;
+  const etaPref    = singleReq
+                    ? (isMoE ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
+                    : (isMoE ? CAL.etaPrefillMoE : CAL.etaPrefill);
   const bwBytes    = g.bw * 1e9;
   const flopsPerGpu = tier.flops * 1e12;
 
@@ -1182,10 +1209,18 @@ function compute(cfg, noAlt){
   const wb = B_P[cfg.wq], kb = B_P[cfg.kq];
 
   // DP attention：attention 权重在每卡全量复制，专家权重按 G 切分
-  const attnW      = (m.attnParams || 0) * wb;         // 每卡复制的 attention 权重（字节）
-  const wBytes     = m.total * 1e9 * wb;
-  const expertW    = (m.expertParams || 0) * 1e9 * wb;
-  const actBytes   = m.active * 1e9 * wb;
+  let attnW      = (m.attnParams || 0) * wb;         // 每卡复制的 attention 权重（字节）
+  let wBytes     = m.total * 1e9 * wb;
+  let expertW    = (m.expertParams || 0) * 1e9 * wb;
+  let actBytes   = m.active * 1e9 * wb;
+  // DSV4.1 的 HF 原生 checkpoint 是混合精度（expert FP4 打包 + Engram FP8）：FP8 选项下用实测字节，
+  // 否则把一个 FP4 专家按整字节重复计费，会把 510GB 权重高估成 763GB。
+  if(cfg.wq === 'fp8' && m.weightBytes){
+    wBytes = m.weightBytes;
+    actBytes = m.activeBytes;
+    attnW = m.attnBytes;
+    expertW = m.expertBytes;
+  }
   const kvTok      = (m.kvElem + (m.idxElem || 0)) * kb;
   const fixedBytes = (m.fixedElem || 0) * (m.fixedBpe || 4);   // 线性注意力状态按 FP32；SWA KV 按 FP16
   const kvPerReq   = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + fixedBytes;
@@ -1204,7 +1239,9 @@ function compute(cfg, noAlt){
   const base = {cfg, g, m, tier, wb, kb, wBytes, actBytes, kvTok, fixedBytes,
                 kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
 
-  const candidates = shapeCandidates(g, cfg, wBytes, kvInstance, gpuTotal);
+  let candidates = shapeCandidates(g, cfg, wBytes, kvInstance, gpuTotal);
+  // 单请求没有多条独立请求可喂 DPA；DPA 的吞吐收益在这里不成立，实验口径只保留 TP attention。
+  if(cfg.singleReq) candidates = candidates.filter(s => !s.dpa);
   if(!candidates.length){
     return Object.assign(base, {error: "装不下", needGpus: minGpus});
   }
@@ -1215,17 +1252,23 @@ function compute(cfg, noAlt){
     const cand = solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq,
                                  budget, m, wBytes, attnW, expertW, gpuTotal);
     if(!cand) continue;
-    const better = !bestPlain
-      || (cand.slaOk !== bestPlain.slaOk ? cand.slaOk : false)
-      || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc > bestPlain.conc)
-      || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
-      || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
-          && cand.shape.PP < bestPlain.shape.PP)
-      || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin > bestPlain.slaMargin)
-      || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
-          && cand.conc > bestPlain.conc)
-      || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
-          && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst);
+    const better = !bestPlain || (cfg.singleReq
+      ? (cand.singleLatency < bestPlain.singleLatency
+         || (cand.singleLatency === bestPlain.singleLatency
+             && cand.perf.decodePerStream > bestPlain.perf.decodePerStream)
+         || (cand.singleLatency === bestPlain.singleLatency
+             && cand.perf.decodePerStream === bestPlain.perf.decodePerStream
+             && cand.shape.PP < bestPlain.shape.PP))
+      : (cand.slaOk !== bestPlain.slaOk ? cand.slaOk : false)
+        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc > bestPlain.conc)
+        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
+        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
+            && cand.shape.PP < bestPlain.shape.PP)
+        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin > bestPlain.slaMargin)
+        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
+            && cand.conc > bestPlain.conc)
+        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
+            && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst));
     if(better) bestPlain = cand;
   }
   if(!bestPlain) return Object.assign(base, {error: "装不下", needGpus: minGpus});
@@ -1238,21 +1281,21 @@ function compute(cfg, noAlt){
     prefillTok: bestPlain.total * ratio.inShare * (1 - bestPlain.effHit),
     hitTok:     bestPlain.total * ratio.inShare * bestPlain.effHit,
     decodeTok:  bestPlain.total * ratio.outShare,
-    gpusUsed:   bestPlain.nInst * bestPlain.shape.gpus,
-    gpusIdle:   gpuTotal - bestPlain.nInst * bestPlain.shape.gpus,
+    gpusUsed:   cfg.singleReq ? bestPlain.shape.gpus : bestPlain.nInst * bestPlain.shape.gpus,
+    gpusIdle:   gpuTotal - (cfg.singleReq ? bestPlain.shape.gpus : bestPlain.nInst * bestPlain.shape.gpus),
     effHit: bestPlain.effHit, cache: bestPlain.cache,
     ttftMean: bestPlain.ttftMean, ttftP95: bestPlain.ttftP95,
     ttftQ: bestPlain.ttftQ, tpsQ: bestPlain.tpsQ,
-    concPerInst: bestPlain.concPerInst,
-    concurrency: bestPlain.concurrency,
-    concBind: (bestPlain.B_res >= bestPlain.slots ? "HBM" : "SLA"),
+    concPerInst: cfg.singleReq ? 1 : bestPlain.concPerInst,
+    concurrency: cfg.singleReq ? 1 : bestPlain.concurrency,
+    concBind: cfg.singleReq ? "单请求" : (bestPlain.B_res >= bestPlain.slots ? "HBM" : "SLA"),
     hbmEvict: false
   };
   nopd.conc = nopd.concurrency;
 
   /* ---------- PD 分离：P、D 各自持有完整权重 ---------- */
   let pd = null;
-  if(cfg.pd){
+  if(cfg.pd && !cfg.singleReq){
     const kvReqBytes = cfg.inLen * kvTok;
     const bwEff = Math.max(0.1, cfg.rdmaBW) * CAL.rdmaEff * 1e9;
     const xferMs = kvReqBytes / bwEff * 1000 + CAL.pdHandoffMs;
@@ -2091,11 +2134,15 @@ function renderTables(r){
   <table class="grid">
     <thead><tr><th>项目</th><th>计算</th><th class="num">数值</th></tr></thead>
     <tbody>
-      <tr><td>模型权重总量</td><td>${pb(m.total)} × ${B_P[cfg.wq]} B/参数</td>
+      <tr><td>模型权重总量</td><td>${cfg.wq === "fp8" && m.weightBytes
+          ? "HF 原生混合精度（FP4 专家 + FP8 Engram）"
+          : `${pb(m.total)} × ${B_P[cfg.wq]} B/参数`}</td>
           <td class="num">${bytes(r.wBytes)}</td></tr>
       <tr><td>实例权重占用</td><td>含 DPA attention 复制 / EP 专家复制</td>
           <td class="num">${bytes(r.wFootprint)}</td></tr>
-      <tr><td>每 token 激活权重</td><td>${pb(m.active)} × ${B_P[cfg.wq]} B/参数</td>
+      <tr><td>每 token 激活权重</td><td>${cfg.wq === "fp8" && m.weightBytes
+          ? "原生活跃专家 FP4 + 其余 FP8 的有效字节"
+          : `${pb(m.active)} × ${B_P[cfg.wq]} B/参数`}</td>
           <td class="num">${bytes(r.actBytes)}</td></tr>
       <tr><td>单 token KV</td>
           <td>(${fmt(m.kvElem, 0)} 注意力 + ${fmt(m.idxElem || 0, 0)} indexer) × ${B_P[cfg.kq]} B</td>
@@ -2124,10 +2171,14 @@ function renderTables(r){
           <td class="num">${fmt(perf.aCtxDecode, 0)} tok</td></tr>
       ${usePD
         ? `<tr><td>P 实例 prefill</td>
-          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${pShape.TP}×PP${pShape.PP} × η_prefill ${(m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill)} × PP 填充率 ${(pPerf.etaPP * 100).toFixed(1)}%</td>
+          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${pShape.TP}×PP${pShape.PP} × η_prefill ${(cfg.singleReq
+              ? (m.total / m.active > 2 ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
+              : (m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill))} × PP 填充率 ${(pPerf.etaPP * 100).toFixed(1)}%</td>
           <td class="num">${fmt(pPerf.prefillTps, 0)} tok/s</td></tr>`
         : `<tr><td>prefill 吞吐</td>
-          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${shape.TP}×PP${shape.PP} × η_prefill ${(m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill)} × PP 填充率 ${(perf.etaPP * 100).toFixed(1)}%</td>
+          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${shape.TP}×PP${shape.PP} × η_prefill ${(cfg.singleReq
+              ? (m.total / m.active > 2 ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
+              : (m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill))} × PP 填充率 ${(perf.etaPP * 100).toFixed(1)}%</td>
           <td class="num">${fmt(perf.prefillTps, 0)} tok/s</td></tr>`}
       <tr><td>decode 每步耗时</td>
           <td>每级 max(显存 ${fmt(perf.memStepUs, 0)} µs, 算力 ${fmt(perf.flopStepUs, 1)} µs) + 每级通信 ${fmt(perf.commUs, 0)} µs</td>
@@ -2307,6 +2358,10 @@ function renderMethod(){
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li>prefill 冷启动 TTFT：模型 12.08 s / 实测 12.1 s（56,000 tok，TP2），故 η_prefill = ${CAL.etaPrefill}。</li>
       <li>decode 逐层 roofline ≈118 tok/s/流 → <b>实测 86.5 tok/s/流</b>，故 η_decode = ${CAL.etaDecode}。</li>
+      <li><b>单请求实验（默认关闭）：</b>勾选后固定 B=1、不做并发二分、不用 DPA，并按<b>单请求</b>效率计算：
+        MoE prefill η=${CAL.etaPrefillSingleMoE} 由 GLM-5.3 / 8×H200 / TP8 / FP8 / 56K 全重算实测 <b>5.6 s</b> 反推；
+        稠密 η=${CAL.etaPrefillSingleDense}、decode η=${CAL.etaDecodeSingle}（原本就是单流标定）。
+        多并发 MFU 仍只用于未勾选的常规模式；它不会让单个请求的 prefill 更快。</li>
     </ul>
     <b>假设：</b>prefill 是算力瓶颈（同一请求 chunked prefill 串行；批内多请求共享算力，TTFT 按排队计，不把并发当加速）；
     decode 是「逐层显存读取 + 每层 all-reduce」串行累加，所以 TP 跨节点会明显拖慢 decode；
@@ -2417,7 +2472,8 @@ function render(){
         平均在途 ${fmt(r.inflightPerInst, 1)} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 历史前缀占比 ${cfg.hitRate}%`;
   out.innerHTML = `
     <section class="hero">
-      <div class="t"><h3>SLA 口径</h3>
+      <div class="t"><h3>${cfg.singleReq ? "单请求实验口径" : "SLA 口径"}</h3>
+        ${cfg.singleReq ? '<span class="pill on">B=1 · 单请求效率 · 均值</span>' : ""}
         <span class="pill" style="padding:0 10px">
           <select id="slaPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${PCT_OPTS}</select>
         </span>
@@ -2630,7 +2686,7 @@ function init(){
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
                "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
-               "busyFrom","busyTo","busyLoad","idleLoad",
+               "busyFrom","busyTo","busyLoad","idleLoad","singleReq",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
     const el = $(id);

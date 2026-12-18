@@ -50,7 +50,7 @@ test('模型数据经过 config/官方资料核对', () => {
   assert.equal(M.glm53.moeTopk, 8);
   assert.equal(M.glm53flash.hidden, 4096);
   assert.equal(M.glm53flash.experts, 288);
-  assert.equal(M.dsv41.total, 552);
+  assert.equal(M.dsv41.total, 763.205315794);
   assert.equal(M.dsv41.active, 16);
   assert.equal(M.dsv41.activePrefill, 8);
   assert.equal(M.dsv41.moeTopk, 6);
@@ -63,6 +63,10 @@ test('模型数据经过 config/官方资料核对', () => {
   assert.equal(M.kimi31.moeTopk, 16);
   assert.equal(M.kimi31.experts, 896);
   assert.equal(M.kimi31.attnDim, 320);
+  assert.ok(Math.abs(M.glm53.total - 753.32994048) < 1e-6);
+  assert.ok(Math.abs(M.glm53.active - 41.081816832) < 1e-6);
+  assert.ok(M.glm53.attnParams > 13e9, 'attention includes DSA indexer');
+  assert.ok(M.qwen38.attnParams > 39e9, 'attention includes GDN + GQA weights');
   for(const m of Object.values(M)){
     if(m.moeTopk) assert.ok(m.moeTopk <= m.experts, `${m.n}: topk <= experts`);
     assert.ok(m.embedParams > 0, `${m.n}: embedParams`);
@@ -340,7 +344,7 @@ test('H200 1024 GPU / GLM-5.3 BF16：DPA 权重占用与页面默认一致', () 
   assert.equal(r.shape.PP, 2);
   assert.equal(r.shape.dpa, true);
   // 64 rank 复制 attention + 专家 EP64 不复制 + 其他权重
-  assert.ok(Math.abs(r.wFootprint / 1e12 - 3.13362) < 0.01, `foot ${r.wFootprint / 1e12}`);
+  assert.ok(Math.abs(r.wFootprint / 1e12 - 3.15330) < 0.01, `foot ${r.wFootprint / 1e12}`);
   assert.ok(r.perGPUMem > 25e9 && r.perGPUMem < 32e9);
   assert.equal(r.nopd.nInst, 8);
 });
@@ -353,8 +357,8 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('8 × 16'));
-  assert.ok(html.includes('DP64 × PP2 × EP64'));
+  assert.ok(html.includes('16 × 8'));
+  assert.ok(html.includes('DP64 × EP64'));
 
   h.cfg({ pd: true });
   h.document.getElementById('slaPct').value = '95';
@@ -368,6 +372,38 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('DP32 × PP3 × EP32'));
   assert.ok(html.includes('DP4 × PP6 × EP4'));
   assert.ok(html.includes('满配'));
+});
+
+test('单请求实验开关：默认关闭；勾选后 B=1、排除 DPA、使用单请求 MFU', () => {
+  const base = {
+    gpu: 'h200', nvBW: 900, gpuPerNode: 8, nodes: 1, nodesPerDomain: 1,
+    model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 0, newLen: 56000,
+    outLen: 700, ttftTarget: 2240, tpsTarget: 80, kvOn: false,
+    tpForce: 8, ppForce: 1
+  };
+  assert.equal(h.cfg({}).singleReq, false, '默认不勾选');
+  const multi = h.compute(base);
+  assert.equal(multi.cfg.singleReq, false);
+  assert.ok(multi.nopd.ttftMean < 2000, '常规模式仍沿用多请求 MoE MFU');
+
+  const r = h.compute(Object.assign({}, base, { singleReq: true }));
+  assert.equal(r.cfg.singleReq, true);
+  assert.equal(r.shape.dpa, false, '单请求无 DPA 的吞吐收益');
+  assert.equal(r.nopd.bRes, 1, '强制 B=1');
+  assert.equal(r.nopd.concurrency, 1, '全局并发为 1');
+  assert.equal(r.nopd.ttftQ, r.nopd.ttftMean, '单请求采用均值口径，无排队放大');
+  assert.equal(r.nopd.tpsQ, r.perf.decodePerStream);
+  assert.ok(r.nopd.ttftMean > 5500 && r.nopd.ttftMean < 5700,
+            `5.6s 实测标定点，实际 ${r.nopd.ttftMean}`);
+  assert.ok(r.nopd.ttftMean > multi.nopd.ttftMean * 3, '单请求与多请求效率不能混用');
+  assert.notEqual(api.CAL.etaPrefillSingleMoE, api.CAL.etaPrefillMoE);
+
+  h.cfg(Object.assign({}, base, { singleReq: true }));
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('单请求实验口径'));
+  assert.ok(!/undefined|NaN/.test(html));
 });
 
 
