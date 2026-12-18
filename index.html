@@ -1134,7 +1134,9 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
      分走。ρ = 单请求 prefill 时间 ÷（prefill + decode），otherShare 为其它请求份额。
      均值按 ρ·otherShare 减速；P99 在此之上再留一个有限批次的峰值余量。
      PD 分离的 D 池物理隔离，不扣这一项。 */
-  const pMissSec = cfg.newLen / Math.max(1, prefillTps);
+  // 当前请求真正需要 prefill 的 token 数：KV 开启时=新增（历史全命中），关闭时=全部输入。
+  const missDecodeTokens = Math.max(0, (cfg.inLen != null ? cfg.inLen : ((cfg.histLen || 0) + (cfg.newLen || 0))) * (1 - hP));
+  const pMissSec = missDecodeTokens / Math.max(1, prefillTps);
   const decSec   = cfg.outLen / Math.max(1e-6, decodeSolo);
   const rho      = pMissSec / Math.max(1e-9, pMissSec + decSec);
   // 只有「别的请求」的 prefill 才会插入当前请求的 decode；B=1 时自己 prefill 完才 decode

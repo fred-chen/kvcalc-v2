@@ -89,7 +89,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 - **prefill 注意力按因果平均上下文计**：h 为当前有效命中（开启 KV 时=历史前缀占比；关闭时=0），平均看 `inLen × (1+h)/2`；冷启动参考仍看 `inLen/2`；DSA 按 top-k。
 - **decode 平均速度计入其他请求的 prefill 插空**：停顿比例按 `rho × (B−1)/B` 计，rho 中的 prefill 时间使用当前并发下的有效 prefill 吞吐（含有限并发增益）；平均 decode 与 P95/P99 峰值都扣；B=1 时不把自身 prefill 当停顿；PD 的 D 池隔离，不扣此项。P99 峰值另留 `stall × (1+1/B)` 的有限批次余量，封顶 0.90。
 - **PP**：PP 必须整除层数，层数不均按最重 stage 扣效率；chunked prefill 用稳态流水 + 首 token 填充；稠密 decode 保留 PP 并发成本，MoE 走统一争用曲线。
-- **历史前缀命中受 KV 开关控制**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`；关闭 KV 存储/前缀缓存时 `kvOn=false`，有效命中=0，所有输入 tokens 重新 prefill；开启 `kvOn=true` 后历史前缀才全部视为命中（不再按 HBM/G2/G2.5/G4 容量或复用间隔折减），TTFT 只算 `newLen`。场景预设不再包含 7 档复用间隔分布。
+- **历史前缀命中受 KV 开关控制**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`；关闭 KV 存储/前缀缓存时 `kvOn=false`，有效命中=0，所有输入 tokens 重新 prefill（TTFT 与 decode 的 prefill 插空均按全部输入计）；开启 `kvOn=true` 后历史前缀才全部视为命中（不再按 HBM/G2/G2.5/G4 容量或复用间隔折减），TTFT 只算 `newLen`。场景预设不再包含 7 档复用间隔分布。
 - **KV 分层**：G2 host 按每节点容量 × 节点数，实例私有；G2.5 RDMA 按每节点容量 × 节点数，集群共享；G4 按单设备容量 × 台数，集群共享。共享层容量不先除以实例数，读带宽按实例公平份额分。
 - **KV 分层展示**：G2 host 实例私有；G2.5/G4 集群共享。下层只展示容量、名义带宽/时延、写入量与 SSD 寿命，不参与前缀命中率、TTFT、prefill 或 decode 吞吐；原下层读回/重算折减算法已删除。
 

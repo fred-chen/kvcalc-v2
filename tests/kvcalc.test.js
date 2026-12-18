@@ -545,6 +545,7 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   assert.ok(shot.effHit > 0.9999, '开启 KV 且历史前缀输入 256K/新增≈0 → 全部命中');
   assert.ok(shot.nopd.ttftMean < 1000, '开启 KV 后不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
   assert.equal(shot.prefillTok, 0, '历史前缀全部命中后，新算 prefill 为 0（只剩 1 token 级新增）');
+  assert.ok(shotOff.perf.rho > shot.perf.rho + 0.2, '关闭 KV 时 decode 的 prefill 插空也按全部输入计，不能只按 newLen');
 
   const base = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
