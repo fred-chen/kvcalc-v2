@@ -55,13 +55,13 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
   globalThis.document = document;
   const api = new Function(
     code +
-    '\n;return {compute, readCfg, computeTier, shapeCandidates, instancePerf, computeKV, ' +
+    '\n;return {compute, readCfg, computeTier, shapeCandidates, instancePerf, ' +
     'throughputOf, loadRatio, ttftOf, shapeLabel, bytes, fmt, fmtBw, msf, pb, clamp, ' +
-    'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, evictPenaltyMs, ' +
+    'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
-    'cacheModel, cacheReadAvgMs, reuseCdf, solvePlainShape, kvReadersOf, ' +
-    'decodeConcurrencyFactor, ttftQueueMs, syncModelWeight};'
+    'solvePlainShape, kvReadersOf, ' +
+    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight};'
   )();
 
   function setInputs(overrides = {}) {

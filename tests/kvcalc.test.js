@@ -271,7 +271,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 });
 
 
-test('KV A/B 与求解器一致；有效命中不超过历史占比', () => {
+test('KV A/B 与求解器一致；历史前缀全部命中，不再按缓存容量/读回折减', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80
@@ -280,14 +280,17 @@ test('KV A/B 与求解器一致；有效命中不超过历史占比', () => {
   const onHbm = h.compute({ ...base, kvOn: true, g25GB: 0, g2GB: 0, g4N: 0 });
   const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0, g4N: 0 });
   assert.ok(!off.error && !on.error);
+  const share = off.cfg.histLen / off.cfg.inLen;
+  assert.ok(Math.abs(off.effHit - share) < 1e-12, '有效命中=历史前缀占比，全部命中');
+  assert.ok(Math.abs(on.effHit - share) < 1e-12, '开启 KV 分层也不改变历史前缀命中率');
   assert.ok(Math.abs(onHbm.kv.base.conc - off.nopd.concurrency) < 1e-6, '纯 HBM 基准与关闭 KV 的求解一致');
   assert.ok(Math.abs(onHbm.kv.withKV.conc - off.nopd.concurrency) < 1e-6, '无下层介质时 HBM 前缀不改变吞吐');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
-  assert.ok(on.kv.penaltyMs < on.kv.recomputeMs, '高带宽池下读回应快于整段重算');
-  assert.equal(on.kv.recomputeMs, on.cfg.histLen / on.perf.prefillStreamTpsCold * 1000);
-  assert.ok(on.nopd.concurrency >= off.nopd.concurrency);
-  assert.ok(on.kv.effHit <= on.kv.histShare + 1e-9);
-  assert.ok(on.kv.dataStill >= on.kv.effHit - 1e-9);
+  assert.equal(on.kv.penaltyMs, 0, '历史前缀直接命中，没有下层读回时延');
+  assert.equal(on.kv.recomputeMs, 0, '历史前缀直接命中，不需要整段重算');
+  assert.equal(on.kv.effHit, share);
+  assert.equal(on.kv.dataStill, share);
+  assert.equal(on.kv.hbmEffHit, share);
   assert.ok(on.kv.tiers.length > 0);
   assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
   assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
@@ -345,17 +348,19 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：DPA 真按 TP 复制 attention 权重', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：全量历史命中后自动推荐纯 TP16×EP16', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
-  assert.equal(r.shape.TP, 8);
-  assert.equal(r.shape.PP, 2);
-  assert.equal(r.shape.dpa, true);
-  // 8 rank 复制 attention + 专家 EP8 不复制 + 其他权重
-  assert.ok(Math.abs(r.wFootprint / 1e12 - 1.68863) < 0.01, `foot ${r.wFootprint / 1e12}`);
+  // 历史前缀不再按缓存容量折减，DPA 的前缀容量优势消失；纯 TP16 以吞吐/内存优势获胜。
+  assert.equal(r.shape.TP, 16);
+  assert.equal(r.shape.PP, 1);
+  assert.equal(r.shape.dpa, false);
+  assert.equal(r.shape.epDeg, 16);
+  assert.ok(Math.abs(r.wFootprint / 1e12 - 1.50666) < 0.01, `foot ${r.wFootprint / 1e12}`);
   assert.ok(r.perGPUMem > 95e9 && r.perGPUMem < 112e9);
   assert.equal(r.nopd.nInst, 64);
+  // DPA 权重真复制的回归仍在 GLM 8×H200 测试中单独覆盖。
 });
 
 
@@ -367,8 +372,8 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
   assert.ok(html.includes('128 节点'));
-  assert.ok(html.includes('64 × 2'));
-  assert.ok(html.includes('DP8 × PP2 × EP8'));
+  assert.ok(html.includes('128 × 1'));
+  assert.ok(html.includes('DP8 × EP8'));
 
   h.cfg({ pd: true });
   h.document.getElementById('slaPct').value = '95';
@@ -376,15 +381,12 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('4 × 96卡'));
-  assert.ok(html.includes('1 × 64卡'));
-  assert.ok(html.includes('1 × 16卡'));
-  assert.ok(html.includes('1 × 12卡'));
-  assert.ok(html.includes('90 × 6卡'));
-  assert.ok(html.includes('DP32 × PP3 × EP32'));
-  assert.ok(html.includes('DP64 × EP64'));
+  assert.ok(html.includes('9 × 32卡'));
+  assert.ok(html.includes('121 × 6卡'));
+  assert.ok(html.includes('1 × 6卡'));
+  assert.ok(html.includes('DP32 × EP32'));
   assert.ok(html.includes('DP2 × PP3 × EP2'));
-  assert.ok(html.includes('TP4 × PP3 × EP4'));
+  assert.ok(html.includes('TP2 × PP3 × EP2'));
   assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
 });
@@ -517,14 +519,43 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   assert.equal(t.capGB, 1024 * 128);
 });
 
-test('复用间隔表：7 档边界与超过 24h 封顶', () => {
-  assert.equal(api.reuseCdf('coding', 0), 0);
-  assert.ok(Math.abs(api.reuseCdf('coding', 5 / 60) - 0.75) < 1e-9);
-  assert.ok(Math.abs(api.reuseCdf('coding', 1) - 0.92) < 1e-9);
-  assert.equal(api.reuseCdf('coding', 24), 0.99);
-  assert.equal(api.reuseCdf('coding', 100), 1);
-  assert.ok(Math.abs(api.reuseCdf('math', 1) - 0.70) < 1e-9);
-  assert.equal(api.reuseCdf('unknown', 24), 0.99);
+test('历史前缀全部算命中；prefill/decode 总吞吐随并发上升后有界饱和', () => {
+  const shot = h.compute({
+    gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
+    memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
+    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split', kvOn: false
+  });
+  assert.ok(!shot.error);
+  assert.equal(shot.cfg.hitRate, 100);
+  assert.ok(shot.effHit > 0.9999, '历史前缀输入 256K/新增≈0 → 全部命中');
+  assert.ok(shot.nopd.ttftMean < 1000, '不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
+  assert.equal(shot.prefillTok, 0, '历史前缀全部命中后，新算 prefill 为 0（只剩 1 token 级新增）');
+
+  const base = {
+    gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
+    memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 47600, newLen: 8400,
+    outLen: 700, ttftTarget: 100000, tpsTarget: 80, pdMode: 'split', kvOn: false
+  };
+  const vals = [1,2,4,8,16].map(B => h.compute(Object.assign({}, base, {concView:B})));
+  for(const r of vals) assert.ok(!r.error, r.error || '');
+  const share = vals[0].effHit;
+  assert.ok(Math.abs(share - 47600 / 56000) < 1e-12, '有效命中=历史前缀占比，无缓存折减');
+  for(const r of vals) assert.ok(Math.abs(r.effHit - share) < 1e-12, '各并发命中率相同');
+  // B=1→2→4：prefill 聚合、decode 聚合及集群总吞吐都严格上升（实测有限并发增益）。
+  for(const i of [1,2]){
+    assert.ok(vals[i].prefillTok > vals[i-1].prefillTok, `prefill ${i} 上升`);
+    assert.ok(vals[i].decodeTok > vals[i-1].decodeTok, `decode ${i} 上升`);
+    assert.ok(vals[i].perf.prefillTps > vals[i-1].perf.prefillTps, `prefill capacity ${i} 上升`);
+    assert.ok(vals[i].perf.decodeAggTps > vals[i-1].perf.decodeAggTps, `decode capacity ${i} 上升`);
+  }
+  // 并发增益有上限：B=8/16 的 prefill 吞吐因子饱和于 1.15×。
+  assert.ok(Math.abs(vals[3].perf.prefillConcFactor - 1.15) < 1e-9);
+  assert.ok(Math.abs(vals[4].perf.prefillConcFactor - 1.15) < 1e-9);
+  assert.equal(vals[3].perf.prefillTps, vals[4].perf.prefillTps, 'B≥8 的 prefill 并发增益不再增长');
+  // 纯 TP≥4 卡的单实例不做额外 prefill 增益（实测 TP4 c1→c4 持平/下降）。
+  const shapeTP4 = { TP: 4, PP: 1, gpus: 4, dpa: false, epDeg: 4 };
+  assert.equal(api.prefillConcurrencyFactor(1, shapeTP4), 1);
+  assert.equal(api.prefillConcurrencyFactor(4, shapeTP4), 1, '纯 TP4 不乘并发增益');
 });
 
 test('拓扑：TP 组限制在域内，PP 可跨域；RDMA 按每节点计', () => {
@@ -582,16 +613,18 @@ test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或
   }
 });
 
-test('手动/自动选择 PD 时 KV 开关生效，P 缓存包含 D 输出写入', () => {
+test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依赖下层介质', () => {
   const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true });
   assert.ok(r.usePD, '显式选择 PD 时应保留 PD 形态');
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
-  assert.ok(r.kv.effHit > 0.5);
-  assert.ok(r.kv.hbmEffHit > 0 && r.kv.effHit > r.kv.hbmEffHit, '下层命中应高于纯 HBM');
+  const share = r.cfg.histLen / r.cfg.inLen;
+  assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '历史前缀全部命中');
+  assert.equal(r.kv.hbmEffHit, r.kv.effHit, '不再用下层介质提高命中率');
+  assert.equal(r.kv.penaltyMs, 0);
   assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
   const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
-  assert.ok(shared && shared.writeBw > 0, 'D 输出写入共享层');
+  assert.ok(!shared, '简化后不再将 D 输出写入共享层计入命中折减');
   assert.equal(r.kv.mode, 'PD P 前缀缓存');
 });
 
@@ -600,12 +633,13 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   h.document.getElementById('slaPct').value = '95';
   api.render();
   const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示缓存面板');
+  assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('D 输出写入共享层'));
-  assert.ok(html.includes('P 前缀缓存命中收益'));
+  assert.ok(html.includes('历史前缀全部按命中处理'));
+  assert.ok(html.includes('不参与前缀命中'));
   assert.ok(html.includes('SSD 寿命'));
+  assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
   assert.ok(!/undefined|NaN|Infinity/.test(html));
 });
 
@@ -685,7 +719,7 @@ test('TTFT 分位：FIFO 均值介于 P50 与 P95 之间，尾部随 B 增长', 
 });
 
 
-test('chunk prefill TP 通信按 bandwidth 缩放；PP 只加流水填充、不加 B 倍算力', () => {
+test('chunk prefill TP 通信按 bandwidth 缩放；PP 并发按有限曲线提升，流水填充只加一次', () => {
   h.setInputs({ gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900,
                 rdmaBW: 320, memUtil: 88, model: 'glm53', wq: 'fp8', kq: 'bf16',
                 histLen: 0, newLen: 8192, outLen: 4096, scenario: 'custom', pdMode: 'split' });
@@ -711,7 +745,9 @@ test('chunk prefill TP 通信按 bandwidth 缩放；PP 只加流水填充、不�
   const ppB4 = api.instancePerf(g, cfg, tier, ppShape, kvTok, act, 4, 4 * kvPerReq, 'plain');
   assert.equal(ppB1.etaPP, 1, '不再把稳态吞吐除 PP');
   assert.equal(ppB1.prefillTps, ppB1.prefillStreamTps);
-  assert.equal(ppB1.prefillTps, ppB4.prefillTps);
+  assert.ok(ppB4.prefillTps > ppB1.prefillTps, 'PP 的并发批处理在有限范围内提高聚合吞吐');
+  assert.ok(Math.abs(ppB4.prefillTps / ppB1.prefillTps - 1.105) < 1e-9);
+  assert.equal(ppB4.prefillStreamTps, ppB1.prefillStreamTps, '单流基准保持不变，并发增益单列');
   assert.ok(ppB1.prefillFillMs > 0, 'B1 首 token 要等流水线填满');
   assert.ok(Math.abs(ppB1.prefillFillMs - (ppShape.PP - 1) * ppB1.prefillStageMs) < 1e-9);
   assert.equal(ppB1.prefillFillMs, ppB4.prefillFillMs, '填充是一次性启动延迟，不随 B 翻倍');
@@ -833,7 +869,7 @@ test('Qwen3.8-27B / 4×4090 有效点回归：TP4、PP2、DP2 的 c1/c4', () => 
   const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + reqState;
   const shapeOf = s => ({ TP: s.TP, PP: s.PP, gpus: s.gpus, dpa: false });
   const predictTTFT = (p, B) => {
-    const service = cfg.newLen / p.prefillStreamTps * 1000;
+    const service = cfg.newLen / p.prefillTps * 1000;
     return { mean: api.ttftQueueMs(service, B, 'mean') + p.prefillFillMs,
              p95: api.ttftQueueMs(service, B, '95') + p.prefillFillMs };
   };
