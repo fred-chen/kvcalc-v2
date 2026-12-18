@@ -57,11 +57,12 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     code +
     '\n;return {compute, readCfg, computeTier, shapeCandidates, instancePerf, ' +
     'throughputOf, loadRatio, ttftOf, shapeLabel, bytes, fmt, fmtBw, msf, pb, clamp, ' +
+    'kvProfile, fixedStateBytesOf, hasLinearState, kvShardOf, stateShardOf, slotsForShape, ' +
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
     'solvePlainShape, kvReadersOf, ' +
-    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight};'
+    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv};'
   )();
 
   function setInputs(overrides = {}) {

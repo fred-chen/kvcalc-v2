@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.4** · 计算节点 + HBM + 可选 KV 分层存储 + 全命中历史前缀 + 并发吞吐模型。
+大模型推理容量计算器 **v2.5** · 计算节点 + HBM + 可选 KV 分层存储 + 全命中历史前缀 + 并发吞吐模型。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -55,10 +55,13 @@
 ## 计算口径
 
 ```
-每 token KV     = (注意力元素数 + indexer 元素数) × KV 精度字节
-每请求固定状态  = 单槽状态元素 × 字节数 × 5 个 mamba 槽（Qwen3.8 等线性注意力）
+每 token KV     = 模型 KV/indexer 字节 profile（GLM/Qwen 元素×精度；Kimi packed 656B/row；
+                  DSV 原生 FP4+scale；Flash indexer 11层/Kpool4 + FP8 scale）
+每请求固定状态  = (conv 历史×2B + recurrent 矩阵×4B) × 5 个运行时 mamba 槽（Qwen/Flash/Kimi）
 每请求 KV       = 上下文 × 每 token KV + 每请求固定状态
 每卡显存需求    = (实例权重占用 + 常驻 KV) ÷ 实例 GPU 数
+KV/state 分流   = KV 按 kvShard=PP×min(TP,kvh) 或 DPA=PP×TP 切分；state 另按
+                  stateShard=PP×min(TP,linear_value_heads) 切分，二者不能共用除数
 
 prefill 每 token FLOPs = 2 × prefill 激活参数 + 2 × 注意力层 × qheads × attnDim × 有效 prefill 上下文
 chunkTokens     = min(8192, inLen)
@@ -72,8 +75,8 @@ TTFT 均值       = FIFO 均值服务时间 + (PP−1)×每级 chunk 时间 + �
 TTFT P95        = ceil(0.95×B)×服务时间 + (PP−1)×每级 chunk 时间 + 交接
 
 decode 每步    = max(显存腿, 算力腿) + 逐层通信 + MoE all-to-all
-显存腿         = [每卡权重 + 单 microbatch KV 读取 + GDN 状态读写(2×槽×B)] ÷ 单卡带宽
-               （DPA attention 权重按每卡复制；普通 TP 按 TP 切分）
+显存腿         = [每卡权重 + 单 microbatch KV 读取 + GDN/KDA 状态读写(2×槽×B)] ÷ 单卡带宽
+               （DPA attention 权重按每卡复制；普通 TP 按 TP 切分；state 用独立 stateShard）
 算力腿         = 批大小 × 每 token decode FLOPs ÷ (TP × PP × 单卡算力)
 decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 × PD 折损 × 并发成本(B)
 并发成本(B)    = MoE 或稠密 PP：decodeConcurrencyFactor(B)；稠密 TP/DP：1
@@ -82,6 +85,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 
 - **chunk prefill + 有限并发增益**：单流 MoE `η₁ = 0.0561`（GLM 实测锚点），稠密 `η₁ = 0.85`；多流参考平台 `η∞ = 0.45` 不再作为无限上限。每个 chunk 的算力时间与 TP all-reduce 时间相加，消息量 = `chunk × hidden bytes`；PP 稳态吞吐由最慢 stage 决定，首 token 另加 `(PP−1)×stage` 的流水填充。聚合 prefill 不再恒定：PP>1、DPA、TP≤2 的形态在 B=1/2/4/8 按 `1 / 1.075 / 1.105 / 1.15` 提升后饱和；纯 TP≥4 卡按实测持平处理，因子=1。来源是 Qwen3.8-27B 4×4090 冷 prefill 的有效 c1/c4 点（PP2 7,327→8,095 tok/s、DP2 每副本 B1→B2 4,283→4,604 tok/s、PD 4,178→4,428、TP4 4,756→4,532），c8/c16 受测试并发封顶影响的点不用于拟合。
 - **decode 并发成本与聚合吞吐**：MoE 用实测争用因子 B=1/2/4/8/16 → `1 / 0.888 / 0.623 / 0.553 / 0.470`（来自 LocalMaxxing GLM-5.3 / vLLM 0.29）；稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计入显存腿，不再叠乘 MoE 曲线（因子=1）；稠密 PP 保留流水线气泡因子。该因子改变 decode 单流速度，但聚合 decode 吞吐 = 单流速度 × B，随并发上升后饱和；GLM 实测聚合 decode B=1/2/4/8/16 为 170→296→395→662→1,057 tok/s，模型按同一曲线回归。集群总吞吐取 prefill 与 decode 两条腿的较小值，因此会随并发上升，直到瓶颈切换/饱和。
+- **KV/state 的模型结构口径**：GLM-5.3 的 KV 与 indexer 元素/精度与参考一致；Flash 的 indexer 按 11 个 DSA 层 `index_kpool=4` 折算为 352 元素/token + FP8 scale 11B/token；Kimi 的 FP8 默认使用 SGLang packed MLA 656B/row×24 + indexer 3072+96B scale/token；DSV 默认使用原生 FP4 global（720B/tok）+ MXFP4 indexer（170B/tok，含 scale），其 SWA(128) 固定项按参考默认 `bounded replay` 不计；Qwen 的 full-attention KV 与参考元素一致。线性状态拆成 conv（BF16）/recurrent（FP32）分别计字节，并保留运行时 5 个 mamba 槽；state 按 linear value heads 独立切分（`stateShard`），不再借用 KV 的 `kvShard`。
 - **prefill 注意力按因果平均上下文计**：h 为历史前缀占比（全部按命中），平均看 `inLen × (1+h)/2`；冷启动参考仍看 `inLen/2`；DSA 按 top-k。
 - **decode 平均速度计入其他请求的 prefill 插空**：停顿比例按 `rho × (B−1)/B` 计，rho 中的 prefill 时间使用当前并发下的有效 prefill 吞吐（含有限并发增益）；平均 decode 与 P95/P99 峰值都扣；B=1 时不把自身 prefill 当停顿；PD 的 D 池隔离，不扣此项。P99 峰值另留 `stall × (1+1/B)` 的有限批次余量，封顶 0.90。
 - **PP**：PP 必须整除层数，层数不均按最重 stage 扣效率；chunked prefill 用稳态流水 + 首 token 填充；稠密 decode 保留 PP 并发成本，MoE 走统一争用曲线。
@@ -123,11 +127,11 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 - 以上六个 c1/c4 有效点 TTFT 均值/P95 残差在 ±18% 内，decode 单流相对有效速率在 ±22% 内；报告另有“单流 decode 速率”表（在 decode 窗口内计，不受全部排队影响），与完成均值−TTFT 推导的有效速率是不同口径，不混用。
 - c8/c16 的 TP4/PP 受测试启动 `max-running-requests=4` 的波次排队，DP c8/c16 也超过每副本 4 个有效运行位；这些点不能证明或否定生产理论 B8/B16，本次验证只采用 c1/c4 有效点。
 - 聚合 prefill（报告口径 = Σprompt ÷ 最慢 TTFT）实测 PP2 c1→c4 7,327→8,095 tok/s（+10.5%）、DP2 每副本 c1→B2 约 4,283→4,604（+7.5%）、PD 4,178→4,428（+6.0%）；TP4 4,756→4,532 持平/下降。计算器用 `PREFILL_CONC_POINTS` 的有限饱和曲线建模 PP>1/DPA/TP≤2，纯 TP≥4 卡保持单流吞吐，避免把 TP4 已饱和的算力乘 B。
-- TP4 的 c1 冷 prefill 与 decode 仍偏高约 18–20%（模型按固定带宽效率估计）；PP2/DP c1/c4 与 state 读写方向一致。`max-mamba-cache-size=160` 是测试启动容量上限，不写入计算器；模型以每请求 5 槽的物理需求计容量。
+- TP4 的 c1 冷 prefill 与 decode 仍偏高约 18–20%（模型按固定带宽效率估计）；PP2/DP c1/c4 与 state 读写方向一致。`max-mamba-cache-size=160` 是测试启动容量上限，不写入计算器；模型以每请求 5 个运行时 mamba 槽的物理需求计容量（参考 logical payload 只算 1 个 prompt-end checkpoint，口径不同）。
 
 ### 旧 2×4090 标定锚点
 
-Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）：冷启动 TTFT（56,000 tok）模型 **14.22 s** 对实测 **13.08 s**（+8.7%）；prefill 单流约 **3938 tok/s**；decode 单流 B1 模型 **81.8 tok/s** 对实测 **86.5 tok/s**（−5.4%）。稠密 decode 不叠乘 MoE 争用曲线，`η_decode=0.75`、`η_prefill=0.85`；GDN state 每步读写和 TP/PP 复制关系已计入。
+Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）：冷启动 TTFT（56,000 tok）模型 **14.22 s** 对实测 **13.08 s**（+8.7%）；prefill 单流约 **3938 tok/s**；decode 单流 B1 模型 **81.8 tok/s** 对实测 **86.5 tok/s**（−5.4%）。稠密 decode 不叠乘 MoE 争用曲线，`η_decode=0.75`、`η_prefill=0.85`；GDN state 每步读写、conv/recurrent 字节和按 linear value heads 的 TP/PP 切分已计入。
 
 ## 数据来源
 
@@ -152,16 +156,54 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）�
   - DeepSeek-V4.1-Flash-1017：`quant_method=fp8`、`expert_dtype=fp4`、`weight_block_size=[32,32]`、`scale_fmt=ue8m0`；专家按 FP4 打包，默认 `fp8` 选项使用原生混合字节 510,286,023,000 B（不是 763B 参数 × 1B）。
   - Kimi-K3.1-Pro：text config 的 `compressed-tensors/mxfp4-pack-quantized`，group_size=32；U8 路由专家共 2.722T 逻辑参数，存储为 0.5 B/参数 + 1 B/32 参数 scale = 0.53125 B/参数，即 1,446,456,066,048 B；其余 BF16/F32 为 114,761,311,232 B，总计 1,561,217,377,280 B。默认 `fp4` 选项使用原生字节，激活权重 123,700,456,064 B、attention 权重 56,770,374,272 B。
 - 非默认精度仍按 `total × B/参数` 的均匀量化近似（例如把 GLM FP8 仓库手动切到 BF16 是按均匀 BF16 估算，而非仓库实际文件）；`weightBytes` 取 safetensors index 的 `metadata.total_size`（张量数据字节），checkpoint 文件大小还含 header、scale/index 等文件开销。
-- KV 结构：各模型 `config.json`（MLA 取 `kv_lora_rank + qk_rope_head_dim`；GQA 取 `2 × kv_heads × head_dim`；线性注意力按每请求固定状态计入；DSA 按 `index_topk` 收窄注意力窗口）。
+- **KV/indexer 结构**（2026-12-18 对照 kvcache.ai/HF config 修正）：模型表有 `kvElem`/`idxElem`、`defaultKq`、`idxFixedBpe`/`idxScaleBytesPerToken`、`kvPackedBytesPerToken`、`nativeKvBytesPerToken` 等字段；`kvProfile()` 统一生成 KV 与 indexer 的每-token 字节，decode KV 读量也使用同一 profile（不再按 `(kvElem+idxElem)×同一 BPE`）。
+  - Qwen：KV 元素×精度（BF16 94208 / 65536 B/token）；无 indexer。
+  - GLM-5.3：KV 44928 + indexer（21 个 full indexer 层）2688 元素，indexer 随 `kq`；FP8→47616，BF16→95232 B/token；参考默认 BF16，本工具默认部署 FP8。
+  - GLM-5.3-Flash：KV 5632 元素；indexer 11 层 ×128÷`index_kpool=4`=352 元素/token + FP8 scale 11B/token=363；KV FP8→5995，BF16→11627（参考默认 BF16）；HF checkpoint 的 indexer 权重只在 layers 3,7,...43 + MTP layer45，`indexer_types` 45 个 full 是歧义字段。
+  - DeepSeek-V4.1：原生 global FP4 压缩 cache 720B/token + MXFP4 indexer 170B/token（含 90B scales）=890B/token；SWA(128) 固定项默认不计，`fixedReqBytes=0`，不再把 SWA 当线性状态乘 5 槽。
+  - Kimi：KV 13824 元素，但默认 packaged FP8 MLA 656B/row×24=15744 B/token；indexer 24×128 FP8=3072 + 128D-group scale96B/token；合计18912；非 packed FP8 为13824+3168=16992。
 - GPU 算力：厂商公开**稠密**值（稀疏值 ÷2）。
 - 海光 S2000 为未发布参考值：FP4 2.66 PF / FP8 1.33 PF / BF16 0.665 PF / 144 GB / 3.4 TB/s。
+
+## 与 kvcache.ai KV Cache Size Calculator 的对照
+
+参考：[KV Cache Size Calculator](https://kvcache.ai/tools/kv-cache-size-calculator/)。其口径是**逻辑 KV payload**：TP=1，不含模型权重、allocator/page padding、transient runtime buffers，也不评估 prefill/decode 吞吐、排队、SLA 或 PD。它按 HF config/服务代码为 76 个模型手写结构公式，并提供 indexer precision、draft/SWA、linear-attention state、recurrent precision 等选项。
+
+同精度、同模型结构对比（8192 tokens，1 sequence，参考 `calculate()`）：
+
+| 模型 | 参考默认/所选 KV+indexer B/tok | 本工具部署默认 B/tok | 说明 |
+|---|---:|---:|---|
+| Qwen3.8-2.4T-A95B | 94208（BF16） | 94208（bf16） | 完全一致 |
+| GLM-5.3 | 95232（BF16）/47616（FP8） | 47616（fp8） | BF16 参考基线=95232；本工具部署默认 FP8 |
+| GLM-5.3-Flash | 11627（BF16 KV+FP8 idx）/5995（FP8 KV） | 5995（fp8） | BF16 KV=11264 + idx363=11627；默认 FP8 与参考 FP8 一致 |
+| DeepSeek-V4.1-Flash-1017 | 890（固定原生 FP4+MXFP4） | 890（fp4） | SWA 默认不计；旧版 FP8 默认1600B/tok + SWA×mamba5 已修 |
+| Qwen3.8-27B | 65536（BF16） | 65536（bf16） | 完全一致 |
+| Kimi-K3.1-Pro | 18912（packed FP8+FP8-g128 idx） | 18912（fp8 packed） | 旧版缺 packed row/indexer scale 已修 |
+
+线性 state（参考逻辑 = 1 个 prompt-end checkpoint；本工具运行时 = 每请求 5 个 mamba 槽）：
+
+| 模型 | 参考 state/seq（默认精度） | 本工具每槽 state | 运行时 state/req |
+|---|---:|---:|---:|
+| Qwen3.8-2.4T | 297,885,696 B（BF16 recurrent）/ FP32 587,292,672 B | 587,292,672 B（conv BF16 + recurrent FP32） | 2,936,463,360 B |
+| Qwen3.8-27B | 78,446,592 B（BF16）/ FP32 153,944,064 B | 153,944,064 B | 769,720,320 B |
+| GLM-5.3-Flash | 147,619,840 B（KDA conv BF16+recurrent FP32） | 147,619,840 B | 738,099,200 B |
+| Kimi-K3.1 | 449,372,160 B（KDA conv BF16+recurrent FP32） | 449,372,160 B | 2,246,860,800 B |
+
+**结论**：
+- 在重叠的 KV payload 结构上，**kvcache.ai 更准确、更来自模型结构**：它区分 indexer pool/shared 层、packed MLA row、FP4/MXFP4 scales、SWA 与线性状态；本次修正后本工具的 per-token KV/indexer 与参考同精度一致（Flash indexer 的 tail 不单独算，最多约0.05%–0.8%，不作为默认差异）。
+- State 总量不同主要是**口径差**：参考只算逻辑 1 checkpoint（Qwen 默认 BF16 recurrent），本工具为了 HBM/吞吐按 SGLang runtime 每请求 5 槽并采用 conv BF16 + recurrent FP32（Qwen config `mamba_ssm_dtype=float32`）；两套数字都保留，不把5槽改成1槽。stateShard 修正后，Qwen2.4T TP8/Flash/Kimi 不再把 state 按 KV 的 MLA kvh=1 复制。
+- 本工具的额外层（prefill/decode 曲线、FIFO/TTFT、SLA、PD、并发推荐、KV tier 展示）参考工具不覆盖；这些是模型近似而非参考可证伪的“KV payload 错误”。其中 `prefillConcurrencyFactor`（PP/DPA/TP≤2 的1/1.075/1.105/1.15）与 `decodeConcurrencyFactor`（GLM H200/vLLM 0.29）是实测锚点启发式；`mambaSlots=5` 是 SGLang runtime 假设（不同文档有1/3/4/5槽，本工具锚定56K/8192+max-mamba-cache-size=160实测）；这些不应与 KV 结构精度混为一谈。
+- 本次确认并修正的 KV 错误：Flash `idxElem=5760`（45×128，按每token）→11层/pool4=352+FP8 scale11；Kimi 缺 packed row128B/row×24与indexer scale96（且conv按FP32多计）；DSV 把SWA(128)当mamba state×5且默认KV误用FP8；state 用 kvShard 而不是 stateHeads切分。GLM-5.3和Qwen full-attention KV原本与参考一致。
+
 
 ## 已知边界
 
 - 一体化与 PD 的并发都受 HBM 槽位约束；PD 的 D 池排队等待时间未计入 TTFT。历史前缀全部按命中处理，不再验证缓存容量/复用间隔；下层 KV 只展示容量与寿命。固定并发观察目前仅支持一体化形态；当前推荐/指定为 PD 时输入并发数会明确报错并提示切回不分离。
 - decode 单流是逐层 roofline + 通信的估计，高度稀疏 MoE 的真实值波动较大。
-- **并发与性能是模型近似**：prefill 按 chunk 算力+TP 通信并 FIFO 排队；聚合 prefill 的有限并发增益来自 Qwen3.8-27B/4×4090 的 PP/DP/PD 有效点，纯 TP≥4 卡不启用，B=8 后饱和于 1.15×。decode 的 MoE 争用曲线来自单一 GLM-5.3/H200/vLLM 基准族，聚合 decode = 单流 × B 随并发上升后饱和。换模型、换引擎、换 KV 精度、换并行策略或调度器会改变真实争用。模型未覆盖动态路由、专家负载不均、kernel launch、CPU 调度、网络抖动、长上下文 DSA/indexer 扫描（262K prefill 残差约 +24%）；H200 `decodeEff=0.80` 和 4090 `η_decode=0.75` 是实测反推的可达带宽效率，不能当作通用物理 MFU 上界。GDN 5 槽、容量边界在 64K/251K 的 1 槽级偏差见校准节。固定并发输入的是**每实例** B，不是整个集群的总并发用户数。
+- **并发与性能是模型近似**：prefill 按 chunk 算力+TP 通信并 FIFO 排队；聚合 prefill 的有限并发增益来自 Qwen3.8-27B/4×4090 的 PP/DP/PD 有效点，纯 TP≥4 卡不启用，B=8 后饱和于 1.15×。decode 的 MoE 争用曲线来自单一 GLM-5.3/H200/vLLM 基准族，聚合 decode = 单流 × B 随并发上升后饱和。换模型、换引擎、换 KV 精度、换并行策略或调度器会改变真实争用。模型未覆盖动态路由、专家负载不均、kernel launch、CPU 调度、网络抖动、长上下文 DSA/indexer 扫描（262K prefill 残差约 +24%）；H200 `decodeEff=0.80` 和 4090 `η_decode=0.75` 是实测反推的可达带宽效率，不能当作通用物理 MFU 上界。GDN/KDA 5 槽、容量边界在 64K/251K 的 1 槽级偏差见校准节；state 与 KV 分 shard 后，Qwen/Flash/Kimi 的槽位与显存腿会比旧版略高/更准确。固定并发输入的是**每实例** B，不是整个集群的总并发用户数。
 - 历史前缀全部按命中处理，不再按 HBM/下层容量、复用间隔或读回时延折减；KV 分层只保留容量、带宽、写入寿命的容量规划展示，SSD 写入量按新增 + 输出计。
+- **参考 logical 口径 vs 本工具 runtime 口径**：kvcache.ai 的 KV 大小不含权重、allocator/page padding、transient buffers，且线性 state 只算1个 Prompt-End checkpoint；本工具默认在 HBM 容量/吞吐里乘 `mambaSlotsPerReq=5`，并计权重/运行时开销，用于部署容量求解，不能直接把两边的总 GB 视为同一个物理占用。DSV 的 SWA(128) 固定项默认不计（参考 `default_include_swa_cache=false`）；若实际部署强制保留 SWA，应另加约2,703,360B/seq 并按部署策略校验。
+- **默认 KV precision**：Qwen BF16、GLM/Flash FP8、DSV 原生 FP4、Kimi packed FP8 是本工具部署默认；参考页对未量化模型默认 BF16（GLM BF16=95232、Flash BF16=11627）；切换 KV 精度后以页面所选精度为准，非原生组合仍是近似。
 - SSD 寿命按 **DWPD × 5 年**额定写入量折算（DWPD 1 = 每天写满盘 1 次、额定 5 年）；实际日写入量超过额定值时按比例缩短。页面的“SSD 目标寿命”只作判定基准，不改变额定写入量。
 - 输入长度超过模型 `ctx` 时不会强行截断，结果仅作外推参考。
 

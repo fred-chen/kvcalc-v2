@@ -54,12 +54,16 @@ test('模型数据经过 config/官方资料核对', () => {
   assert.equal(M.dsv41.active, 16);
   assert.equal(M.dsv41.activePrefill, 8);
   assert.equal(M.dsv41.moeTopk, 6);
-  assert.equal(M.dsv41.fixedBpe, 2);
+  assert.equal(M.dsv41.defaultKq, 'fp4');
+  assert.equal(M.dsv41.nativeKvBytesPerToken, 720);
+  assert.equal(M.dsv41.nativeIdxBytesPerToken, 170);
   assert.equal(M.dsv41.experts, 384);
   assert.equal(M.qwen27b.hidden, 5120);
   assert.equal(M.qwen27b.heads, 24);
   assert.equal(M.qwen27b.qheads, 24);
-  assert.equal(M.qwen27b.fixedElem, 39.22e6);
+  assert.equal(M.qwen27b.recurrentElem, 37748736);
+  assert.equal(M.qwen27b.convElem, 1474560);
+  assert.equal(M.qwen27b.stateHeads, 48);
   assert.equal(M.kimi31.moeTopk, 16);
   assert.equal(M.kimi31.experts, 896);
   assert.equal(M.kimi31.attnDim, 320);
@@ -70,7 +74,11 @@ test('模型数据经过 config/官方资料核对', () => {
   for(const m of Object.values(M)){
     if(m.moeTopk) assert.ok(m.moeTopk <= m.experts, `${m.n}: topk <= experts`);
     assert.ok(m.embedParams > 0, `${m.n}: embedParams`);
-    assert.ok(m.fixedBpe >= 2, `${m.n}: fixedBpe`);
+    if(api.hasLinearState(m)){
+      assert.equal(m.convBpe, 2, `${m.n}: conv BF16`);
+      assert.equal(m.recurrentBpe, 4, `${m.n}: recurrent FP32`);
+      assert.ok(m.stateHeads > 0, `${m.n}: stateHeads`);
+    } else assert.equal(api.fixedStateBytesOf(m), 0, `${m.n}: no linear state`);
   }
 });
 
@@ -760,18 +768,19 @@ test('GDN recurrent state：每请求 5 槽、TP/PP 切分、每步读写并按 
                 histLen: 0, newLen: 56000, outLen: 700, scenario: 'custom', pdMode: 'split' });
   const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
   const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
-  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
-  const raw = m.fixedElem * m.fixedBpe, reqState = raw * api.CAL.mambaSlotsPerReq;
-  assert.ok(Math.abs(raw / 1e6 - 156.88) < 0.01);
-  assert.ok(Math.abs(reqState / 1e6 - 784.4) < 0.01, '5×156.88MB 的每请求 GDN state');
+  const act = m.active * 1e9 * wb, kvTok = api.kvProfile(m, cfg.kq).kvBytesTok;
+  const raw = api.fixedStateBytesOf(m), reqState = raw * api.CAL.mambaSlotsPerReq;
+  assert.equal(raw, 153944064, 'conv 1,474,560×2B + recurrent 37,748,736×4B = 153,944,064B/槽');
+  assert.equal(reqState, 769720320, '5×153.944MB 的每请求 GDN state');
   const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + reqState;
 
   const tp4 = { TP: 4, PP: 1, gpus: 4, dpa: false };
   const p1 = api.instancePerf(g, cfg, tier, tp4, kvTok, act, 1, kvPerReq, 'plain');
   const p4 = api.instancePerf(g, cfg, tier, tp4, kvTok, act, 4, 4 * kvPerReq, 'plain');
-  assert.ok(Math.abs(p1.stateReadWriteBytes / 1e6 - 392.2) < 0.1, 'TP4 每卡每请求 read+write = 2×196.1MB');
+  assert.ok(Math.abs(p1.stateReadWriteBytes / 1e6 - 384.86016) < 0.001, 'TP4 每卡每请求 read+write = 2×769.72/4 MB');
   assert.ok(Math.abs(p4.stateReadWriteBytes / p1.stateReadWriteBytes - 4) < 1e-9, '稠密 state 按 B 线性增长');
-  assert.ok(Math.abs(p1.stateReadWriteBytes / 1e6 - (2 * reqState / tp4.gpus) / 1e6) < 0.01);
+  assert.equal(p1.stateShard, api.stateShardOf(m, tp4));
+  assert.ok(Math.abs(p1.stateReadWriteBytes - 2 * reqState / p1.stateShard) < 1e-6);
   assert.ok(p1.memBytesPerGpu >= p1.weightBytesPerGpu + p1.stateReadWriteBytes, 'state 已进入显存腿');
   assert.equal(p1.decodeConcurrencyCost, 1, '稠密 TP 已按 state/KV 字节计费，不叠乘 MoE 曲线');
   assert.equal(p4.decodeConcurrencyCost, 1);
@@ -780,19 +789,20 @@ test('GDN recurrent state：每请求 5 槽、TP/PP 切分、每步读写并按 
 
   const pp = { TP: 2, PP: 2, gpus: 4, dpa: false };
   const pp1 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 1, kvPerReq, 'plain');
-  assert.ok(Math.abs(pp1.stateReadWriteBytes / 1e6 - 392.2) < 0.1, 'TP2×PP2 的 kvShard=4，state 同 TP4');
+  assert.ok(Math.abs(pp1.stateReadWriteBytes / 1e6 - 384.86016) < 0.001, 'TP2×PP2 的 stateShard=4，state 同 TP4');
+  assert.equal(pp1.kvShard, 4);
   const pp4 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 4, 4 * kvPerReq, 'plain');
   assert.ok(Math.abs(pp4.decodeConcurrencyCost - api.decodeConcurrencyFactor(4)) < 1e-12, '稠密 PP 仍留流水线并发因子');
   const dpRep = { TP: 2, PP: 1, gpus: 2, dpa: false };
   const dp1 = api.instancePerf(g, cfg, tier, dpRep, kvTok, act, 1, kvPerReq, 'plain');
-  assert.ok(Math.abs(dp1.stateReadWriteBytes / 1e6 - 784.4) < 0.1, 'TP2 每卡 per-req state 是 TP4 的两倍');
+  assert.ok(Math.abs(dp1.stateReadWriteBytes / 1e6 - 769.72032) < 0.001, 'TP2 每卡 per-req state 是 TP4 的两倍');
 
   const r = h.compute({ gpu: 'rt4090', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 30,
                         rdmaBW: 32, memUtil: 60, model: 'qwen27b', wq: 'int4', kq: 'fp8',
                         histLen: 0, newLen: 56000, outLen: 700,
                         ttftTarget: 30000, tpsTarget: 80, tpForce: 4, ppForce: 1 });
   assert.ok(!r.error);
-  assert.ok(Math.abs(r.fixedReqBytes / 1e6 - 784.4) < 0.01);
+  assert.equal(r.fixedReqBytes, 769720320);
   assert.ok(Math.abs(r.fixedReqBytes / r.fixedBytes - api.CAL.mambaSlotsPerReq) < 1e-9);
   assert.ok(r.kvPerReq >= Math.max(r.cfg.ctxLen, r.cfg.inLen + r.cfg.outLen) * r.kvTok + r.fixedReqBytes - 1e-6);
 });
@@ -864,8 +874,8 @@ test('Qwen3.8-27B / 4×4090 有效点回归：TP4、PP2、DP2 的 c1/c4', () => 
                 ttftTarget: 100000, tpsTarget: 80, pdMode: 'split' });
   const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
   const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
-  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
-  const raw = m.fixedElem * m.fixedBpe, reqState = raw * api.CAL.mambaSlotsPerReq;
+  const act = m.active * 1e9 * wb, kvTok = api.kvProfile(m, cfg.kq).kvBytesTok;
+  const raw = api.fixedStateBytesOf(m), reqState = raw * api.CAL.mambaSlotsPerReq;
   const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + reqState;
   const shapeOf = s => ({ TP: s.TP, PP: s.PP, gpus: s.gpus, dpa: false });
   const predictTTFT = (p, B) => {
@@ -895,9 +905,9 @@ test('Qwen3.8-27B / 4×4090 有效点回归：TP4、PP2、DP2 的 c1/c4', () => 
   }
   // state 带宽与 5 槽容量：TP4 B1=392.2MB，TP2 副本=784.4MB，PP2=392.2MB。
   const mk = sh => api.instancePerf(g, cfg, tier, shapeOf(sh), kvTok, act, 1, kvPerReq, 'plain');
-  assert.ok(Math.abs(mk({ TP: 4, PP: 1, gpus: 4 }).stateReadWriteBytes / 1e6 - 392.2) < 0.1);
-  assert.ok(Math.abs(mk({ TP: 2, PP: 2, gpus: 4 }).stateReadWriteBytes / 1e6 - 392.2) < 0.1);
-  assert.ok(Math.abs(mk({ TP: 2, PP: 1, gpus: 2 }).stateReadWriteBytes / 1e6 - 784.4) < 0.1);
+  assert.ok(Math.abs(mk({ TP: 4, PP: 1, gpus: 4 }).stateReadWriteBytes / 1e6 - 384.86016) < 0.001);
+  assert.ok(Math.abs(mk({ TP: 2, PP: 2, gpus: 4 }).stateReadWriteBytes / 1e6 - 384.86016) < 0.001);
+  assert.ok(Math.abs(mk({ TP: 2, PP: 1, gpus: 2 }).stateReadWriteBytes / 1e6 - 769.72032) < 0.001);
   const pp1 = api.instancePerf(g, cfg, tier, shapeOf({ TP: 2, PP: 2, gpus: 4 }), kvTok, act, 1, kvPerReq, 'plain');
   assert.ok(pp1.prefillFillMs > 0, 'PP2 首 token 有流水填充');
 });
@@ -942,3 +952,95 @@ test('HF 仓库默认权重：精度、safetensors 张量字节与模型表一�
 }
 
 );
+
+test('kvcache.ai KV payload 对齐：Flash indexer pool、Kimi packed、DSV 原生 FP4、conv/recurrent 拆分', () => {
+  // 数值来自 kvcache.ai 参考 calculate()（同精度/默认部署口径）与我方模型 metadata 对账。
+  const expected = {
+    qwen38:     { kq:'bf16', kvTok:94208,  kvBytes:94208,  idxBytes:0,    state:587292672, stateReq:2936463360 },
+    glm53:      { kq:'fp8',  kvTok:47616,  kvBytes:44928,  idxBytes:2688, state:0,         stateReq:0 },
+    glm53flash: { kq:'fp8',  kvTok:5995,   kvBytes:5632,   idxBytes:363,  state:147619840, stateReq:738099200 },
+    dsv41:      { kq:'fp4',  kvTok:890,    kvBytes:720,    idxBytes:170,  state:0,         stateReq:0 },
+    qwen27b:    { kq:'bf16', kvTok:65536,  kvBytes:65536,  idxBytes:0,    state:153944064, stateReq:769720320 },
+    kimi31:     { kq:'fp8',  kvTok:18912,  kvBytes:15744,  idxBytes:3168, state:449372160, stateReq:2246860800 }
+  };
+  for(const [key,e] of Object.entries(expected)){
+    const m = api.MODELS[key];
+    assert.equal(m.defaultKq, e.kq, `${key} defaultKq`);
+    const p = api.kvProfile(m, m.defaultKq);
+    assert.equal(p.kvBytesTok, e.kvBytes, `${key} KV bytes/token`);
+    assert.equal(p.idxBytesTok, e.idxBytes, `${key} indexer bytes/token`);
+    assert.equal(p.kvBytesTok + p.idxBytesTok, e.kvTok, `${key} total KV bytes/token`);
+    assert.equal(api.fixedStateBytesOf(m), e.state, `${key} state/slot bytes`);
+    assert.equal(api.fixedStateBytesOf(m) * (api.hasLinearState(m) ? api.CAL.mambaSlotsPerReq : 1), e.stateReq, `${key} runtime state bytes`);
+  }
+  // Flash BF16 KV + FP8 indexer 与参考默认同为11627 B/tok；GLM BF16 基线95232。
+  const flash = api.MODELS.glm53flash, glm = api.MODELS.glm53;
+  assert.equal(api.kvProfile(flash, 'bf16').kvBytesTok + api.kvProfile(flash, 'bf16').idxBytesTok, 11627, 'Flash BF16 KV 11627');
+  assert.equal(api.kvProfile(flash, 'fp8').idxBytesTok, 363, 'Flash indexer 11层×128/Kpool4 FP8 + 11B scale/token');
+  assert.equal(api.kvProfile(glm, 'bf16').kvBytesTok + api.kvProfile(glm, 'bf16').idxBytesTok, 95232, 'GLM BF16 KV 95232');
+  // Kimi packed 656 B/row ×24 + FP8 g128 indexer(3072+96)；generic FP8 是15744+3168（参考非打包 fp8=16992）。
+  const kimi = api.MODELS.kimi31;
+  assert.equal(api.kvProfile(kimi, 'fp8').kvBytesTok, 15744, 'Kimi packed MLA 656×24');
+  assert.equal(api.kvProfile(kimi, 'fp8').idxBytesTok, 3168, 'Kimi indexer 3072+96 scale');
+  // DSV 默认原生 FP4+MXFP4；SWA(128) 默认不计，fixedReqBytes 必须为0（不能再乘 mamba5）。
+  const dsv = h.compute({ model: 'dsv41', wq: 'fp8', kq: 'fp4', gpu: 'h200', gpuPerNode: 8, nodes: 1,
+                         nodesPerDomain: 1, nvBW: 900, rdmaBW: 320, memUtil: 90, histLen: 0, newLen: 8192,
+                         outLen: 700, ttftTarget: 100000, tpsTarget: 1 });
+  assert.ok(!dsv.error, dsv.error || '');
+  assert.equal(dsv.kvTok, 890);
+  assert.equal(dsv.kvBytesTok, 720);
+  assert.equal(dsv.idxBytesTok, 170);
+  assert.equal(dsv.fixedBytes, 0);
+  assert.equal(dsv.fixedReqBytes, 0, 'DSV 不是线性注意力，SWA 默认关闭');
+  const q = h.compute({ model: 'qwen27b', wq: 'int4', kq: 'bf16', gpu: 'rt4090', gpuPerNode: 4, nodes: 1,
+                        nodesPerDomain: 1, nvBW: 30, rdmaBW: 32, memUtil: 60, histLen: 0, newLen: 56000,
+                        outLen: 700, ttftTarget: 100000, tpsTarget: 80 });
+  assert.ok(!q.error, q.error || '');
+  assert.equal(q.fixedBytes, 153944064);
+  assert.equal(q.fixedReqBytes, 769720320);
+  assert.equal(q.kvTok, 65536);
+});
+
+test('stateShard 独立于 kvShard：Qwen/Flash/Kimi 按 linear value heads 切 state；slots 用联合每卡 footprint', () => {
+  const cases = [
+    ['qwen38',     { TP: 8, PP: 1, gpus: 8, dpa: false }, 4, 8],
+    ['qwen27b',    { TP: 8, PP: 1, gpus: 8, dpa: false }, 4, 8],
+    ['glm53flash', { TP: 8, PP: 1, gpus: 8, dpa: false }, 1, 8],
+    ['kimi31',     { TP: 8, PP: 1, gpus: 8, dpa: false }, 1, 8]
+  ];
+  for(const [key, shape, kvExp, stateExp] of cases){
+    const m = api.MODELS[key];
+    assert.equal(api.kvShardOf(m, shape), kvExp, `${key} kvShard`);
+    assert.equal(api.stateShardOf(m, shape), stateExp, `${key} stateShard`);
+  }
+  const m = api.MODELS.qwen38; // TP8 kvh4：KV shard=4，state heads=128 → stateShard=8
+  const shape = { TP: 8, PP: 1, gpus: 8, dpa: false };
+  const cfg = Object.assign(h.cfg({ model: 'qwen38', wq: 'bf16', kq: 'bf16', gpu: 'h200',
+                                    gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900,
+                                    rdmaBW: 320, memUtil: 90, histLen: 0, newLen: 8192,
+                                    outLen: 700, ttftTarget: 100000, tpsTarget: 1 }),
+                             {model:'qwen38',wq:'bf16',kq:'bf16'});
+  const act = m.active * 1e9 * api.B_P[cfg.wq];
+  const p = api.instancePerf(api.GPUS[cfg.gpu], cfg, api.computeTier(api.GPUS[cfg.gpu], cfg.wq), shape,
+                             api.kvProfile(m, cfg.kq).kvBytesTok, act, 1, 0, 'plain');
+  assert.ok(Math.abs(p.stateReadWriteBytes - 2 * api.fixedStateBytesOf(m) * api.CAL.mambaSlotsPerReq / 8) < 1e-6,
+             'Qwen2.4T TP8 state 按 stateShard=8 分摊，非 kvShard=4');
+  // 独立 stateShard 改变 slot 联合 footprint
+  const slotFree = 8 * 126e9 * 0.4;
+  const kvReq = 8192 * api.kvProfile(m, cfg.kq).kvBytesTok;
+  const stateReq = api.fixedStateBytesOf(m) * api.CAL.mambaSlotsPerReq;
+  const expect = Math.floor((slotFree / 8) / (kvReq / 4 + stateReq / 8));
+  assert.equal(api.slotsForShape(m, shape, slotFree, kvReq, stateReq), expect);
+  // DSV 无线性 state，stateReq=0 短路不产生 NaN；slots 只由 KV 腿决定。
+  const dsv = api.MODELS.dsv41, ds = { TP: 8, PP: 1, gpus: 8, dpa: false };
+  assert.equal(api.stateShardOf(dsv, ds), 1);
+  const dsvKv = 8192 * api.kvProfile(dsv, 'fp4').kvBytesTok;
+  const dsvSlots = api.slotsForShape(dsv, ds, slotFree, dsvKv, 0);
+  assert.ok(Number.isFinite(dsvSlots) && dsvSlots > 0);
+  // syncModelKv 跟随模型部署默认精度，且之后用户仍可手动覆盖。
+  const modelEl = h.document.getElementById('model'), kqEl = h.document.getElementById('kq');
+  for(const [key, m] of Object.entries(api.MODELS)){
+    modelEl.value = key; kqEl.value = 'bf16'; api.syncModelKv();
+    assert.equal(kqEl.value, m.defaultKq, `${key} UI 默认 KV`);
+  }
+});

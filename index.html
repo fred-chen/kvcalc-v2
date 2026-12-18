@@ -237,7 +237,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.4 · 2026-12</span>
+    <span class="badge" id="ver">v2.5 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -427,15 +427,20 @@ const GPUS = {
 
 /* ---------------- 模型表 ----------------
    total / active：十亿参数（HuggingFace 权重实测 + 模型卡）
-   kvElem：每 token 的 KV 元素数（全注意力层；MLA 取 kv_lora+rope，GQA 取 2×kvHead×headDim）
-   idxElem：DSA indexer 每 token 元素数
-   fixedElem：线性注意力层每请求固定状态元素数
+   kvElem：每 token 的 KV 逻辑元素数（全注意力层；MLA 取 kv_lora+rope，GQA 取 2×kvHead×headDim）
+   idxElem：DSA indexer 每 token 的存储元素数（已按 index_kpool 折算，如 Flash=11层/4池）
+   defaultKq：本工具部署口径的 KV 默认精度；nativeKvBytesPerToken/nativeIdxBytesPerToken 用于
+              Kimi packed MLA、DSV FP4+scale 等非均匀字节；idxFixedBpe/idxScaleBytesPerToken 是独立 indexer 精度
+   convElem/recurrentElem、convBpe/recurrentBpe、stateHeads：线性注意力 KDA/GDN 的短卷积历史与 recurrent 矩阵；
+   参考 kvcache.ai 的逻辑 elements 拆分；本工具按 stateHeads 做 TP 切分，并乘 mambaSlotsPerReq=5 的运行时槽位。
    attnLayers/heads/attnDim/topk：注意力 FLOPs 与 DSA 稀疏窗口（topk=0 为全注意力） */
 const MODELS = {
   qwen38: {
     n:"Qwen3.8-2.4T-A95B", id:"Qwen/Qwen3.8-2.4T-A95B",
     total:2446.182725504, active:95.287866752, embedParams:2.03423744, ctx:262144, layers:92,
-    kvElem:47104, idxElem:0, fixedElem:149.2e6, fixedBpe:4,
+    kvElem:47104, idxElem:0,
+    convElem:4239360, convBpe:2, recurrentElem:144703488, recurrentBpe:4, stateHeads:128,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
     attnLayers:23, attnParams:39895618944, hidden:8192, moeTopk:10, experts:512, expertParams:2370.821947392,
     kvh:4, heads:64, qheads:64, attnDim:512, topk:0,
     arch:"23 层全注意力(GQA 4KV×256) + 69 层 Gated DeltaNet 线性注意力",
@@ -446,7 +451,7 @@ const MODELS = {
   glm53: {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
     total:753.32994048, active:41.081816832, embedParams:0.95158272, ctx:1048576, layers:78,
-    kvElem:44928, idxElem:2688, fixedElem:0, fixedBpe:4,
+    kvElem:44928, idxElem:2688, defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（本工具部署默认；参考基线 BF16）",
     attnLayers:78, attnParams:13068542208, hidden:6144, moeTopk:8, experts:256, expertParams:724.7757312,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048，21 层建 indexer K)",
@@ -457,7 +462,9 @@ const MODELS = {
   glm53flash: {
     n:"GLM-5.3-Flash", id:"zai-org/GLM-5.3-Flash",
     total:321.32303139, active:17.426254846, embedParams:0.63438848, ctx:1048576, layers:45,
-    kvElem:5632, idxElem:5760, fixedElem:35.6e6, fixedBpe:4,
+    kvElem:5632, idxElem:352, idxFixedBpe:1, idxScaleBytesPerToken:11,
+    convElem:2506752, convBpe:2, recurrentElem:35651584, recurrentBpe:4, stateHeads:64,
+    defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（indexer 11 层/pool4；参考 BF16 基线=11627 B/tok）",
     attnLayers:11, attnParams:6056956544, hidden:4096, moeTopk:8, experts:288, expertParams:304.405807104,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"11 层 MLA + 34 层 KDA 线性注意力",
@@ -468,7 +475,8 @@ const MODELS = {
   dsv41: {
     n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
     total:763.205315794, active:16, activePrefill:8, embedParams:0.6619136, ctx:1048576, layers:40,
-    kvElem:1280, idxElem:320, fixedElem:2.62144e6, fixedBpe:2,
+    kvElem:1280, idxElem:320, defaultKq:"fp4", nativeKvBytesPerToken:720, nativeIdxBytesPerToken:170,
+    kvDefaultLabel:"原生 FP4 global KV + MXFP4 indexer（含 scale；SWA 默认不计）",
     attnLayers:40, attnParams:4.49e9, hidden:5120, moeTopk:6, experts:384, expertParams:543.5817984,
     kvh:1, heads:64, qheads:64, attnDim:1024, topk:512,
     defaultWq:"fp8", weightBytes:510286023000, activeBytes:11.753e9, attnBytes:4.49e9, expertBytes:271.7908992e9,
@@ -479,7 +487,9 @@ const MODELS = {
   qwen27b: {
     n:"Qwen3.8-27B（标定用 · ai4090）", id:"Qwen/Qwen3.8-27B",
     total:27.781427952, active:26.895998464, embedParams:1.2713984, ctx:262144, layers:64,
-    kvElem:32768, idxElem:0, fixedElem:39.22e6, fixedBpe:4,
+    kvElem:32768, idxElem:0,
+    convElem:1474560, convBpe:2, recurrentElem:37748736, recurrentBpe:4, stateHeads:48,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
     attnLayers:16, attnParams:7239780864, hidden:5120, kvh:4, heads:24, qheads:24, attnDim:512, topk:0,
     arch:"16 层全注意力(GQA 4KV×256) + 48 层 Gated DeltaNet 线性注意力",
     defaultWq:"bf16", weightBytes:55562855904,
@@ -489,7 +499,10 @@ const MODELS = {
   kimi31: {
     n:"Kimi-K3.1-Pro", id:"moonshotai/Kimi-K3.1-Pro",
     total:2780.110363392, active:97.555813696, embedParams:1.17440512, ctx:1048576, layers:93,
-    kvElem:13824, idxElem:3072, fixedElem:116.2e6, fixedBpe:4,
+    kvElem:13824, idxElem:3072, idxFixedBpe:1, idxScaleBytesPerToken:96,
+    kvPackedBytesPerToken:15744, kvDefaultLabel:"SGLang packed FP8 MLA（656 B/row）+ FP8 indexer",
+    convElem:7630848, convBpe:2, recurrentElem:108527616, recurrentBpe:4, stateHeads:96,
+    defaultKq:"fp8",
     attnLayers:24, attnParams:28385187136, hidden:7168, moeTopk:16, experts:896, expertParams:2722.740830208,
     kvh:1, heads:96, qheads:96, attnDim:320, topk:2048,
     arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
@@ -726,6 +739,47 @@ function weightFootprint(shape, wBytes, attnW, expertW){
   return attnTotal + expertW * epRepl + other;
 }
 
+/* 模型 KV/indexer 的每-token 字节：元素数 × 精度，或模型原生的 packed/scale 口径。
+   kvcache.ai 的默认 KV precision 是未量化 BF16 基线；本工具 GLM/Flash 默认跟随部署 FP8，
+   Qwen 默认 BF16、DeepSeek 原生 FP4（含 scale）、Kimi 默认 SGLang packed MLA（656 B/row）。 */
+function kvProfile(m, kq){
+  const b = B_P[kq] || 1;
+  if(m.nativeKvBytesPerToken != null && kq === m.defaultKq){
+    return {kvBytesTok:m.nativeKvBytesPerToken, idxBytesTok:m.nativeIdxBytesPerToken || 0};
+  }
+  let kvBytesTok = (m.kvElem || 0) * b;
+  if(m.kvPackedBytesPerToken != null && kq === 'fp8') kvBytesTok = m.kvPackedBytesPerToken;
+  let idxBytesTok = (m.idxElem || 0) * b;
+  if(m.idxFixedBpe != null) idxBytesTok = (m.idxElem || 0) * m.idxFixedBpe + (m.idxScaleBytesPerToken || 0);
+  return {kvBytesTok, idxBytesTok};
+}
+
+/* 线性注意力（GDN/KDA）每请求每槽的固定状态字节：短卷积历史按 BF16、recurrent 矩阵按 FP32。
+   参考 kvcache.ai 的逻辑口径只算 1 个 prompt-end checkpoint；本工具为 HBM/吞吐另乘 mambaSlotsPerReq。 */
+function fixedStateBytesOf(m){
+  return (m.convElem || 0) * (m.convBpe || 2)
+       + (m.recurrentElem || 0) * (m.recurrentBpe || 4);
+}
+function hasLinearState(m){ return fixedStateBytesOf(m) > 0; }
+function kvShardOf(m, shape){
+  return shape.dpa ? shape.PP * shape.TP : shape.PP * Math.min(shape.TP, (m.kvh || 1));
+}
+function stateShardOf(m, shape){
+  if(!hasLinearState(m)) return 1;
+  const heads = Math.max(1, m.stateHeads || m.kvh || 1);
+  return shape.PP * Math.max(1, Math.min(shape.TP, heads));
+}
+/* 每实例 HBM 槽位：每卡 free = slotFree/gpus；KV 按 kvShard、线性 state 按 stateShard。
+   kvReqOnly 明确只含 KV（ctx×kvTok），stateReq 是含运行时槽位的固定状态，不能混在同一个除数里。 */
+function slotsForShape(m, shape, slotFree, kvReqOnly, stateReq){
+  const kvShard = kvShardOf(m, shape);
+  const stateShard = stateShardOf(m, shape);
+  const kvPerGpu = kvReqOnly / Math.max(1, kvShard);
+  const statePerGpu = hasLinearState(m) ? stateReq / Math.max(1, stateShard) : 0;
+  return Math.floor((slotFree / Math.max(1, shape.gpus))
+                    / Math.max(1e-9, kvPerGpu + statePerGpu));
+}
+
 function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   const tpMax  = Math.min(cfg.gpuPerNode * cfg.nodesPerDomain, gpuTotal);
   const budget = g.mem * 1e9 * cfg.memUtil / 100;
@@ -842,10 +896,9 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
   if(freeBytes <= 0) return null;
   const slotFree = Math.max(0, freeBytes - budget * shape.gpus * CAL.overHead);
   const nInst = Math.max(1, Math.floor(gpuTotal / shape.gpus));
-  const slotsRaw = Math.floor(slotFree
-                                * (shape.dpa ? shape.PP * shape.TP
-                                             : shape.PP * Math.min(shape.TP, m.kvh || 1))
-                                / (shape.gpus * Math.max(1, kvPerReq)));
+  const kvReqOnly = Math.max(c.ctxLen, c.inLen + c.outLen) * kvTok;
+  const stateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
+  const slotsRaw = slotsForShape(m, shape, slotFree, kvReqOnly, stateReq);
   if(slotsRaw < 1) return null;
   const slots = slotsRaw;
   const tiers = makeKVTiers(c, nInst, kvPerReq, kvReadersOf(shape, m));
@@ -1009,13 +1062,14 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   /* decode：显存腿 vs 算力腿 */
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
-  const idxEl  = (m.idxElem || 0);
-  const totEl  = m.kvElem + idxEl;
+  // KV 与 indexer 的每-token 字节分别按模型结构取，不能再用 (kvElem+idxElem)×同一 BPE。
+  const kvProf = kvProfile(m, cfg.kq);
   // KV 的等效切分份数：MLA(kvh=1) 只按 PP 分层切，GQA 可再按 min(TP,kvh) 切
-  const kvShard    = shape.dpa ? PP * TP : PP * Math.min(TP, (m.kvh || 1));
+  const kvShard = kvShardOf(m, shape);
+  const stateShard = stateShardOf(m, shape);
   const mbs        = Math.min(B, PP);              // 填满 PP 流水所需的 microbatch 数
   const s          = B / mbs;                      // 每个 microbatch 的请求数
-  const kvRead1    = aCtxDecode * kvTok * (m.kvElem / totEl) + ctx * kvTok * (idxEl / totEl);
+  const kvRead1    = aCtxDecode * kvProf.kvBytesTok + ctx * kvProf.idxBytesTok;
   const kvReadPerStep = s * kvRead1;               // 单个 microbatch 的 KV 读取量
   // DPA：attention 权重在每个 DP rank 复制；普通 TP 才把 attention 按 TP 切。
   const nativeWeight = m.weightBytes != null && cfg.wq === m.defaultWq;
@@ -1026,11 +1080,11 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const weightBytesPerGpu = (shape.dpa && attnBytes > 0)
     ? (actBytes - attnBytes) / TPU + attnBytes / PP
     : actBytes / TPU;
-  // 线性注意力 GDN/KDA 的 recurrent state：decode 每步读写，每运行请求需覆盖
-  // SGLang mamba allocator 的多个槽位；它不是只占容量、不耗带宽的常量。
-  const fixedStateBytes = Math.max(0, m.fixedElem || 0) * (m.fixedBpe || 4);
+  // 线性注意力 GDN/KDA 的 conv+recurrent state：decode 每步读写，每运行请求需覆盖
+  // SGLang mamba allocator 的 5 个运行时槽位；state 按 linear/value heads 单独切分（不借用 kvShard）。
+  const fixedStateBytes = fixedStateBytesOf(m);
   const stateReadWriteBytes = fixedStateBytes > 0
-    ? 2 * s * fixedStateBytes * CAL.mambaSlotsPerReq / kvShard
+    ? 2 * s * fixedStateBytes * CAL.mambaSlotsPerReq / stateShard
     : 0;
   const memBytesPerGpu = weightBytesPerGpu + kvReadPerStep / kvShard + stateReadWriteBytes;
   const memStepUs      = memBytesPerGpu / bwBytes * 1e6;
@@ -1097,7 +1151,7 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
     decodePerStream, decodeAggTps: decodePerStream * B,
     decodeSolo, tpsP99, tpotP99, rho, stall, stallPeak,
     memStepUs, flopStepUs, commUs, stepUs, aCtx: aCtxDecode,
-    memBytesPerGpu, weightBytesPerGpu, stateReadWriteBytes,
+    memBytesPerGpu, weightBytesPerGpu, stateReadWriteBytes, kvShard, stateShard,
     prefillTpUs, prefillChunkTokens, etaDecodeFactor: decodeConcurrencyCost,
     prefillStageMs: prefillWarm.stageMs, prefillFillMs,
     decodeConcurrencyCost,
@@ -1177,10 +1231,15 @@ function computeCore(cfg, noAlt){
     if(m.attnBytes != null) attnW = m.attnBytes;
     if(m.expertBytes != null) expertW = m.expertBytes;
   }
-  const kvTok      = (m.kvElem + (m.idxElem || 0)) * kb;
-  const fixedBytes = (m.fixedElem || 0) * (m.fixedBpe || 4);   // 线性注意力状态按 FP32；SWA KV 按 FP16
-  // mamba allocator 按运行请求覆盖多个状态槽（每层 conv/ssm 等），容量与 decode 读写都按同口径
-  const fixedReqBytes = fixedBytes * (fixedBytes > 0 ? CAL.mambaSlotsPerReq : 1);
+  // KV 与 indexer 分开计字节：Kimi packed MLA、DSV FP4+scale、Flash indexer pool+scale 均由模型 metadata 提供。
+  const kvBase = kvProfile(m, cfg.kq);
+  const kvBytesTok = kvBase.kvBytesTok, idxBytesTok = kvBase.idxBytesTok;
+  const kvTok      = kvBytesTok + idxBytesTok;
+  // 线性注意力状态：conv 历史按 BF16、recurrent 矩阵按模型配置（Qwen/Flash/Kimi=FP32）。
+  // DSV 没有线性 attention state；原 SWA(128) 固定项按参考 logical payload 默认不计，fixedReqBytes=0。
+  const fixedBytes = fixedStateBytesOf(m);
+  // mamba allocator 按运行请求覆盖多个运行时槽位；DSV 无线性 state，不能套用 ×5。
+  const fixedReqBytes = fixedBytes > 0 ? fixedBytes * CAL.mambaSlotsPerReq : 0;
   const kvPerReq   = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + fixedReqBytes;
   // 并发数 B 是求解的输出（bRes），这里只按 1 条请求做最小可行显存判据
   const B          = 1;
@@ -1194,8 +1253,8 @@ function computeCore(cfg, noAlt){
   const ratio    = loadRatio(cfg);
   const minGpus  = Math.ceil((wBytes + kvInstance) / budget);
 
-  const base = {cfg, g, m, tier, wb, kb, wBytes, actBytes, kvTok, fixedBytes, fixedReqBytes,
-                kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
+  const base = {cfg, g, m, tier, wb, kb, wBytes, actBytes, kvTok, kvBytesTok, idxBytesTok,
+                fixedBytes, fixedReqBytes, kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
 
   let candidates = shapeCandidates(g, cfg, wBytes, kvInstance, gpuTotal);
   // 固定并发观察：锁定默认推荐形态的 DPA 选择（内部字段，不来自 DOM）
@@ -1261,10 +1320,9 @@ function computeCore(cfg, noAlt){
         const freeBytes = budget * shape.gpus - weightFootprint(shape, wBytes, attnW, expertW);
         if(freeBytes <= 0) continue;
         const slotFree = Math.max(0, freeBytes - budget * shape.gpus * CAL.overHead);
-        const slots = Math.floor(slotFree
-                                  * (shape.dpa ? shape.PP * shape.TP
-                                               : shape.PP * Math.min(shape.TP, m.kvh || 1))
-                                  / (shape.gpus * Math.max(1, kvPerReq)));
+        const kvReqOnly = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
+        const stateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
+        const slots = slotsForShape(m, shape, slotFree, kvReqOnly, stateReq);
         if(slots < 1) continue;
         let conc = 1, perf, cap = 0, slaOk = false, effP = hit, cacheP = null, sideMargin = 0;
         if(kind === "P"){
@@ -1856,6 +1914,7 @@ function renderModelHint(){
     `<b>${esc(m.n)}</b> · ${esc(m.arch)}<br>` +
     `总参数 ${pb(m.total)} · 激活 ${pb(m.active)} · 上下文上限 ${fmt(m.ctx, 0)} tok<br>` +
     `HF 默认权重：${esc(m.nativeLabel || "")} · 实测张量 ${bytes(m.weightBytes || 0)}（默认选项 ${B_LABEL[m.defaultWq] || "—"}）<br>` +
+    `默认 KV：${esc(m.kvDefaultLabel || m.defaultKq)}（默认选项 ${B_LABEL[m.defaultKq] || "—"}）<br>` +
     `<span style="color:#a8b3c2">来源：${esc(m.src)}</span>`;
 }
 
@@ -2119,9 +2178,11 @@ function renderTables(r){
           : `${pb(m.active)} × ${B_P[cfg.wq]} B/参数`}</td>
           <td class="num">${bytes(r.actBytes)}</td></tr>
       <tr><td>单 token KV</td>
-          <td>(${fmt(m.kvElem, 0)} 注意力 + ${fmt(m.idxElem || 0, 0)} indexer) × ${B_P[cfg.kq]} B</td>
+          <td>KV ${bytes(r.kvBytesTok)} + indexer ${bytes(r.idxBytesTok)}（按模型结构与所选精度；packed/scale 已折算）</td>
           <td class="num">${bytes(r.kvTok)}</td></tr>
-      <tr><td>每请求固定状态</td><td>${m.fixedElem ? `${CAL.mambaSlotsPerReq} 个 mamba 槽 × ` : ""}${fmt(m.fixedElem || 0, 0)} 元素 × ${m.fixedBpe || 4} B（线性注意力 FP32 状态 / SWA KV）</td>
+      <tr><td>每请求固定状态</td><td>${hasLinearState(m)
+          ? `${CAL.mambaSlotsPerReq} 个 mamba 槽 ×（conv ${bytes((m.convElem || 0) * (m.convBpe || 2))} BF16 + recurrent ${bytes((m.recurrentElem || 0) * (m.recurrentBpe || 4))} FP32）`
+          : m.id === "dsv41" ? "DSV 无线性 attention state；SWA(128) 固定项按参考默认 bounded replay 不计" : "无固定状态"}</td>
           <td class="num">${bytes(r.fixedReqBytes)}</td></tr>
       <tr><td>单请求 KV</td><td>${fmt(cfg.ctxLen, 0)} tok × 单 token KV + 固定状态</td>
           <td class="num">${bytes(r.kvPerReq)}</td></tr>
@@ -2328,7 +2389,7 @@ function renderMethod(){
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li><b>prefill（chunk 流水 + 有限并发增益）：</b>一次 chunk=${CAL.prefillChunkTokens} token 的算力时间 ÷ 实测算力效率，再加该 chunk 在 TP 组内的 all-reduce 通信时间（消息量 = chunk × hidden bytes，使用输入的节点内带宽 nvBW）；PP 稳态吞吐由最慢 stage 决定。首 token 另加 (PP−1)×stage 时间的流水线填充。MoE 算力效率沿用 GLM-5.3 / 8×H200 / TP8 / 56K 实测反推的 ${CAL.etaPrefillSingleMoE}，稠密沿用 ${CAL.etaPrefillSingleDense}。并发 B 的聚合并发效率按实测有限曲线上升后饱和：PP>1、DPA 或 TP≤2 形态 B=1/2/4/8 → ${PREFILL_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}；纯 TP≥4 卡不启用该增益。</li>
       <li><b>TTFT 尾部：</b>历史前缀全部按命中处理；每条请求的服务间隔 = 新增 tokens ÷ 当前并发下的有效 prefill 吞吐；B 条 FIFO 排队时第 j 条完成于 j×间隔。均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位，因此默认 SLA=95% 不再等同于均值。</li>
-      <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA recurrent state 按每步读写计入，并按 SGLang mamba allocator 的 ${CAL.mambaSlotsPerReq} 个槽/请求计容量与带宽。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制（kvShard=PP）。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
+      <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA conv(BF16)+recurrent(FP32) state 按每步读写计入，并按 SGLang mamba allocator 的 ${CAL.mambaSlotsPerReq} 个运行时槽/请求计容量与带宽；state 单独按 linear value heads 切分（stateShard=PP×min(TP,linearHeads)），不借用 KV 的 kvShard（KV 仍按 kvh/DPA 规则）。KV/indexer 字节按模型结构 profile：Flash indexer 11层/Kpool4+scale、Kimi packed MLA、DSV 原生 FP4+MXFP4+scale、Qwen BF16、GLM FP8；与 <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a> 同精度结构口径对齐，但本工具另算权重/运行时槽位/吞吐。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
       <li><b>第二组实测回归：</b>4×4090 / Qwen3.8-27B-INT4 的 TP4、TP2×PP2、TP2×DP2，在 c1/c4 有效点核对冷 prefill、GDN state 与 decode/prefill 插空；其中 PP c1→c4 聚合 prefill +10.5%、DP 每副本 B1→B2 +7.5%、PD +6.0%，TP4 持平/下降，报告见工作区 <code>tokpress_bench/report_cold_prefill_20261218.md</code>。</li>
       <li><b>固定并发观察（输入框默认留空关闭）：</b>留空时按并发上限与 SLA 做常规推荐；填入每实例并发 B 后，先求出默认推荐形态/实例数，再锁定形态只改观察点为 B，输出该 B 的 TTFT / decode。当前支持一体化（不分离）形态。</li>
     </ul>
@@ -2354,10 +2415,15 @@ function renderMethod(){
       <li>KV 分层仍展示 G2/G2.5/G4 容量、带宽、写入量与 SSD 寿命，但不参与前缀命中率、prefill 或 decode 吞吐计算。</li>
       <li>场景预设只需提供输入/输出长度和历史前缀占比，不再用 7 档复用间隔表。</li>
     </ul>    <br><br>
-    <b>数据来源：</b>模型总/激活参数取自 HuggingFace 权重实测与模型卡；KV 结构取自各模型 <code>config.json</code>
-    （MLA 取 kv_lora_rank + qk_rope_head_dim；GQA 取 2×kv_heads×head_dim；线性注意力按每请求固定状态计入；
-    DSA 按 index_topk 收窄注意力窗口）。GPU 算力取厂商公开稠密值；海光 S2000 为未发布参考值
-    （FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s）。
+    <b>数据来源：</b>模型总/激活参数取自 HuggingFace 权重实测与模型卡；KV/indexer 结构对照
+    <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a>
+    与各模型 <code>config.json</code>/safetensors 头：
+    Flash 的 indexer 只按 11 个 DSA 层的 index_kpool=4 计（352元素+11B scale/token）；
+    Kimi 默认 SGLang packed MLA 656B/row×24 + FP8 g128 indexer（3072+96B scale）；
+    DSV 原生 global FP4+MXFP4（720+170B/token，含 scale），SWA(128) 默认不计；
+    Qwen/GLM 的 full-attention KV 元素×精度与参考一致。线性状态拆 conv(BF16)/recurrent(FP32)，
+    参考 logical 口径只算1个 Prompt-End checkpoint，本工具按 runtime 5 槽；stateShard 独立于 kvShard。
+    GPU 算力取厂商公开稠密值；海光 S2000 为未发布参考值（FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s）。
     <br><br>
     <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪）。
     开关默认关闭（只算纯 HBM）；开启后输出区给出分层容量、带宽、写入量、SSD 寿命与保留窗口。
@@ -2582,6 +2648,10 @@ function syncModelWeight(){
   const m = MODELS[$("model").value];
   if(m && m.defaultWq && $("wq")) $("wq").value = m.defaultWq;
 }
+function syncModelKv(){
+  const m = MODELS[$("model").value];
+  if(m && m.defaultKq && $("kq")) $("kq").value = m.defaultKq;
+}
 
 function fillSelects(){
   $("gpu").innerHTML = Object.entries(GPUS)
@@ -2591,6 +2661,7 @@ function fillSelects(){
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
   $("model").value = "glm53";
   syncModelWeight();
+  syncModelKv();
   $("scenario").innerHTML = Object.entries(SCENARIOS)
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
   $("scenario").value = "coding";
@@ -2620,7 +2691,7 @@ function init(){
     renderGPU(GPUS[$("gpu").value]);
     render();
   });
-  $("model").addEventListener("change", () => { syncModelWeight(); renderModelHint(); render(); });
+  $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); renderModelHint(); render(); });
   $("scenario").addEventListener("change", () => { syncScenario(); render(); });
   $("pdMode").addEventListener("change", render);
   const kvEl = $("kvOn");
