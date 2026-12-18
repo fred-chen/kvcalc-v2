@@ -59,7 +59,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'throughputOf, loadRatio, ttftOf, shapeLabel, bytes, fmt, fmtBw, msf, pb, clamp, ' +
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, evictPenaltyMs, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
-    'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU};'
+    'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
+    'cacheModel, cacheReadAvgMs, reuseCdf, solvePlainShape, kvReadersOf};'
   )();
 
   function setInputs(overrides = {}) {

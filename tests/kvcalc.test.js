@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { loadCalculator } = require('./harness.js');
 
 const h = loadCalculator();
@@ -145,22 +147,26 @@ test('SLA 优先：单流达标选 TP2；全部不达标时也不推荐更差的
   assert.equal(bad.shape.TP, 2, '退回时按 SLA 裕度选 TP2，而不是并发更大的 TP1×2');
 });
 
-test('允许排队：b 可超过 HBM 槽位，并发按求解结果计', () => {
+test('HBM 在途是硬上限：b 不超过槽位，KV 只增加下层容量', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80, kvOn: false
   };
   const r = h.compute(base);
-  assert.ok(r.nopd.bRes > r.nopd.slots, `b=${r.nopd.bRes} slots=${r.nopd.slots}`);
-  assert.equal(r.nopd.concurrency, r.nopd.bRes * r.nopd.nInst);
-  assert.match(r.nopd.concBind, /换出重算/);
-  assert.equal(r.nopd.hbmEvict, true);
+  assert.ok(r.nopd.bRes <= r.nopd.slots, `b=${r.nopd.bRes} slots=${r.nopd.slots}`);
+  assert.equal(r.nopd.hbmEvict, false);
+  assert.match(r.nopd.concBind, /HBM|SLA/);
+  const rate = r.nopd.tInst / (r.cfg.inLen + r.cfg.outLen);
+  const expected = rate * (r.nopd.ttftMean / 1000 + r.cfg.outLen / r.nopd.perf.decodePerStream);
+  assert.ok(Math.abs(r.nopd.concPerInst - expected) < 1e-9, '单实例并发按到达率 × 平均停留时间');
+  assert.ok(r.nopd.effHit <= r.cfg.hitRate / 100 + 1e-9, '有效命中不超过历史前缀占比');
 
   const rk = h.compute(Object.assign({}, base, { kvOn: true }));
-  assert.ok(rk.nopd.bRes > rk.nopd.slots);
-  assert.equal(rk.nopd.concurrency, rk.nopd.bRes * rk.nopd.nInst);
-  assert.match(rk.nopd.concBind, /读回/);
+  assert.ok(rk.nopd.bRes <= rk.nopd.slots);
+  assert.equal(rk.nopd.hbmEvict, false);
+  assert.ok(rk.nopd.effHit >= r.nopd.effHit, 'KV 分层不会降低有效命中');
   assert.ok(rk.kv && rk.kv.tiers.length > 0);
+  assert.ok(rk.nopd.concurrency >= r.nopd.concurrency);
 });
 
 test('KV 读回带宽：单请求受并行读者/节点带宽/阵列公平份额约束', () => {
@@ -195,15 +201,23 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   assert.ok(r.usePD);
   const pd = r.pd;
   assert.ok(pd.best.nP > 0 && pd.best.nD > 0);
-  assert.ok(pd.best.nP * pd.pShape.gpus + pd.best.nD * pd.dShape.gpus <= 1024);
+  assert.ok(pd.best.pInstances > 0 && pd.best.dInstances > 0);
+  assert.ok(pd.best.gpusUsed <= 1024);
   checkShape(pd.pShape, api.MODELS.glm53);
   checkShape(pd.dShape, api.MODELS.glm53);
-  const perReq = r.cfg.ttftTarget / 1000 + r.cfg.outLen / pd.dPerf.decodePerStream;
-  const expected = pd.best.rate * perReq;
+  for(const x of pd.pMix) checkShape(x.shape, api.MODELS.glm53);
+  for(const x of pd.dMix) checkShape(x.shape, api.MODELS.glm53);
+  const pCap = pd.pMix.reduce((a,x) => a + x.n * x.pReq, 0);
+  const dCap = pd.dMix.reduce((a,x) => a + x.n * x.dReq, 0);
+  const pNum = pd.pMix.reduce((a,x) => a + x.n * x.conc, 0);
+  const dNum = pd.dMix.reduce((a,x) => a + x.n * x.conc, 0);
+  assert.ok(Math.abs(pd.best.rate - Math.min(pCap, dCap)) < 1e-9);
+  const expected = Math.min(pCap, dCap) * (pNum / pCap + dNum / dCap);
   assert.ok(Math.abs(pd.best.conc - expected) / expected < 1e-9);
   assert.ok(r.sla.ttftVal <= r.cfg.ttftTarget + 1e-6);
   assert.equal(r.hbm.deployedGpus, pd.best.gpusUsed);
   assert.ok(Math.abs(r.hbm.hbmTotal - r.hbm.deployedGpus * r.budget) < 1e-6);
+  assert.equal(pd.best.gpusUsed, 1024, '剩余 GPU 应通过混合实例补满');
 });
 
 test('自动模式：先看 SLA，再在达标形态中取并发更大者', () => {
@@ -216,13 +230,13 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   assert.ok(r.pd.best.conc > r.nopd.concurrency);
   assert.equal(r.auto.pick, 'pd');
 
-  // B200 FP8、2240ms：不分离并发更高
+  // B200 FP8、2240ms：PD 通过小 D 实例堆出更高并发
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(!r.usePD, '不分离并发更高时应自动选不分离');
-  assert.ok(r.auto.splitConc > r.auto.pdConc);
-  assert.equal(r.auto.pick, 'split');
+  assert.ok(r.usePD, 'PD 并发更高时应自动选 PD');
+  assert.ok(r.auto.pdConc > r.auto.splitConc);
+  assert.equal(r.auto.pick, 'pd');
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -246,7 +260,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 });
 
 
-test('KV A/B 与求解器一致；溢出重算按整段上下文计', () => {
+test('KV A/B 与求解器一致；有效命中不超过历史占比', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80
@@ -254,11 +268,16 @@ test('KV A/B 与求解器一致；溢出重算按整段上下文计', () => {
   const off = h.compute({ ...base, kvOn: false });
   const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0 });
   assert.ok(!off.error && !on.error);
-  assert.ok(on.kv.base.conc >= off.nopd.concurrency - 1e-9);
+  assert.ok(Math.abs(on.kv.base.conc - off.nopd.concurrency) < 1e-6, '纯 HBM 基准与关闭 KV 的求解一致');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
   assert.ok(on.kv.penaltyMs < on.kv.recomputeMs, '高带宽池下读回应快于整段重算');
-  assert.equal(on.kv.recomputeMs, on.cfg.inLen / on.perf.prefillTpsCold * 1000);
+  assert.equal(on.kv.recomputeMs, on.cfg.histLen / on.perf.prefillTpsCold * 1000);
   assert.ok(on.nopd.concurrency >= off.nopd.concurrency);
+  assert.ok(on.kv.effHit <= on.kv.histShare + 1e-9);
+  assert.ok(on.kv.dataStill >= on.kv.effHit - 1e-9);
+  assert.ok(on.kv.tiers.length > 0);
+  assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
+  assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
 });
 
 
@@ -304,8 +323,12 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
   api.renderGPU(api.GPUS.h200);
   const html = h.document.getElementById('gpuSpec').innerHTML;
   assert.ok(html.includes('4.8 TB/s'));
-  assert.ok(html.includes('900 GB/s'));
+  assert.ok(!html.includes('900 GB/s'), '域内互联由输入决定，不再从 GPU 卡片读取');
   assert.ok(!html.includes('4.8k'));
+  const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(page.includes('RDMA 点到点带宽'));
+  assert.ok(page.includes('GB/s / 节点'));
+  assert.ok(page.includes('超节点域内节点数'));
 });
 
 
@@ -330,8 +353,8 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('16 × 8'));
-  assert.ok(html.includes('DP32 × PP2 × EP32'));
+  assert.ok(html.includes('8 × 16'));
+  assert.ok(html.includes('DP64 × PP2 × EP64'));
 
   h.cfg({ pd: true });
   h.document.getElementById('slaPct').value = '95';
@@ -339,10 +362,11 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('2 × 24'));
-  assert.ok(html.includes('3 × 24'));
-  assert.ok(html.includes('TP64 × PP3 × EP64'));
-  assert.ok(html.includes('DP32 × PP6 × EP32'));
+  assert.ok(html.includes('9 × 96卡'));
+  assert.ok(html.includes('1 × 16卡'));
+  assert.ok(html.includes('6 × 24卡'));
+  assert.ok(html.includes('DP32 × PP3 × EP32'));
+  assert.ok(html.includes('DP4 × PP6 × EP4'));
   assert.ok(html.includes('满配'));
 });
 
@@ -365,6 +389,96 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   const t = r.kv.tiers.find(x => x.k.includes('G2.5'));
   assert.ok(t, 'G2.5 tier exists');
   assert.equal(t.capGB, 1024 * 128);
+});
+
+test('复用间隔表：7 档边界与超过 24h 封顶', () => {
+  assert.equal(api.reuseCdf('coding', 0), 0);
+  assert.ok(Math.abs(api.reuseCdf('coding', 5 / 60) - 0.75) < 1e-9);
+  assert.ok(Math.abs(api.reuseCdf('coding', 1) - 0.92) < 1e-9);
+  assert.equal(api.reuseCdf('coding', 24), 0.99);
+  assert.equal(api.reuseCdf('coding', 100), 1);
+  assert.ok(Math.abs(api.reuseCdf('math', 1) - 0.70) < 1e-9);
+  assert.equal(api.reuseCdf('unknown', 24), 0.99);
+});
+
+test('拓扑：TP 组限制在域内，PP 可跨域；RDMA 按每节点计', () => {
+  const r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8', nvBW: 900,
+                        nodes: 128, gpuPerNode: 8, nodesPerDomain: 32 });
+  assert.ok(!r.error);
+  const cands = api.shapeCandidates(r.g, r.cfg, r.wBytes, r.kvInstance, r.gpuTotal);
+  const domainGpus = r.cfg.gpuPerNode * r.cfg.nodesPerDomain;
+  assert.ok(cands.length > 0);
+  assert.ok(cands.every(s => s.TP <= domainGpus), 'TP 组不能跨域');
+  const sh = cands.find(s => s.TP === 64 && s.PP === 13);
+  assert.ok(sh, '78 层模型应支持 PP13');
+  const perf = api.instancePerf(r.g, r.cfg, r.tier, sh, r.kvTok, r.actBytes, 1, r.kvInstance, 'plain');
+  assert.equal(perf.tpCross, false);
+  assert.equal(perf.stagesPerDomain, 4);
+  assert.equal(perf.ppCrossEdges, 3, '13 级在 PP2 跨域 3 次');
+  assert.ok(Math.abs(perf.rdmaNodeBW - r.cfg.rdmaBW * api.CAL.rdmaEff * 1e9) < 1e-6);
+  assert.ok(Math.abs(perf.rdmaGpuBW - perf.rdmaNodeBW / r.cfg.gpuPerNode) < 1e-6);
+
+  const cross = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8', nvBW: 900,
+                            nodes: 128, gpuPerNode: 8, nodesPerDomain: 2, tpForce: 64 });
+  assert.ok(cross.error, '强制跨域 TP 应判为不可装下');
+  assert.equal(cross.shape, undefined);
+  assert.ok(cross.error);
+});
+
+test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
+  const r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8', nvBW: 900, kvOn: true });
+  const g2 = r.kv.tiers.find(t => t.k.includes('G2  host'));
+  const g25 = r.kv.tiers.find(t => t.k.includes('G2.5'));
+  assert.ok(g2 && g25);
+  assert.ok(Math.abs(g2.capPerInst - g2.capGB / r.nopd.nInst) < 1e-6, 'G2 容量除以实例数');
+  assert.ok(Math.abs(g25.capPerInst - g25.capGB) < 1e-6, 'G2.5 容量是全集群共享');
+  assert.equal(g25.capGB, 1024 * r.cfg.nodes);
+  assert.ok(g25.slotsCluster >= g25.slotsPerInst);
+});
+
+test('混合形态补满 GPU：默认 PD 与 H200 两种工况都占满 1024 卡', () => {
+  const cases = [
+    { pd: true },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900 },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, kvOn: true }
+  ];
+  for(const c of cases){
+    const r = h.compute(c);
+    assert.ok(r.usePD && r.pd && r.pd.best);
+    assert.equal(r.pd.best.gpusUsed, 1024, JSON.stringify(c));
+    assert.equal(r.pd.best.gpusIdle, 0);
+    assert.equal(r.hbm.deployedGpus, 1024);
+    assert.ok(r.pd.pMix.length + r.pd.dMix.length >= 2, '至少一种池出现混合形态');
+    assert.ok(r.pd.pMix.every(x => x.n > 0) && r.pd.dMix.every(x => x.n > 0));
+    assert.ok(r.pd.pSlaOk && r.pd.dSlaOk);
+  }
+});
+
+test('自动模式选 PD 时 KV 开关生效，P 缓存包含 D 输出写入', () => {
+  const r = h.compute({ pdMode: 'auto', kvOn: true });
+  assert.ok(r.usePD, 'B200 默认工况自动选 PD');
+  assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
+  assert.ok(r.kv.tiers.length > 0);
+  assert.ok(r.kv.effHit > 0.5);
+  assert.ok(r.kv.hbmEffHit > 0 && r.kv.effHit > r.kv.hbmEffHit, '下层命中应高于纯 HBM');
+  assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
+  const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
+  assert.ok(shared && shared.writeBw > 0, 'D 输出写入共享层');
+  assert.equal(r.kv.mode, 'PD P 前缀缓存');
+});
+
+test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径展示', () => {
+  h.cfg({ pd: true, kvOn: true });
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示缓存面板');
+  assert.ok(html.includes('PD P 前缀缓存'));
+  assert.ok(html.includes('P 前缀槽位（总）'));
+  assert.ok(html.includes('D 输出写入共享层'));
+  assert.ok(html.includes('P 前缀缓存命中收益'));
+  assert.ok(html.includes('SSD 寿命'));
+  assert.ok(!/undefined|NaN|Infinity/.test(html));
 });
 
 test('参数扫描：关键输出有限、形态合法', () => {
