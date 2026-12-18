@@ -311,9 +311,14 @@
       <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
-        <div class="row"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
-          <input type="checkbox" id="singleReq" style="width:auto;margin:0;accent-color:#2f9e6e">
-          单请求实验 <span class="q" style="font-weight:400">强制 B=1，并使用单请求效率；默认不勾选</span></label></div>
+        <div class="row"><label style="display:flex;align-items:center;gap:8px;font-weight:700">
+          <span>固定并发观察 <span class="q" style="font-weight:400">每实例并发 B；留空=关闭</span></span>
+          <input type="number" id="concView" value="" min="1" max="4096" step="1" placeholder="如 1 / 2 / 4 / 8"
+                 style="width:150px;margin-left:auto;font-weight:700">
+        </label>
+        <div class="s" style="font-weight:400;color:var(--dim);line-height:1.5;margin-top:2px">
+          留空时按并发上限与 SLA 推荐形态；填入 B 后，固定当前推荐形态、负载及其他参数，只查看该每实例并发下的 TTFT / decode（仅一体化形态支持）。
+        </div></div>
         <div class="row two">
           <div><label>历史前缀 <span class="q">tok（可命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
@@ -507,9 +512,9 @@ const CAL = {
   etaPrefill: 0.85,     // 稠密模型 prefill MFU（2×4090 27B BF16：理论 5668、实测 5170）
   etaPrefillMoE: 0.45,  // MoE prefill MFU：专家 all-to-all + 小 matmul，DeepSeek 官方 V3 推理实测 ≈45%
   etaDecode: 0.75,      // 2×4090 INT4 27.3B，TP2、B=1：逐层 roofline ≈118 tok/s → 实测 86.5 → 0.75
-  etaPrefillSingleDense: 0.85, // 单请求实验：稠密模型单流 prefill，沿用 27B 单流标定
-  etaPrefillSingleMoE: 0.0561, // 单请求实验：GLM-5.3 / 8×H200 TP8 FP8 KV / 56K 全 prefill 实测 5.6s 反推
-  etaDecodeSingle: 0.75,       // 单请求实验：decode 单流（原 etaDecode 本身就是 B=1 标定）
+  etaPrefillSingleDense: 0.85, // B=1 单流：稠密模型 prefill，沿用 27B 单流标定
+  etaPrefillSingleMoE: 0.0561, // B=1 单流：GLM-5.3 / 8×H200 TP8 FP8 KV / 56K 全 prefill 实测 5.6s 反推
+  etaDecodeSingle: 0.75,       // B=1 单流 decode（原 etaDecode 本身就是 B=1 标定）
   kTP: 0.035,           // TP 通信效率（以 NVLink 900GB/s 为基准）
   nvRef: 900,
   latencyNV: 6,         // 节点内每层两次 all-reduce 延迟 µs
@@ -524,6 +529,46 @@ const CAL = {
   rdmaEff: 0.70,        // 多网卡聚合效率（实测 40~90%，取 0.7）：理论 4×CX8=320GB/s → 有效 224GB/s
   prefillOverlap: 0.70  // chunked prefill 与 decode 同 step 重叠比例（Sarathi piggyback 收益 0.7~0.9）
 };
+
+/* ---------------- 并发效率模型 ----------------
+   prefill：硬件利用率随并发从单流 η₁ 线性填充到多流平台 η∞，到达 η∞/η₁ 条流后饱和。
+   这条曲线描述「整组请求的 aggregate MFU」，不把 η(B) 当成单条请求的加速倍数。
+   单条请求自身延迟下界始终由 B=1 的单流吞吐决定；更多请求只能让总吞吐继续上升，
+   直到填充率触顶，之后每条请求分享固定总吞吐，延迟随 B 增长。
+
+   decode（仅 MoE）：在逐层 roofline（权重 + KV 读取 + all-reduce）之上叠加实测争用曲线；
+   稠密模型不套用这条 GLM-5.3 MoE 曲线（仍由 batch 权重/KV/通信项体现并发影响）。
+   点来自 LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29 / FP8，8K–64K 的 1/2/4/8/16 并发：
+   每条流相对 B=1 的实测降幅 ÷ 本工具 roofline 预测的相对降幅，得到附加争用因子。
+   B=1 为 1（保留原 η_decode=0.75 标定）；>16 按附加因子每次翻倍 −0.20 外推。
+*/
+const DECODE_CONC_POINTS = [
+  [1, 1], [2, 0.888], [4, 0.623], [8, 0.553], [16, 0.470]
+];
+function prefillConcurrencyMFU(B, isMoE){
+  const e1   = isMoE ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense;
+  const eCap = isMoE ? CAL.etaPrefillMoE      : CAL.etaPrefill;
+  if(eCap <= e1) return e1;
+  const satB = eCap / e1;
+  if(B <= 1) return e1;
+  if(B >= satB) return eCap;
+  return e1 + (eCap - e1) * (B - 1) / (satB - 1);
+}
+function decodeConcurrencyFactor(B){
+  if(B <= 1) return 1;
+  const last = DECODE_CONC_POINTS[DECODE_CONC_POINTS.length - 1];
+  if(B >= last[0]) return last[1] * Math.pow(B / last[0], -0.20);
+  const x = Math.log2(B);
+  for(let i = 1; i < DECODE_CONC_POINTS.length; i++){
+    const [x1,y1] = DECODE_CONC_POINTS[i];
+    if(B <= x1){
+      const [x0,y0] = DECODE_CONC_POINTS[i-1];
+      const t = (x - Math.log2(x0)) / (Math.log2(x1) - Math.log2(x0));
+      return Math.exp(Math.log(y0) + (Math.log(y1) - Math.log(y0)) * t);
+    }
+  }
+  return last[1];
+}
 
 /* ---------------- 工具 ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -582,6 +627,7 @@ function readCfg(){
   const pdRaw = $("pdMode") ? $("pdMode").value
                : (($("pd") && $("pd").checked) ? "pd" : "split");
   const pdMode = ["auto","split","pd"].includes(pdRaw) ? pdRaw : "split";
+  const concRaw = $("concView") ? String($("concView").value || "").trim() : "";
   return {
     gpu: $("gpu").value,
     gpuPerNode: Math.max(1, Math.round(num("gpuPerNode", 8))),
@@ -611,7 +657,7 @@ function readCfg(){
     busyTo: clamp(num("busyTo", 17), 0, 24),
     busyLoad: clamp(num("busyLoad", 100), 1, 100),
     idleLoad: clamp(num("idleLoad", 30), 1, 100),
-    singleReq: !!($("singleReq") && $("singleReq").checked),
+    concOverride: concRaw === "" ? null : clamp(Math.round(num("concView", 0)), 1, 4096),
     kvOn: $("kvOn").checked,
     g2GB: Math.max(0, num("g2GB", 512)),
     g25GB: Math.max(0, num("g25GB", 1024)),
@@ -773,7 +819,8 @@ function cacheModel(cfg, shape, b, nInst, reqRate, hbmSlots, tiers, m, perf, kvT
   const ctxLen = Math.max(1, cfg.ctxLen);
   const n = Math.max(1, nInst);
   const histGB = histLen * kvTok / 1e9;
-  const recomputeHistMs = histLen / Math.max(1, perf.prefillTpsCold) * 1000;
+  // 无缓存时重算历史前缀的是单条请求本身，必须用单流冷启动吞吐，不能用 aggregate。
+  const recomputeHistMs = histLen / Math.max(1, perf.prefillStreamTpsCold || perf.prefillTpsCold) * 1000;
   const includeOut = opts.kind !== "P";
   const sharedExtraEq = opts.sharedExtraEq || 0; // D 输出写入共享下层（上下文等价/秒）
   let cdf = 0;
@@ -914,13 +961,15 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     tInst = throughputOf(perf, ratio, eff);
     const missIn = c.inLen * (1 - eff);
     const qNew = Math.max(0, b - 1) * c.newLen;
-    const ttftMean = (missIn + 0.5 * qNew) / Math.max(1, perf.prefillTps) * 1000
-                    + perf.handoffMs + cacheReadAvgMs(cache, false);
-    const ttftP99 = (missIn + qNew) / Math.max(1, perf.prefillTps) * 1000
-                   + perf.handoffMs + cacheReadAvgMs(cache, true);
-    const ttftQ = c.singleReq ? ttftMean : ttftMean + (ttftP99 - ttftMean) * kPct;
-    const tpsQ = c.singleReq ? perf.decodePerStream
-                             : perf.decodePerStream + (perf.tpsP99 - perf.decodePerStream) * kPct;
+    // 单条请求本身的 prefill 下界用单流吞吐；整组 B 条请求的完成时间用 aggregate 吞吐。
+    // 二者取 max：并发只能填满空闲算力，不能让某一条请求快于单流下界。
+    const ownPrefillMs = missIn / Math.max(1, perf.prefillStreamTps) * 1000;
+    const batchPrefillMs = (missIn + qNew) / Math.max(1, perf.prefillTps) * 1000;
+    const prefMs = Math.max(ownPrefillMs, batchPrefillMs);
+    const ttftMean = prefMs + perf.handoffMs + cacheReadAvgMs(cache, false);
+    const ttftP99 = prefMs + perf.handoffMs + cacheReadAvgMs(cache, true);
+    const ttftQ = ttftMean + (ttftP99 - ttftMean) * kPct;
+    const tpsQ = perf.decodePerStream + (perf.tpsP99 - perf.decodePerStream) * kPct;
     const rateInst = tInst / Math.max(1, c.inLen + c.outLen);
     const decodeSec = c.outLen / Math.max(1e-9, perf.decodePerStream);
     const concInst = rateInst * (ttftMean / 1000 + decodeSec);
@@ -928,19 +977,23 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     return {b, perf, tInst, cache, eff, ttftMean, ttftP99, ttftQ, tpsQ, slaOk,
             rateInst, concInst};
   };
-  // 单请求实验：固定 B=1，不做 SLA/并发二分；TTFT 与 decode 都取单流均值口径。
-  if(c.singleReq){
-    const ev = evalAt(1);
-    const cand = {shape, perf: ev.perf, tInst: ev.tInst, nInst, total: ev.tInst,
-                  perGpu: ev.tInst / gpuTotal,
-                  B_res: 1, slots, slaOk: true,
-                  concPerInst: 1, concurrency: 1,
+  // 固定每实例并发 B：不做 SLA/并发二分，直接报告该 B 下的 TTFT / decode 均值。
+  if(c.concOverride != null){
+    const b = Math.max(1, Math.min(4096, Math.round(c.concOverride)));
+    if(b > slots) return null;
+    const ev = evalAt(b);
+    const total = nInst * ev.tInst;
+    const cand = {shape, perf: ev.perf, tInst: ev.tInst, nInst, total,
+                  perGpu: total / gpuTotal,
+                  B_res: b, slots, slaOk: !!ev.slaOk,
+                  concPerInst: b, concurrency: b * nInst,
                   effHit: ev.eff, cache: ev.cache,
                   ttftMean: ev.ttftMean, ttftP95: ev.ttftP99,
                   ttftQ: ev.ttftMean, tpsQ: ev.perf.decodePerStream,
-                  concBind: "单请求", slaMargin: 1,
-                  singleLatency: ev.ttftMean + c.outLen / Math.max(1e-9, ev.perf.decodePerStream) * 1000};
-    cand.conc = 1;
+                  concBind: "指定并发",
+                  slaMargin: Math.min(c.ttftTarget / Math.max(1e-9, ev.ttftMean),
+                                      ev.perf.decodePerStream / Math.max(1e-9, c.tpsTarget))};
+    cand.conc = cand.concurrency;
     return cand;
   }
   const hiB = Math.min(4096, slots);
@@ -952,7 +1005,14 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     else hi = mid - 1;
   }
   if(!Bsla){
-    Bsla = 1; bestVal = evalAt(1);
+    const ev1 = evalAt(1);
+    if(ev1.ttftQ > c.ttftTarget){
+      // TTFT 下界已高于目标：任何形态都不可能靠加并发达标。
+      // 仍按 HBM 可容纳的最大并发推荐容量形态，并如实标出 SLA 未达标。
+      Bsla = hiB; bestVal = evalAt(hiB);
+    } else {
+      Bsla = 1; bestVal = ev1;
+    }
   }
   const perf = bestVal.perf, tInst = bestVal.tInst;
   const total = nInst * tInst;
@@ -965,7 +1025,9 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
                 ttftQ: bestVal.ttftQ, tpsQ: bestVal.tpsQ,
                 concBind: (Bsla >= slots ? "HBM" : "SLA")};
   cand.conc = cand.concurrency;
-  if(!bestVal.slaOk){
+  if(!bestVal.slaOk && bestVal.ttftQ > c.ttftTarget){
+    cand.slaMargin = cand.concurrency / Math.max(1, gpuTotal);
+  } else if(!bestVal.slaOk){
     const v1 = evalAt(1);
     const ttftQ_1 = v1.ttftQ, tpsQ_1 = v1.tpsQ;
     cand.slaMargin = Math.min(c.ttftTarget / Math.max(1e-9, ttftQ_1),
@@ -1069,14 +1131,12 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   const etaPD     = kind === "pd" ? CAL.pdSlack : 1;
 
-  // decode 效率只保留「可达带宽占比」，不再叠加 spExp / kWPressure 两个经验惩罚
-  const singleReq = !!cfg.singleReq;
-  const etaDecEff  = singleReq ? CAL.etaDecodeSingle : CAL.etaDecode;
-  // prefill MFU 分稠密 / MoE：MoE 的专家路由 all-to-all 与碎 matmul 会明显拉低 MFU
+  // decode 效率只保留「可达带宽占比」，并发争用由 decodeConcurrencyFactor(B) 施加
+  const etaDecEff  = CAL.etaDecode;
+  // prefill：单流效率决定一条请求的下界；aggregate MFU 随并发填充到多流平台
   const isMoE      = (m.total / m.active) > 2;
-  const etaPref    = singleReq
-                    ? (isMoE ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
-                    : (isMoE ? CAL.etaPrefillMoE : CAL.etaPrefill);
+  const etaPrefStream = isMoE ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense;
+  const etaPref    = prefillConcurrencyMFU(B, isMoE);
   const bwBytes    = g.bw * 1e9;
   const flopsPerGpu = tier.flops * 1e12;
 
@@ -1085,9 +1145,14 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const attnFlop = (aCtxP) => 2 * m.attnLayers * m.heads * m.attnDim * aCtxP;
   const flopPerTokWarm = 2 * activePrefill * 1e9 + attnFlop(aCtxPrefillWarm);
   const flopPerTokCold = 2 * activePrefill * 1e9 + attnFlop(aCtxPrefillCold);
+  // 单流下界：B=1 时 PP 填充率为 1/PP，不能被其他请求的聚合 MFU 放大
+  const computeFactorStream = TPU * flopsPerGpu * etaPrefStream * (1 / PP) * etaBal * etaPD;
+  const prefillStreamTps     = computeFactorStream / flopPerTokWarm;
+  const prefillStreamTpsCold = computeFactorStream / flopPerTokCold;
   const computeFactor  = TPU * flopsPerGpu * etaPref * etaPP * etaBal * etaPD;
-  const prefillTps     = computeFactor / flopPerTokWarm;
-  const prefillTpsCold = computeFactor / flopPerTokCold;
+  // aggregate 吞吐 = min(填充后的总算力, B × 单流吞吐)：多条流不能把单流速率抬到高于 B=1
+  const prefillTps     = Math.min(computeFactor / flopPerTokWarm, B * prefillStreamTps);
+  const prefillTpsCold = Math.min(computeFactor / flopPerTokCold, B * prefillStreamTpsCold);
 
   /* decode：显存腿 vs 算力腿 */
   // DSA：latent KV 只读 top-k，但 index-K 必须扫全上下文才能选出 top-k
@@ -1146,12 +1211,13 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   // → 单流速率 = 1/((B+PP−1)×step)，聚合 = B×单流。原公式乘 etaPP 会放大 B 倍
   // 单请求每 token 要穿过 PP 个 stage → 时间 = PP × 单级时间（与 B 无关）
   const decodePerStream = 1e6 / Math.max(1e-6, stageUs * PP + ppXferUs)
-                        * etaDecEff * etaBal * etaPD;
+                        * etaDecEff * etaBal * etaPD
+                        * (isMoE ? decodeConcurrencyFactor(B) : 1);
 
   /* ITL P99：混合部署时 prefill chunk 会插入 decode step，把单流 ITL 拉长。
      chunked prefill 允许同 step 重叠，只有未重叠部分 (1−overlap)×ρ 变成停顿。
      PD 分离物理隔离，无此项。 */
-  const pMissSec = cfg.newLen / Math.max(1, prefillTps);
+  const pMissSec = cfg.newLen / Math.max(1, prefillStreamTps);
   const decSec   = cfg.outLen / Math.max(1e-6, decodePerStream);
   const rho      = pMissSec / Math.max(1e-9, pMissSec + decSec);
   // 只有「别的请求」的 prefill 才会插入当前请求的 decode；B=1 时自己 prefill 完才 decode
@@ -1162,11 +1228,12 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const tpotP99  = 1000 / Math.max(1e-6, tpsP99);
 
   return {
-    prefillTps, prefillTpsCold, decodePerStream, decodeAggTps: decodePerStream * B,
+    prefillTps, prefillTpsCold, prefillStreamTps, prefillStreamTpsCold,
+    decodePerStream, decodeAggTps: decodePerStream * B,
     tpsP99, tpotP99, rho, stall,
     memStepUs, flopStepUs, commUs, stepUs, aCtx: aCtxDecode,
     aCtxDecode, aCtxPrefillWarm, aCtxPrefillCold,
-    etaPP, etaDecEff, etaPD, nodesSpanned, TPU,
+    etaPP, etaPref, etaPrefStream, etaDecEff, etaPD, nodesSpanned, TPU,
     ppCrossEdges, ppIntraEdges, tpCross, epCross, stagesPerDomain,
     rdmaNodeBW, rdmaGpuBW, bwNV,
     // 一个请求要顺序穿过 PP 级：TTFT 按 (PP−1) × 单级处理 inLen 的时间累加
@@ -1192,15 +1259,15 @@ function loadRatio(cfg){
 
 /* TTFT：命中部分零成本，只算未命中 */
 function ttftOf(cfg, perf, hit, extraMs){
-  const miss = cfg.inLen / Math.max(1, perf.prefillTpsCold) * 1000 + perf.handoffMs + extraMs;
-  const hitT = cfg.newLen / Math.max(1, perf.prefillTps) * 1000 + perf.handoffMs + extraMs;
+  const miss = cfg.inLen / Math.max(1, perf.prefillStreamTpsCold || perf.prefillTpsCold || perf.prefillTps) * 1000 + perf.handoffMs + extraMs;
+  const hitT = cfg.newLen / Math.max(1, perf.prefillStreamTps || perf.prefillTps) * 1000 + perf.handoffMs + extraMs;
   return {ttftMiss: miss, ttftHit: hitT};
 }
 
 /* =====================================================================
    主计算
    ===================================================================== */
-function compute(cfg, noAlt){
+function computeCore(cfg, noAlt){
   const g = GPUS[cfg.gpu];
   const m = MODELS[cfg.model];
   if(!g || !m) return {error: "未选择型号"};
@@ -1240,8 +1307,8 @@ function compute(cfg, noAlt){
                 kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
 
   let candidates = shapeCandidates(g, cfg, wBytes, kvInstance, gpuTotal);
-  // 单请求没有多条独立请求可喂 DPA；DPA 的吞吐收益在这里不成立，实验口径只保留 TP attention。
-  if(cfg.singleReq) candidates = candidates.filter(s => !s.dpa);
+  // 固定并发观察：锁定默认推荐形态的 DPA 选择（内部字段，不来自 DOM）
+  if(cfg._forceDpa != null) candidates = candidates.filter(s => s.dpa === cfg._forceDpa);
   if(!candidates.length){
     return Object.assign(base, {error: "装不下", needGpus: minGpus});
   }
@@ -1252,14 +1319,8 @@ function compute(cfg, noAlt){
     const cand = solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq,
                                  budget, m, wBytes, attnW, expertW, gpuTotal);
     if(!cand) continue;
-    const better = !bestPlain || (cfg.singleReq
-      ? (cand.singleLatency < bestPlain.singleLatency
-         || (cand.singleLatency === bestPlain.singleLatency
-             && cand.perf.decodePerStream > bestPlain.perf.decodePerStream)
-         || (cand.singleLatency === bestPlain.singleLatency
-             && cand.perf.decodePerStream === bestPlain.perf.decodePerStream
-             && cand.shape.PP < bestPlain.shape.PP))
-      : (cand.slaOk !== bestPlain.slaOk ? cand.slaOk : false)
+    const better = !bestPlain
+        || (cand.slaOk !== bestPlain.slaOk ? cand.slaOk : false)
         || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc > bestPlain.conc)
         || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
         || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
@@ -1268,7 +1329,7 @@ function compute(cfg, noAlt){
         || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
             && cand.conc > bestPlain.conc)
         || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
-            && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst));
+            && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst);
     if(better) bestPlain = cand;
   }
   if(!bestPlain) return Object.assign(base, {error: "装不下", needGpus: minGpus});
@@ -1281,21 +1342,21 @@ function compute(cfg, noAlt){
     prefillTok: bestPlain.total * ratio.inShare * (1 - bestPlain.effHit),
     hitTok:     bestPlain.total * ratio.inShare * bestPlain.effHit,
     decodeTok:  bestPlain.total * ratio.outShare,
-    gpusUsed:   cfg.singleReq ? bestPlain.shape.gpus : bestPlain.nInst * bestPlain.shape.gpus,
-    gpusIdle:   gpuTotal - (cfg.singleReq ? bestPlain.shape.gpus : bestPlain.nInst * bestPlain.shape.gpus),
+    gpusUsed:   bestPlain.nInst * bestPlain.shape.gpus,
+    gpusIdle:   gpuTotal - bestPlain.nInst * bestPlain.shape.gpus,
     effHit: bestPlain.effHit, cache: bestPlain.cache,
     ttftMean: bestPlain.ttftMean, ttftP95: bestPlain.ttftP95,
     ttftQ: bestPlain.ttftQ, tpsQ: bestPlain.tpsQ,
-    concPerInst: cfg.singleReq ? 1 : bestPlain.concPerInst,
-    concurrency: cfg.singleReq ? 1 : bestPlain.concurrency,
-    concBind: cfg.singleReq ? "单请求" : (bestPlain.B_res >= bestPlain.slots ? "HBM" : "SLA"),
+    concPerInst: bestPlain.concPerInst,
+    concurrency: bestPlain.concurrency,
+    concBind: bestPlain.concBind || (bestPlain.B_res >= bestPlain.slots ? "HBM" : "SLA"),
     hbmEvict: false
   };
   nopd.conc = nopd.concurrency;
 
   /* ---------- PD 分离：P、D 各自持有完整权重 ---------- */
   let pd = null;
-  if(cfg.pd && !cfg.singleReq){
+  if(cfg.pd){
     const kvReqBytes = cfg.inLen * kvTok;
     const bwEff = Math.max(0.1, cfg.rdmaBW) * CAL.rdmaEff * 1e9;
     const xferMs = kvReqBytes / bwEff * 1000 + CAL.pdHandoffMs;
@@ -1337,10 +1398,11 @@ function compute(cfg, noAlt){
             pIn = throughputOf(pp, {inShare:1, outShare:0}, eff);
             const missIn = cfg.inLen * (1 - eff);
             const qNew = Math.max(0, b - 1) * cfg.newLen;
-            const tMean = (missIn + 0.5 * qNew) / Math.max(1, pp.prefillTps) * 1000
-                        + xferMs + cacheReadAvgMs(cache, false);
-            const tP99 = (missIn + qNew) / Math.max(1, pp.prefillTps) * 1000
-                       + xferMs + cacheReadAvgMs(cache, true);
+            const ownMs = missIn / Math.max(1, pp.prefillStreamTps) * 1000;
+            const batchMs = (missIn + qNew) / Math.max(1, pp.prefillTps) * 1000;
+            const prefillMs = Math.max(ownMs, batchMs);
+            const tMean = prefillMs + xferMs + cacheReadAvgMs(cache, false);
+            const tP99 = prefillMs + xferMs + cacheReadAvgMs(cache, true);
             const tQ = tMean + (tP99 - tMean) * kPct;
             return {b, pp, pIn, cache, eff, tMean, tP99, tQ,
                     slaOk: tQ <= cfg.ttftTarget};
@@ -1352,7 +1414,15 @@ function compute(cfg, noAlt){
             if(ev.slaOk){ b = mid; best = ev; lo = mid + 1; }
             else hi = mid - 1;
           }
-          if(!b){ b = 1; best = evalP(1); }
+          if(!b){
+            const p1 = evalP(1);
+            if(p1.tQ > cfg.ttftTarget){
+              b = Math.min(slots, 4096);
+              best = evalP(b);
+            } else {
+              b = 1; best = p1;
+            }
+          }
           conc = b;
           perf = best.pp;
           effP = best.eff;
@@ -1453,10 +1523,11 @@ function compute(cfg, noAlt){
         actualRate = Math.min(best.nP * pRate, dReqTotal);
         const pMissIn = cfg.inLen * (1 - effP);
         const qNew = Math.max(0, pConc - 1) * cfg.newLen;
-        const pTtftMean = (pMissIn + 0.5 * qNew) / Math.max(1, pPerf.prefillTps) * 1000
-                        + xferMs + cacheReadAvgMs(cacheP, false);
-        const pTtftP99 = (pMissIn + qNew) / Math.max(1, pPerf.prefillTps) * 1000
-                       + xferMs + cacheReadAvgMs(cacheP, true);
+        const pOwnMs = pMissIn / Math.max(1, pPerf.prefillStreamTps) * 1000;
+        const pBatchMs = (pMissIn + qNew) / Math.max(1, pPerf.prefillTps) * 1000;
+        const pPrefillMs = Math.max(pOwnMs, pBatchMs);
+        const pTtftMean = pPrefillMs + xferMs + cacheReadAvgMs(cacheP, false);
+        const pTtftP99 = pPrefillMs + xferMs + cacheReadAvgMs(cacheP, true);
         const pTtftQ = pTtftMean + (pTtftP99 - pTtftMean) * kPct;
         const pSlaOk = pTtftQ <= cfg.ttftTarget;
         /* ---- 混合形态补满剩余 GPU：在主形态之外，用剩余卡补 P 或 D 小实例 ---- */
@@ -1688,7 +1759,9 @@ function compute(cfg, noAlt){
 
   /* ---------- SLA（软约束：仍给推荐，只标达标） ---------- */
   const decodePerf = usePD ? pd.dPerf : activePerf;
-  const tpsQ      = decPerStream + (decodePerf.tpsP99 - decPerStream) * kPct;
+  const fixedMean = cfg.concOverride != null && !usePD;
+  const tpsQ      = fixedMean ? decPerStream
+                   : decPerStream + (decodePerf.tpsP99 - decPerStream) * kPct;
   const ttftQ     = usePD ? (pd.pTtftQ || 0) : (nopd.ttftQ || 0);
   const ttftP95   = usePD ? (pd.pTtftP95 || 0) : (nopd.ttftP95 || 0);
   result.sla = {
@@ -1792,6 +1865,38 @@ function compute(cfg, noAlt){
     };
   }
   return result;
+}
+
+/* 固定每实例并发的外部入口：
+   1) 先以未填写并发数的同一份输入求解默认推荐（形态、实例数、GPU 占用都不变）；
+   2) 再把该推荐形态锁定，只改变观察点 B，重算 TTFT / decode / 吞吐与 SLA。
+   固定并发不是另一套容量求解器，也不能反过来改掉推荐形态。 */
+function compute(cfg, noAlt){
+  const fixed = cfg.concOverride;
+  if(fixed == null) return computeCore(cfg, noAlt);
+  const recCfg = Object.assign({}, cfg, {concOverride: null});
+  const rec = cfg.pdMode === "auto" ? computeAuto(recCfg) : computeCore(recCfg, noAlt);
+  if(rec.error) return rec;
+  if(rec.usePD){
+    return Object.assign({}, rec, {error: "固定并发观察目前只支持一体化（不分离）形态；当前推荐/指定为 PD 分离，请将部署形态改为「不分离」。"});
+  }
+  const sh = rec.nopd.shape;
+  const b = Math.max(1, Math.min(4096, Math.round(fixed)));
+  if(b > rec.nopd.slots){
+    return Object.assign({}, rec, {
+      error: `固定并发 ${b} 超过当前推荐形态的每实例 HBM 槽位 ${rec.nopd.slots}；KV 无法在该并发下常驻，请减小并发数或关闭固定并发观察。`,
+      fixedConcError: true
+    });
+  }
+  const locked = Object.assign({}, cfg, {
+    pd: false, pdMode: "split", tpForce: sh.TP, ppForce: sh.PP,
+    _forceDpa: sh.dpa
+  });
+  const r = computeCore(locked, noAlt);
+  if(r.error) return r;
+  r.recommended = rec;
+  r.fixedConcurrency = b;
+  return r;
 }
 
 /* ---------- 部署形态自动选择 ---------- */
@@ -1915,12 +2020,18 @@ function renderAlerts(r){
       <td class="v">${fmt(sla.tpsVal, 1)} tok/s</td>
       <td class="t">目标 ${fmt(cfg.tpsTarget, 1)} tok/s，缺口 ${fmt(cfg.tpsTarget - sla.tpsVal, 1)}</td></tr>`);
   }
+  const fixed = cfg.concOverride != null;
+  const alertTitle = fixed
+    ? `固定并发 B=${cfg.concOverride} 未达 SLA（当前推荐形态/实例数保持固定）`
+    : "SLA 未达标（仍给出最优形态，但优先选 SLA 裕度最高的方案）";
   return `<div class="alert">
-    <div class="h"><span class="x">!</span>SLA 未达标（仍给出最优形态，但优先选 SLA 裕度最高的方案）</div>
+    <div class="h"><span class="x">!</span>${alertTitle}</div>
     <table>${rows.join("")}</table>
     <div style="margin-top:7px;font-size:11.5px;color:#912018">
-      可调方向：加大 TP/PP 分摊权重、开启 PD 分离让 P/D 各自选型、提高 KV 量化档位、
-      缩短上下文或降低在途并发${usePD ? "" : "、把 prefill 单独放到 P 节点"}。
+      ${fixed
+        ? "固定并发观察只改变 TTFT/decode 观察点，不会换形态；如需重新选型，请清空并发输入框或调整 SLA 后由常规求解器计算。"
+        : `可调方向：加大 TP/PP 分摊权重、开启 PD 分离让 P/D 各自选型、提高 KV 量化档位、
+      缩短上下文或降低在途并发${usePD ? "" : "、把 prefill 单独放到 P 节点"}。`}
     </div>
   </div>`;
 }
@@ -1969,8 +2080,8 @@ function recHeader(r){
   const idleWhy = r.usePD
     ? "剩余卡不足以装下最小合法 P/D 小实例，或补入后 SLA 不达标；可放宽 TTFT/decode 目标或减少单实例 GPU 数。"
     : "单形态按整实例复制，剩余卡不足以再放一个实例；如需用满 GPU，可切换到 PD 分离或放宽约束。";
-  return `<div class="t"><h3>推荐配置</h3>
-    <span class="pill">SLA 达标下并发最大</span>
+  return `<div class="t"><h3>推荐配置${cfg.concOverride != null ? " · 固定并发观察" : ""}</h3>
+    <span class="pill">${cfg.concOverride != null ? "沿用未填并发时的推荐形态" : "SLA 达标下并发最大"}</span>
     <span class="pill">${mode}</span>
     ${ratio ? `<span class="pill">${ratio}</span>` : ""}
     <span class="pill ${idle > 0 ? "red" : ""}">GPU 占用 ${used}/${gpuTotalOf(cfg)}${idle > 0 ? "（空闲 " + idle + "）" : ""}</span>
@@ -1984,7 +2095,7 @@ function renderRecCards(r){
     const dGpusUsed = pd.dMix.reduce((a,x) => a + x.n * x.shape.gpus, 0);
     const pNodes = recNodeCount(pGpusUsed, cfg);
     const dNodes = recNodeCount(dGpusUsed, cfg);
-    const pPrefillMs = cfg.inLen / Math.max(1, pd.pPerf.prefillTpsCold) * 1000;
+    const pPrefillMs = cfg.inLen / Math.max(1, pd.pPerf.prefillStreamTpsCold || pd.pPerf.prefillTpsCold) * 1000;
     const decodeSec = cfg.outLen / Math.max(1e-9, pd.dPerf.decodePerStream);
     const pSupply = pd.pMix.reduce((a,x) => a + x.n * x.pReq, 0);
     const dSupply = pd.dMix.reduce((a,x) => a + x.n * x.dReq, 0);
@@ -2004,7 +2115,7 @@ function renderRecCards(r){
   const n = r.nopd, shape = r.shape;
   const usedNodes = recNodeCount(n.gpusUsed, cfg);
   const perInst = recNodeCount(shape.gpus, cfg);
-  const prefillMs = cfg.inLen / Math.max(1, r.perf.prefillTpsCold) * 1000;
+  const prefillMs = cfg.inLen / Math.max(1, r.perf.prefillStreamTpsCold || r.perf.prefillTpsCold) * 1000;
   const card = recCard("solo", "推荐实例 · 一体化", usedNodes,
     `${n.nInst} × ${perInst} · ${shapeLabel(shape)}`,
     `prefill ${fmt(prefillMs, 1)} ms/请求 · 可服务 ${fmt(n.concurrency, 0)} 并发`,
@@ -2171,20 +2282,16 @@ function renderTables(r){
           <td class="num">${fmt(perf.aCtxDecode, 0)} tok</td></tr>
       ${usePD
         ? `<tr><td>P 实例 prefill</td>
-          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${pShape.TP}×PP${pShape.PP} × η_prefill ${(cfg.singleReq
-              ? (m.total / m.active > 2 ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
-              : (m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill))} × PP 填充率 ${(pPerf.etaPP * 100).toFixed(1)}%</td>
+          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${pShape.TP}×PP${pShape.PP} × η_prefill(B) ${pPerf.etaPref.toFixed(4)} × PP 填充率 ${(pPerf.etaPP * 100).toFixed(1)}%</td>
           <td class="num">${fmt(pPerf.prefillTps, 0)} tok/s</td></tr>`
         : `<tr><td>prefill 吞吐</td>
-          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${shape.TP}×PP${shape.PP} × η_prefill ${(cfg.singleReq
-              ? (m.total / m.active > 2 ? CAL.etaPrefillSingleMoE : CAL.etaPrefillSingleDense)
-              : (m.total / m.active > 2 ? CAL.etaPrefillMoE : CAL.etaPrefill))} × PP 填充率 ${(perf.etaPP * 100).toFixed(1)}%</td>
+          <td>算力 ${fmt(r.tier.flops, 0)} TF/卡 × TP${shape.TP}×PP${shape.PP} × η_prefill(B) ${perf.etaPref.toFixed(4)} × PP 填充率 ${(perf.etaPP * 100).toFixed(1)}%</td>
           <td class="num">${fmt(perf.prefillTps, 0)} tok/s</td></tr>`}
       <tr><td>decode 每步耗时</td>
           <td>每级 max(显存 ${fmt(perf.memStepUs, 0)} µs, 算力 ${fmt(perf.flopStepUs, 1)} µs) + 每级通信 ${fmt(perf.commUs, 0)} µs</td>
           <td class="num">${fmt(perf.stepUs, 0)} µs</td></tr>
       <tr><td>decode 单流</td>
-          <td>每级步长 ${fmt(perf.stepUs, 1)} µs × PP${shape.PP} + 交接；×η_decode ${CAL.etaDecode} · PP 均衡 ${(perf.etaBal * 100).toFixed(1)}%</td>
+          <td>每级步长 ${fmt(perf.stepUs, 1)} µs × PP${shape.PP} + 交接；×η_decode ${CAL.etaDecode} × 并发争用 ${((m.total / m.active) > 2 ? decodeConcurrencyFactor(usePD ? (r.pd && r.pd.best ? r.pd.best.dConc : 1) : (r.nopd ? r.nopd.bRes : 1)) : 1).toFixed(3)} · PP 均衡 ${(perf.etaBal * 100).toFixed(1)}%</td>
           <td class="num">${fmt(perf.decodePerStream, 1)} tok/s</td></tr>
       <tr><td>decode 聚合</td><td>当前批 × 单流（${usePD ? "D 实例" : "单实例"}）</td>
           <td class="num">${fmt(perf.decodeAggTps, 0)} tok/s</td></tr>
@@ -2358,10 +2465,13 @@ function renderMethod(){
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li>prefill 冷启动 TTFT：模型 12.08 s / 实测 12.1 s（56,000 tok，TP2），故 η_prefill = ${CAL.etaPrefill}。</li>
       <li>decode 逐层 roofline ≈118 tok/s/流 → <b>实测 86.5 tok/s/流</b>，故 η_decode = ${CAL.etaDecode}。</li>
-      <li><b>单请求实验（默认关闭）：</b>勾选后固定 B=1、不做并发二分、不用 DPA，并按<b>单请求</b>效率计算：
-        MoE prefill η=${CAL.etaPrefillSingleMoE} 由 GLM-5.3 / 8×H200 / TP8 / FP8 / 56K 全重算实测 <b>5.6 s</b> 反推；
-        稠密 η=${CAL.etaPrefillSingleDense}、decode η=${CAL.etaDecodeSingle}（原本就是单流标定）。
-        多并发 MFU 仍只用于未勾选的常规模式；它不会让单个请求的 prefill 更快。</li>
+      <li><b>并发效率模型（所有求解与固定并发观察共用）：</b>prefill 的单流效率 MoE η₁=${CAL.etaPrefillSingleMoE}（GLM-5.3 / 8×H200 / TP8 / FP8 KV / 56K 全重算实测 <b>5.6 s</b> 反推）、稠密 η₁=${CAL.etaPrefillSingleDense}；
+        多流平台 MoE η∞=${CAL.etaPrefillMoE}、稠密 η∞=${CAL.etaPrefill}。η(B) 从 η₁ 随 B 线性填充到 η∞（MoE 约 8 条流触顶），描述的是<b>整组请求的 aggregate MFU</b>。
+        一条请求的 TTFT 下界始终是「未命中 tokens ÷ 单流吞吐」；并发只填充空闲算力，不能把它降到单流下界以下。</li>
+      <li><b>decode 并发争用（MoE 模型）：</b>在逐层 roofline（权重+KV 读取+all-reduce）之外，叠加基于 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 8K–64K 下 1/2/4/8/16 并发实测的附加争用因子：
+        B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}（相对本工具 B=1 的 roofline 预测）；&gt;16 按每次翻倍 −0.20 外推。
+        实测表显示总吞吐随并发上升但次线性、每条流 decode 速度随并发下降；这里不把总吞吐当成单流速度。稠密模型不套用 MoE 争用因子，沿用原有逐层 roofline 的 batch/KV/通信项。</li>
+      <li><b>固定并发观察（输入框默认留空关闭）：</b>留空时按并发上限与 SLA 做常规推荐；填入每实例并发 B 后，先求出默认推荐形态/实例数，再锁定形态只改观察点为 B，输出该 B 的 TTFT / decode。当前支持一体化（不分离）形态。</li>
     </ul>
     <b>假设：</b>prefill 是算力瓶颈（同一请求 chunked prefill 串行；批内多请求共享算力，TTFT 按排队计，不把并发当加速）；
     decode 是「逐层显存读取 + 每层 all-reduce」串行累加，所以 TP 跨节点会明显拖慢 decode；
@@ -2423,10 +2533,17 @@ function render(){
   cfg.slaPct = (pctEl && pctEl.value) || "95";
   const hitEl = $("hitShow");
   if(hitEl) hitEl.value = cfg.hitRate + "%";
-  const r = cfg.pdMode === "auto" ? computeAuto(cfg) : compute(cfg);
+  const r = cfg.concOverride != null ? compute(cfg)
+          : (cfg.pdMode === "auto" ? computeAuto(cfg) : compute(cfg));
   const out = $("out");
 
   if(r.error){
+    if(r.fixedConcError || String(r.error).includes("固定并发")){
+      out.innerHTML = `<section class="hero">
+        <div class="t"><h3>固定并发观察不可用</h3><span class="pill red">${esc(r.error)}</span></div>
+        <div class="note" style="padding-top:12px">留空并发输入框即可回到常规「按并发上限与 SLA 推荐」。</div></section>`;
+      return;
+    }
     out.innerHTML = `<section class="hero">
       <div class="t"><h3>这个配置装不下</h3>
         <span class="pill red">需要 ${r.needGpus || r.minGpus || "?"} 张卡</span>
@@ -2472,8 +2589,8 @@ function render(){
         平均在途 ${fmt(r.inflightPerInst, 1)} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 历史前缀占比 ${cfg.hitRate}%`;
   out.innerHTML = `
     <section class="hero">
-      <div class="t"><h3>${cfg.singleReq ? "单请求实验口径" : "SLA 口径"}</h3>
-        ${cfg.singleReq ? '<span class="pill on">B=1 · 单请求效率 · 均值</span>' : ""}
+      <div class="t"><h3>${cfg.concOverride != null ? "固定并发观察口径" : "SLA 口径"}</h3>
+        ${cfg.concOverride != null ? `<span class="pill on">每实例 B=${r.fixedConcurrency || cfg.concOverride} · 形态固定 · 均值</span>` : ""}
         <span class="pill" style="padding:0 10px">
           <select id="slaPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${PCT_OPTS}</select>
         </span>
@@ -2521,12 +2638,14 @@ function renderLatency(r, cfg){
   const tpotQ    = 1000 / Math.max(1e-6, tpsQ);
   const totalQ   = ttftQ / 1000 + cfg.outLen * tpotQ / 1000;
   const lbl = ({"mean":"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cur] || cur;
+  const fixed = cfg.concOverride != null;
+  const viewLbl = fixed ? `每实例 B=${cfg.concOverride} · 均值` : lbl;
   return `
   <div class="t"><h3>每请求时间</h3>
-    <span class="pill">${lbl} 口径</span>
+    <span class="pill">${viewLbl} 口径</span>
   </div>
   <table class="grid" style="margin:0 16px 16px">
-    <thead><tr><th>阶段</th><th class="num">${lbl}</th><th class="num">SLA 目标</th></tr></thead>
+    <thead><tr><th>阶段</th><th class="num">${viewLbl}</th><th class="num">SLA 目标</th></tr></thead>
     <tbody>
       <tr><td>TTFT</td>
           <td class="num"${ttftQ > cfg.ttftTarget ? ' style="color:#b42318"' : ""}>${msf(ttftQ)}</td>
@@ -2686,7 +2805,7 @@ function init(){
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
                "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
-               "busyFrom","busyTo","busyLoad","idleLoad","singleReq",
+               "busyFrom","busyTo","busyLoad","idleLoad","concView",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
     const el = $(id);

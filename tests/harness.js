@@ -7,7 +7,7 @@ const DEFAULT_INPUTS = {
   memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
-  pd: false, pdMode: 'split', kvOn: false, singleReq: false,
+  pd: false, pdMode: 'split', kvOn: false, concView: '',
   g2GB: 512, g25GB: 1024, g4CapTB: 384, g4Bw: 240, g4N: 10, nodeStoreBw: 80,
   dwpd: 1, lifeYr: 5, slaPct: '95',
   inflight: 0, tpForce: 0, ppForce: 0
@@ -60,7 +60,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, evictPenaltyMs, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
-    'cacheModel, cacheReadAvgMs, reuseCdf, solvePlainShape, kvReadersOf};'
+    'cacheModel, cacheReadAvgMs, reuseCdf, solvePlainShape, kvReadersOf, ' +
+    'prefillConcurrencyMFU, decodeConcurrencyFactor};'
   )();
 
   function setInputs(overrides = {}) {
@@ -68,7 +69,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     if(!("pdMode" in overrides)) all.pdMode = all.pd ? 'pd' : 'split';
     for (const [id, v] of Object.entries(all)) {
       const el = document.getElementById(id);
-      if (el && (id === 'pd' || id === 'kvOn' || id === 'singleReq')) el.checked = !!v;
+      if (el && (id === 'pd' || id === 'kvOn')) el.checked = !!v;
+      else if (el && (v == null || v === '')) el.value = '';
       else if (el) el.value = String(v);
     }
     return all;
@@ -81,7 +83,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     for (const k of Object.keys(rest)) {
       const el = document.getElementById(k);
       if (!el) continue;
-      if (k === 'pd' || k === 'kvOn' || k === 'singleReq') el.checked = !!rest[k];
+      if (k === 'pd' || k === 'kvOn') el.checked = !!rest[k];
+      else if (rest[k] == null || rest[k] === '') el.value = '';
       else el.value = String(rest[k]);
     }
     const c = api.readCfg();

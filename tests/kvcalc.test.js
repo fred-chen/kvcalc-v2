@@ -234,13 +234,13 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   assert.ok(r.pd.best.conc > r.nopd.concurrency);
   assert.equal(r.auto.pick, 'pd');
 
-  // B200 FP8、2240ms：PD 通过小 D 实例堆出更高并发
+  // B200 FP8、2240ms：当前并发效率模型下，一体化略高于 PD 的并发
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(r.usePD, 'PD 并发更高时应自动选 PD');
-  assert.ok(r.auto.pdConc > r.auto.splitConc);
-  assert.equal(r.auto.pick, 'pd');
+  assert.ok(r.auto.splitConc > r.auto.pdConc);
+  assert.equal(r.auto.pick, 'split');
+  assert.ok(!r.usePD);
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -270,12 +270,14 @@ test('KV A/B 与求解器一致；有效命中不超过历史占比', () => {
     ttftTarget: 40000, tpsTarget: 80
   };
   const off = h.compute({ ...base, kvOn: false });
-  const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0 });
+  const onHbm = h.compute({ ...base, kvOn: true, g25GB: 0, g2GB: 0, g4N: 0 });
+  const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0, g4N: 0 });
   assert.ok(!off.error && !on.error);
-  assert.ok(Math.abs(on.kv.base.conc - off.nopd.concurrency) < 1e-6, '纯 HBM 基准与关闭 KV 的求解一致');
+  assert.ok(Math.abs(onHbm.kv.base.conc - off.nopd.concurrency) < 1e-6, '纯 HBM 基准与关闭 KV 的求解一致');
+  assert.ok(Math.abs(onHbm.kv.withKV.conc - off.nopd.concurrency) < 1e-6, '无下层介质时 HBM 前缀不改变吞吐');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
   assert.ok(on.kv.penaltyMs < on.kv.recomputeMs, '高带宽池下读回应快于整段重算');
-  assert.equal(on.kv.recomputeMs, on.cfg.histLen / on.perf.prefillTpsCold * 1000);
+  assert.equal(on.kv.recomputeMs, on.cfg.histLen / on.perf.prefillStreamTpsCold * 1000);
   assert.ok(on.nopd.concurrency >= off.nopd.concurrency);
   assert.ok(on.kv.effHit <= on.kv.histShare + 1e-9);
   assert.ok(on.kv.dataStill >= on.kv.effHit - 1e-9);
@@ -340,13 +342,13 @@ test('H200 1024 GPU / GLM-5.3 BF16：DPA 权重占用与页面默认一致', () 
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
-  assert.equal(r.shape.TP, 64);
+  assert.equal(r.shape.TP, 16);
   assert.equal(r.shape.PP, 2);
   assert.equal(r.shape.dpa, true);
-  // 64 rank 复制 attention + 专家 EP64 不复制 + 其他权重
-  assert.ok(Math.abs(r.wFootprint / 1e12 - 3.15330) < 0.01, `foot ${r.wFootprint / 1e12}`);
-  assert.ok(r.perGPUMem > 25e9 && r.perGPUMem < 32e9);
-  assert.equal(r.nopd.nInst, 8);
+  // 16 rank 复制 attention + 专家 EP16 不复制 + 其他权重
+  assert.ok(Math.abs(r.wFootprint / 1e12 - 1.89872) < 0.01, `foot ${r.wFootprint / 1e12}`);
+  assert.ok(r.perGPUMem > 55e9 && r.perGPUMem < 66e9);
+  assert.equal(r.nopd.nInst, 32);
 });
 
 
@@ -357,8 +359,8 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('16 × 8'));
-  assert.ok(html.includes('DP64 × EP64'));
+  assert.ok(html.includes('128 × 1'));
+  assert.ok(html.includes('DP8 × EP8'));
 
   h.cfg({ pd: true });
   h.document.getElementById('slaPct').value = '95';
@@ -366,55 +368,140 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('9 × 96卡'));
-  assert.ok(html.includes('1 × 16卡'));
-  assert.ok(html.includes('6 × 24卡'));
-  assert.ok(html.includes('DP32 × PP3 × EP32'));
-  assert.ok(html.includes('DP4 × PP6 × EP4'));
+  assert.ok(html.includes('5 × 64卡'));
+  assert.ok(html.includes('1 × 64卡'));
+  assert.ok(html.includes('80 × 8卡'));
+  assert.ok(html.includes('DP64 × EP64'));
+  assert.ok(html.includes('DP32 × PP2 × EP32'));
+  assert.ok(html.includes('DP4 × PP2 × EP4'));
   assert.ok(html.includes('满配'));
 });
 
-test('单请求实验开关：默认关闭；勾选后 B=1、排除 DPA、使用单请求 MFU', () => {
+test('并发 MFU 曲线：默认留空关闭；固定每实例 B 不改变推荐形态，TTFT 不低于单流下界', () => {
   const base = {
     gpu: 'h200', nvBW: 900, gpuPerNode: 8, nodes: 1, nodesPerDomain: 1,
     model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 0, newLen: 56000,
-    outLen: 700, ttftTarget: 2240, tpsTarget: 80, kvOn: false,
+    outLen: 700, ttftTarget: 60000, tpsTarget: 80, kvOn: false,
     tpForce: 8, ppForce: 1
   };
-  assert.equal(h.cfg({}).singleReq, false, '默认不勾选');
-  const multi = h.compute(base);
-  assert.equal(multi.cfg.singleReq, false);
-  assert.ok(multi.nopd.ttftMean < 2000, '常规模式仍沿用多请求 MoE MFU');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(page.includes('id="concView"'), '并发输入框存在');
+  assert.ok(!page.includes('id="singleReq"'), '旧单请求复选框已移除');
+  const c0 = h.cfg({});
+  assert.equal(h.document.getElementById('concView').value, '', '输入框默认留空');
+  assert.equal(c0.concOverride, null, '留空时固定并发关闭');
+  assert.equal(h.cfg({ concView: 4 }).concOverride, 4);
+  assert.equal(h.cfg({ concView: 0 }).concOverride, 1, '非法小数/0 夹到 1');
 
-  const r = h.compute(Object.assign({}, base, { singleReq: true }));
-  assert.equal(r.cfg.singleReq, true);
-  assert.equal(r.shape.dpa, false, '单请求无 DPA 的吞吐收益');
-  assert.equal(r.nopd.bRes, 1, '强制 B=1');
-  assert.equal(r.nopd.concurrency, 1, '全局并发为 1');
-  assert.equal(r.nopd.ttftQ, r.nopd.ttftMean, '单请求采用均值口径，无排队放大');
-  assert.equal(r.nopd.tpsQ, r.perf.decodePerStream);
-  assert.ok(r.nopd.ttftMean > 5500 && r.nopd.ttftMean < 5700,
-            `5.6s 实测标定点，实际 ${r.nopd.ttftMean}`);
-  assert.ok(r.nopd.ttftMean > multi.nopd.ttftMean * 3, '单请求与多请求效率不能混用');
-  assert.notEqual(api.CAL.etaPrefillSingleMoE, api.CAL.etaPrefillMoE);
+  // prefill aggregate MFU 从单流 η₁ 线性填充到多流平台 η∞；decode 附加争用因子单调下降。
+  assert.ok(Math.abs(api.prefillConcurrencyMFU(1, true) - api.CAL.etaPrefillSingleMoE) < 1e-12);
+  let lastEta = 0;
+  for(const B of [1,2,4,8]){
+    const eta = api.prefillConcurrencyMFU(B, true);
+    assert.ok(eta > lastEta, `η(${B}) > η(previous)`);
+    assert.ok(eta <= api.CAL.etaPrefillMoE + 1e-12);
+    lastEta = eta;
+  }
+  assert.ok(Math.abs(api.prefillConcurrencyMFU(8, true) - api.CAL.etaPrefillMoE) < 0.002);
+  assert.equal(api.prefillConcurrencyMFU(2, true), api.CAL.etaPrefillSingleMoE * 2, 'B=2 恰好是单流两倍');
+  assert.equal(api.prefillConcurrencyMFU(16, true), api.CAL.etaPrefillMoE, '饱和后不再放大 MFU');
+  assert.equal(api.prefillConcurrencyMFU(1, false), api.CAL.etaPrefillSingleDense);
+  assert.equal(api.prefillConcurrencyMFU(8, false), api.CAL.etaPrefill, '稠密单流已触顶');
+  assert.equal(api.decodeConcurrencyFactor(1), 1);
+  let lastF = 1;
+  for(const B of [2,4,8,16,32]){
+    const f = api.decodeConcurrencyFactor(B);
+    assert.ok(f < lastF && f > 0, `decode 争用因子(${B}) 单调下降`);
+    lastF = f;
+  }
+  assert.ok(Math.abs(api.decodeConcurrencyFactor(8) - 0.553) < 1e-9);
 
-  h.cfg(Object.assign({}, base, { singleReq: true }));
+  // 默认（留空）仍按并发上限与 SLA 求解；内部每个候选 B 都用同一并发曲线。
+  const rec = h.compute(base);
+  assert.ok(!rec.error);
+  assert.equal(rec.cfg.concOverride, null);
+  assert.equal(rec.shape.TP, 8);
+  assert.equal(rec.shape.PP, 1);
+  assert.equal(rec.shape.dpa, true, '推荐形态由常规求解决定');
+  assert.ok(rec.nopd.bRes > 1 && rec.nopd.bRes <= rec.nopd.slots);
+  assert.ok(rec.perf.etaPref > api.CAL.etaPrefillSingleMoE && rec.perf.etaPref <= api.CAL.etaPrefillMoE);
+  assert.ok(rec.nopd.ttftMean > 5500, '默认推荐也遵守单流 TTFT 下界，不能因聚合 MFU 更快');
+  assert.ok(rec.perf.decodePerStream < api.instancePerf(
+    rec.g, rec.cfg, rec.tier, rec.shape, rec.kvTok, rec.actBytes, 1, rec.kvPerReq, 'plain').decodePerStream * 1.2);
+
+  const fixed = {};
+  for(const B of [1,2,4,8,16]){
+    const r = h.compute(Object.assign({}, base, { concView: B }));
+    fixed[B] = r;
+    assert.ok(!r.error, `fixed B=${B} feasible: ${r.error || ''}`);
+    assert.deepEqual(r.shape, rec.shape, '固定推荐形态/DPA 选择不变');
+    assert.equal(r.nopd.nInst, rec.nopd.nInst, '实例数不变');
+    assert.equal(r.nopd.bRes, B, '观察并发即输入 B');
+    assert.equal(r.nopd.concPerInst, B);
+    assert.equal(r.nopd.concurrency, B * r.nopd.nInst);
+    assert.equal(r.nopd.concBind, '指定并发');
+  }
+  assert.ok(Math.abs(fixed[1].nopd.ttftMean - 5600) < 60, `5.6s 实测标定点 ${fixed[1].nopd.ttftMean}`);
+  assert.equal(fixed[1].perf.etaPref, api.CAL.etaPrefillSingleMoE);
+  assert.ok(Math.abs(fixed[2].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6);
+  assert.ok(Math.abs(fixed[4].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6);
+  assert.ok(Math.abs(fixed[8].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6, '填满空闲算力不降低单条延迟');
+  assert.ok(fixed[16].nopd.ttftMean > fixed[8].nopd.ttftMean * 1.5, '超出填充平台后每条请求被分摊变慢');
+  assert.ok(fixed[16].nopd.ttftMean < fixed[8].nopd.ttftMean * 2.2);
+  assert.ok(Math.abs(fixed[2].perf.prefillTps / fixed[1].perf.prefillTps - 2) < 1e-6);
+  assert.ok(Math.abs(fixed[4].perf.prefillTps / fixed[1].perf.prefillTps - 4) < 1e-6);
+  assert.ok(Math.abs(fixed[8].perf.prefillTps / fixed[1].perf.prefillTps - 8) < 0.02);
+  assert.ok(fixed[16].perf.prefillTps < fixed[8].perf.prefillTps * 1.01, '预填充平台封顶');
+
+  const d1 = fixed[1].perf.decodePerStream;
+  assert.ok(fixed[2].perf.decodePerStream < d1 && fixed[4].perf.decodePerStream < fixed[2].perf.decodePerStream);
+  assert.ok(fixed[8].perf.decodePerStream < fixed[4].perf.decodePerStream && fixed[16].perf.decodePerStream < fixed[8].perf.decodePerStream);
+  const r2 = fixed[2].perf.decodePerStream / d1, r4 = fixed[4].perf.decodePerStream / d1;
+  const r8 = fixed[8].perf.decodePerStream / d1, r16 = fixed[16].perf.decodePerStream / d1;
+  assert.ok(r2 > 0.83 && r2 < 0.93, `B2/B1 ${r2}`);
+  assert.ok(r4 > 0.56 && r4 < 0.66, `B4/B1 ${r4}`);
+  assert.ok(r8 > 0.47 && r8 < 0.59, `B8/B1 ${r8}`);
+  assert.ok(r16 > 0.38 && r16 < 0.49, `B16/B1 ${r16}`);
+  for(const B of [2,4,8,16]) assert.ok(fixed[B].perf.decodeAggTps > fixed[B/2].perf.decodeAggTps);
+  assert.ok(fixed[16].perf.decodeAggTps < fixed[8].perf.decodeAggTps * 2, '聚合 decode 次线性增长');
+
+  // 超过当前形态 HBM 槽位和 PD 形态都应明确报错，不能悄悄夹到别的形态。
+  const tooBig = h.compute(Object.assign({}, base, { concView: 128 }));
+  assert.ok(tooBig.fixedConcError);
+  assert.match(tooBig.error, /固定并发/);
+  const pdFixed = h.compute({ pd: true, pdMode: 'pd', concView: 4 });
+  assert.match(pdFixed.error, /固定并发/);
+
+  // 界面口径：留空是常规 SLA；填写后是固定并发观察，两者渲染均无 NaN/undefined。
+  h.cfg(base);
   h.document.getElementById('slaPct').value = '95';
   api.render();
-  const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('单请求实验口径'));
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('SLA 口径'));
+  assert.ok(!html.includes('固定并发观察口径'));
+  assert.ok(!/undefined|NaN/.test(html));
+  h.cfg(Object.assign({}, base, { concView: 4 }));
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('固定并发观察口径'));
+  assert.ok(html.includes('每实例 B=4'));
+  assert.ok(!/undefined|NaN/.test(html));
+  h.cfg(Object.assign({}, base, { concView: 128 }));
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('固定并发观察不可用'));
   assert.ok(!/undefined|NaN/.test(html));
 });
 
 
-test('SSD 寿命按 DWPD × 5 年额定写入量折算', () => {
+test('SSD 寿命按 DWPD × 5 年额定写入量折算（并发模型下的容量形态不再固定）', () => {
   const r = h.compute({ kvOn: true, gpu: 'h200', nodes: 128, gpuPerNode: 8,
                         nodesPerDomain: 32, nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
   assert.equal(r.cfg.lifeYr, 5);
   const expected = 5 * r.kv.g4OnlyGB * r.cfg.dwpd / r.kv.writeGBPerDay;
   assert.ok(Math.abs(r.kv.lifeYr - expected) / expected < 1e-9, `life ${r.kv.lifeYr} vs ${expected}`);
-  assert.ok(r.kv.lifeYr > 1 && r.kv.lifeYr < 5, `H200 BF16 默认工况寿命应在 1~5 年，实际 ${r.kv.lifeYr}`);
+  assert.ok(r.kv.lifeYr > 0 && r.kv.lifeYr < 10, `H200 BF16 默认工况寿命应有限且落在合理量级，实际 ${r.kv.lifeYr}`);
 });
 
 
@@ -490,9 +577,9 @@ test('混合形态补满 GPU：默认 PD 与 H200 两种工况都占满 1024 卡
   }
 });
 
-test('自动模式选 PD 时 KV 开关生效，P 缓存包含 D 输出写入', () => {
-  const r = h.compute({ pdMode: 'auto', kvOn: true });
-  assert.ok(r.usePD, 'B200 默认工况自动选 PD');
+test('手动/自动选择 PD 时 KV 开关生效，P 缓存包含 D 输出写入', () => {
+  const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true });
+  assert.ok(r.usePD, '显式选择 PD 时应保留 PD 形态');
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
   assert.ok(r.kv.effHit > 0.5);
