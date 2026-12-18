@@ -61,7 +61,7 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
     'cacheModel, cacheReadAvgMs, reuseCdf, solvePlainShape, kvReadersOf, ' +
-    'prefillConcurrencyMFU, decodeConcurrencyFactor};'
+    'decodeConcurrencyFactor, ttftQueueMs, syncModelWeight};'
   )();
 
   function setInputs(overrides = {}) {

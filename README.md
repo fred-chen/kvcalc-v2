@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.2** · 计算节点 + HBM + 可选 KV 分层存储 + 并发效率曲线。
+大模型推理容量计算器 **v2.3** · 计算节点 + HBM + 可选 KV 分层存储 + chunk/FIFO 与并发成本模型。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -33,21 +33,21 @@
 
 ## 推荐算法
 
-**SLA 达标下，并发请求数最大**。若 TTFT 单流下界已高于目标、任何形态都不可能达标，仍按 HBM 可容纳的最大并发推荐容量形态，并如实标红 SLA；若只是 decode 目标达不到，则按 SLA 裕度选「最不坏」的形态。
+**SLA 达标下，并发请求数最大**。若所有形态都无法达标，不会把 HBM 容量上限对应的大批当作推荐：每个形态按 B=1 的单流观察计算 SLA 裕度，再选「最不坏」的形态并如实标红 SLA；TTFT 与 decode 任一不达标都走同一退回口径。
 
 **固定并发观察**（输入框留空=关闭）分两阶段：
 
 1. 先完全按未填写并发数的同一份输入求解默认推荐（形态、实例数、GPU 占用、KV/SLA 口径都不变）；
 2. 再锁定该推荐形态（TP / PP / DPA / EP）与实例数，只把观察点改为输入的每实例并发 B，输出该 B 的 TTFT、单流 decode、聚合 decode 与吞吐，并按 B 做 HBM 槽位校验。B 超过槽位、或当前推荐为 PD 分离时明确报错，不会悄悄夹到别的形态或换配置。
 
-集群同时在途并发显示为 `B × 实例数`；TTFT / 每流 decode 是每实例口径。默认求解释放的所有候选 B（普通枚举、SLA 二分、PD 的 P/D 两侧）都使用同一套并发效率曲线。
+集群同时在途并发显示为 `B × 实例数`；TTFT / 每流 decode 是每实例口径。所有候选 B（普通枚举、SLA 二分、PD 的 P/D 两侧）用同一套 chunk/FIFO/TTFT 分位与 decode 并发成本口径。
 
 - **部署形态自动比较**：同时求解「不分离」和「PD 分离」；先判断两种形态是否满足 TTFT / decode SLA，再在达标形态中取并发更大者；都不达标时按 SLA 裕度选择。也可以手动固定形态。
 - 枚举 `(TP, PP)`；PP 必须整除层数；TP attention 要求 `qheads % TP == 0`；DPA 不做 attention TP 切分，但要满足 MoE / MLA 条件；EP 取不超过 `min(TP,64)` 且整除专家数的最大 2 的幂。
 - 权重占用按真实复制关系计：DPA attention 在 TP 个 rank 上复制；EP < TP 时专家权重在 TP/EP 个组间复制。
 - TP 组限制在一个超节点域内；PP 可跨域；PP 候选按模型层数的约数生成（如 78 层的 13/26/39）。
 - **HBM 在途 KV 是硬上限**：批大小 `b` 不超过 HBM 槽位（扣除权重与运行时开销后的槽位），在槽位内二分求解满足 SLA 的最大批；不假设「溢出后逐 token 读回还能维持并发」。剩余槽位才做前缀缓存。
-- TTFT 计入单流下界、批内排队与下层读回，按所选 SLA 口径（均值 / P50 / P75 / P95 / P99）给出平均与 P95 值。单条请求 TTFT `= max(自身未命中 token ÷ 单流吞吐, 整组未命中与新增 token ÷ aggregate 吞吐) + 交接 + 下层读回`，并发只能填充空闲算力，不能低于单流下界。
+- TTFT 按 FIFO 排队：一条请求的服务间隔 = 未命中 tokens ÷ 单流 prefill 吞吐；B 条时第 j 条的完成时间 = j×间隔。均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位（默认 SLA=95 不再等于均值）；再加 PP 首 token 流水填充、交接与下层读回。
 - PD 分离：P/D 各自持有完整权重；P 池按 TTFT 约束求最大批，D 池按 HBM 槽位与 decode 单流约束求最大批；再用 Little's law `并发 = 到达率 × (TTFT + outLen / decodePerStream)` 枚举 `nP/nD`，取并发最大的组合。
 - **混合形态补满 GPU**：选定 P/D 主形态后，用剩余 GPU 补入更小的 P 或 D 实例，也允许替换一个主实例；补入实例必须自身满足 SLA，最终并发放进 P/D 供给侧重新计算。一体化形态按整实例复制，剩余卡不足以再放一个实例时保持空闲并说明原因。
 - **PD 模式下也启用 KV 分层**：P 缓存只按 P 实例数创建 G2 私有容量与读者；D 输出在 KV 开启时写入 G2.5|G4 共享层，P 才能复用。混合补入的实例参与吞吐、并发与 HBM 布局；P 有效命中按主 P 形态估算，补入 P 实例各自的独立缓存收益未单独拆分。
@@ -56,68 +56,98 @@
 
 ```
 每 token KV     = (注意力元素数 + indexer 元素数) × KV 精度字节
-单请求 KV       = 上下文 × 每 token KV + 线性注意力固定状态
+每请求固定状态  = 单槽状态元素 × 字节数 × 5 个 mamba 槽（Qwen3.8 等线性注意力）
+每请求 KV       = 上下文 × 每 token KV + 每请求固定状态
 每卡显存需求    = (实例权重占用 + 常驻 KV) ÷ 实例 GPU 数
 
 prefill 每 token FLOPs = 2 × prefill 激活参数 + 2 × 注意力层 × qheads × attnDim × 有效 prefill 上下文
-prefill 聚合吞吐 = min(η_prefill(B) × TP × PP × 单卡算力 ÷ 每 token FLOPs × PP 流水填充率/均衡 × PD 折损,
-                      B × 单流吞吐)
-prefill 单流下界 = η_prefill(1) × TP × PP × 单卡算力 ÷ 每 token FLOPs × (1/PP) × PP 均衡 × PD 折损
+chunkTokens     = min(8192, inLen)
+每级 chunk 时间 = chunkTokens ÷ (TP×PP×单卡算力×η_prefill ÷ 每 token FLOPs) + 该 chunk 的 TP all-reduce 时间
+prefill 单流吞吐 = chunkTokens ÷ 每级 chunk 时间
+prefill 聚合吞吐 = 单流吞吐（B 条请求进入 FIFO 排队，不再把算力乘 B）
+TTFT 均值       = FIFO 均值服务时间 + (PP−1)×每级 chunk 时间 + 交接 + 下层读回
+TTFT P95        = ceil(0.95×B)×单流服务时间 + (PP−1)×每级 chunk 时间 + 交接 + 下层读回
 
 decode 每步    = max(显存腿, 算力腿) + 逐层通信 + MoE all-to-all
-显存腿         = (激活权重 + 单 microbatch KV 读取) ÷ (TP × PP) ÷ 单卡带宽
+显存腿         = [每卡权重 + 单 microbatch KV 读取 + GDN 状态读写(2×槽×B)] ÷ 单卡带宽
+               （DPA attention 权重按每卡复制；普通 TP 按 TP 切分）
 算力腿         = 批大小 × 每 token decode FLOPs ÷ (TP × PP × 单卡算力)
-decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 × PD 折损 × decodeConcurrencyFactor(B)（仅 MoE；稠密=1）
+decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 × PD 折损 × 并发成本(B)
+并发成本(B)    = MoE 或稠密 PP：decodeConcurrencyFactor(B)；稠密 TP/DP：1
+平均 decode    = 单流 × (1 − stall)，stall = ρ×(B−1)/B（PD 的 D 池为 0）
 ```
 
-- **prefill 并发 MFU**：单流 MoE `η₁ = 0.0561`；多流平台 `η∞ = 0.45`。`η_prefill(B)` 从 η₁ 随 B 线性填充到 η∞，在 `B ≈ η∞/η₁ ≈ 8.02` 处触顶；B=2 恰为 2η₁、B=4 为 4η₁、B=8≈η∞，B≥16 不再上升。稠密模型单流已为 η₁=η∞=0.85，不随 B 上升。aggregate 吞吐另用 `min(填充后算力, B×单流吞吐)` 封顶，单条 TTFT 取下界与批量完成时间的 max，因此不会把 aggregate MFU 当成单请求加速。
-- **decode 并发争用（MoE 模型）**：除逐层 roofline 中的 batch 权重/KV 读取、TP all-reduce 与 MoE all-to-all 项外，再乘一个相对 B=1 的附加争用因子：B=1/2/4/8/16 → `1 / 0.888 / 0.623 / 0.553 / 0.470`，中间在 log2(B) 上线性插值，>16 按每次翻倍 −0.20 外推。这条附加因子来自 LocalMaxxing 的 GLM-5.3 MoE 实测：该 benchmark 总吞吐随并发上升但次线性、每流 decode 随并发下降。稠密模型不套用这条 MoE 争用因子（因子=1），仍由原有逐层 roofline 的 batch/KV/通信项体现并发影响；Qwen3.8-27B 的稠密标定见下。该因子只改变 decode 每流速度与聚合能力，不改变 prefill 单流下界。
+- **chunk prefill，不再有并发 MFU 填充**：单流 MoE `η₁ = 0.0561`（GLM 实测锚点），稠密 `η₁ = 0.85`；多流参考平台 `η∞ = 0.45` 不再参与求解。每个 chunk 的算力时间与 TP all-reduce 时间相加，消息量 = `chunk × hidden bytes`；聚合 prefill 不乘 B，B 只进入 FIFO 排队。PP 稳态吞吐由最慢 stage 决定，首 token 另加 `(PP−1)×stage` 的流水填充，避免超长 PP 被当成零延迟。
+- **decode 并发成本区分模型与形态**：MoE 用实测争用因子 B=1/2/4/8/16 → `1 / 0.888 / 0.623 / 0.553 / 0.470`（来自 LocalMaxxing GLM-5.3 / vLLM 0.29）；稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计入显存腿，不再叠乘 MoE 曲线（因子=1）；稠密 PP 保留流水线气泡因子。该因子只改变 decode 速度与聚合能力，不改变 prefill 吞吐。
 - **prefill 注意力按因果平均上下文计**：命中率为 h 时平均看 `inLen × (1+h)/2`；冷启动（完全未命中）看 `inLen/2`；DSA 仍按 top-k。批内 P99 请求按完全未命中单算。
-- **P99 / P95 decode 干扰**：其他请求的 prefill 会插入当前请求 decode，停顿比例按 `rho × (1 − overlap) × (B−1)/B` 计；B=1 时不把自身 prefill 算作 decode 停顿。
-- **PP 流水填充率** = `B/(B+PP−1)`；PP 必须整除层数，层数不均按最重 stage 扣效率。
+- **decode 平均速度计入其他请求的 prefill 插空**：停顿比例按 `rho × (B−1)/B` 计（不再把 overlap 当免费重叠），平均 decode 与 P95/P99 峰值都扣；B=1 时不把自身 prefill 当停顿；PD 的 D 池物理隔离，不扣此项。P99 峰值另留 `stall × (1+1/B)` 的有限批次余量，封顶 0.90。
+- **PP**：PP 必须整除层数，层数不均按最重 stage 扣效率；chunked prefill 用稳态流水 + 首 token 填充；稠密 decode 保留 PP 并发成本，MoE 走统一争用曲线。
 - **KV 前缀命中**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`，只表示请求里已有多少历史 token；有效命中 = 历史前缀占比 × 数据仍在比例。每层保留窗口 = 层容量 ÷ 写入速率，再按场景的 7 档复用间隔表（1/5/15/60/360/1440 分钟及 >24 小时）的 CDF 得到数据仍在比例；表是条件分布假设，不是行业标准，可在 `REUSE_BUCKETS` 中替换。
 - **KV 分层**：G2 host 按每节点容量 × 节点数，实例私有；G2.5 RDMA 按每节点容量 × 节点数，集群共享；G4 按单设备容量 × 台数，集群共享。共享层容量不先除以实例数，读带宽按实例公平份额分。
 - **KV 读回**：单请求带宽 = `min(并行读者数 × 每读者带宽, 实例可用读带宽份额)`；读者数按 DPA 的 PP 级数或 TP attention 的 `PP × min(TP, kvh)` 计。下层读回时延 ≤ 重算时延则全部读回，> 2 倍则全部重算，中间按比例读回；读回与写入共享同一层带宽。
 
-## 实测校准（ai4090 · 2026-12）
+## 实测校准（2026-12）
 
-标定机：Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）。
+### GLM-5.3 FP8 / 8×H200 / vLLM 0.29
 
-| 指标 | 当前模型 | 实测 |
-|---|---|---|
-| 每 token KV | 全模型 32 KiB（TP2 每 rank 约 16 KiB） | 17.2 KiB/token/rank |
-| 冷启动 TTFT（56,000 tok） | 12.08 s | 12.1 s |
-| decode 单流 c1 | 89.4 tok/s | 86.5 tok/s |
-| decode 单流 c4 | 66.7 tok/s | 50.1 tok/s |
-| decode 单流 c8 | 49.8 tok/s | 41.6 tok/s |
-| decode 单流 c12 | 39.8 tok/s | 38.3 tok/s |
+来源：[LocalMaxxing GLM-5.3 benchmark](https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav)。页面启动是**纯 TP8**（无 DP attention）、`ctx=262144`、BF16 KV、`gpu-memory-utilization=0.88`、`dtype=bfloat16`、`speculative dflash=7`。回归工况取页面 decode 曲线同口径：FP8 权重、BF16 KV、8K 入 / 4K 出、历史前缀 0、HBM 8 卡，`tpForce=8,ppForce=1` 约束纯 TP8。
 
-低并发（c4/c8）偏差较大：实测受同批到达、逐波 KV 命中率衰减影响；模型给的是稳态近似。`η_prefill = 0.85`、`η_decode = 0.75`；decode 并发项在 B>1 时按上节附加争用因子下调。
+| decode 总吞吐 (tok/s) | B=1 | B=2 | B=4 | B=8 | B=16 |
+|---|---:|---:|---:|---:|---:|
+| 模型 | 164.2 | 284.2 | 389.6 | 661.6 | 1038.4 |
+| 页面实测 | 170.2 | 295.6 | 394.9 | 661.9 | 1056.5 |
+| 残差 | −3.5% | −3.9% | −1.3% | ≈0% | −1.7% |
 
-复现：GPU 选「RTX 4090 24GB（标定用）」、模型选「Qwen3.8-27B（标定用）」，单节点 2 卡、INT4、命中率 0，TP 覆盖填 2。
+- **decode 权重效率**：H200 `decodeEff=0.80`（其他卡默认 0.75）由这组曲线反推；这是硬件/引擎可达带宽效率，不是把 workload 整体乘一个拟合系数。旧 DPA 权重漏算复制导致 decode 被高估 13–27%，现在 DPA 的 attention 权重按每卡复制、普通 TP 才按 TP 切分；B=1 纯 TP8 权重 5.14 GB，DPA 权重 16.57 GB。
+- **prefill chunk 吞吐**：模型单流约 **9805 tok/s**（不随 B 变化）；页面单请求 prefill：8K 11,893、64K 10,673、262K 7,887 tok/s，残差分别约 −17.6% / −8.1% / +24.3%。长上下文的 DSA/indexer 扫描没有完全建模，这是 prefill 残差的主因；页面 warm TTFT 不含冷 prefill，所以不拿 warm TTFT 去拟合冷启动。
+- **容量边界**：8K BF16 KV 模型 20 槽（页面 c16 可行、c32 超限）；16K 10 槽（c8 可行、c16 超限）；32K 5 槽（c4 可行、c8 超限）；128K 1 槽（c1 可行）。64K 模型 3 槽而页面 c4 仍可行、251K 模型趋近 0 而页面 c1 可行，容量侧在长上下文边界偏保守，保留为已知误差。
+- **DPA 推荐**：页面同口径 hist0 下，纯 TP8 / TP8PP1 的 B8 达 SLA，`tpsQ≈82.6`；若设 TTFT SLA=1s、decode SLA=80，自动推荐为**纯 TP8 B1**，不再误选 DPA；给很松的 TTFT 时自动推荐会转向未实测的纯 TP `TP4×PP2`（B9，并发略高于纯 TP8），也不是 DPA。默认 coding 高前缀复用场景下，DPA 仍可能因更高的 HBM 前缀槽位/命中率被选中；这是缓存容量权衡，不是旧版对 DPA 权重和 decode 的低估。需要核对纯 TP 实测形态时请用 hist=0 页面工况。
+- **测试上限不进入模型**：报告里的 `--max-running-requests`、`--max-total-tokens` 只是跑测试的波次封顶；计算器仍按生产不限并发、按推荐形态求解。
 
-**prefill 单流锚点**：MoE `η₁ = 0.0561`，由 GLM-5.3 / 8×H200 / TP8 / FP8 权重 / 56K 全重算的实测 TTFT **5.6 s** 反推（计算器在该配置、固定 B=1 时给出 5.60 s）；稠密 `η₁ = 0.85`，decode 单流 `η_decode = 0.75`。多并发把 aggregate MFU 抬高，并不会使单条请求更快。
+### Qwen3.8-27B-INT4 / 4×4090
 
-**并发曲线依据（LocalMaxxing，GLM-5.3 / 8×H200 SXM 141GB / vLLM 0.29.0 / FP8 权重与 KV BF16，2026-12 页面）**：单请求 prefill 约 10–12k tok/s（8K/16K/32K/64K/128K/251K 分别为 11.9k/11.8k/11.3k/10.7k/9.6k/7.9k），与 56K 实测锚点同量级；decode 总吞吐（tok/s，括号内为对应每流）在 16K 上下文：B1 155.1（155.1）、B2 283.0（141.5）、B4 392.7（98.2）、B8 661.6（82.7）；8K 下 B16 为 1056.5（66.0），B32 以后 KV 容量超限。该页面是固定 duration decode、warm TTFT 不含 prefill，且与计算器的 TP attention/DPA、KV 精度、调度器不完全相同；上表附加争用因子已把实测每流降幅与本工具 roofline 的 B 相关降幅分开，只保留物理项之外的争用，不把它当作所有模型与硬件的精确常数。来源：[LocalMaxxing inference benchmarks](https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav)。
+报告与原始运行：[冷 prefill 报告](../tokpress_bench/report_cold_prefill_20261218.md)。工况为 prompt 56,000 / decode 700 / hist=0；启动 `mem-fraction-static=0.60`、`chunked-prefill-size=8192`、`kv-cache-dtype=fp8_e4m3`、`--max-mamba-cache-size=160`。每 running request 需要 5 个 mamba 槽（每 rank 每槽约 80.5 MB），对应模型每请求固定状态 5×156.88 MB。回归用 `nvBW=30 GB/s, memUtil=60, int4权重, fp8 KV, 5槽`。
+
+| 形态/并发 | 实测 TTFT 均值 / P95 | 模型 TTFT 均值 / P95 | 有效 decode tok/s（完成均值−TTFT） | 模型单流 decode |
+|---|---:|---:|---:|---:|
+| TP4 c1 | 11.77 / 11.77 s | 9.64 / 9.64 s | 125 | 149.6 |
+| TP4 c4 | 28.25 / 46.70 s | 24.09 / 38.55 s | 47.3 | 55.4 |
+| PP2 c1 | 7.64 / 7.64 s | 8.24 / 8.24 s | 66.7 | 81.7 |
+| PP2 c4 | 17.66 / 26.65 s | 19.02 / 29.80 s | 28.0 | 33.0 |
+| DP2/副本 B1（全局 c1） | 13.08 / 13.08 s | 14.37 / 14.37 s | 85.7 | 81.8 |
+| DP2/副本 B2（全局 c4） | 18.51 / 24.32 s | 21.56 / 28.75 s | 44.5 | 48.7 |
+
+- 以上六个 c1/c4 有效点 TTFT 均值/P95 残差在 ±18% 内，decode 单流相对有效速率在 ±22% 内；报告另有“单流 decode 速率”表（在 decode 窗口内计，不受全部排队影响），与完成均值−TTFT 推导的有效速率是不同口径，不混用。
+- c8/c16 的 TP4/PP 受测试启动 `max-running-requests=4` 的波次排队，DP c8/c16 也超过每副本 4 个有效运行位；这些点不能证明或否定生产理论 B8/B16，本次验证只采用 c1/c4 有效点。
+- TP4 的 c1 冷 prefill 与 decode 仍偏高约 18–20%（模型按固定带宽效率估计）；PP2/DP c1/c4 与 state 读写方向一致。`max-mamba-cache-size=160` 是测试启动容量上限，不写入计算器；模型以每请求 5 槽的物理需求计容量。
+
+### 旧 2×4090 标定锚点
+
+Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）：冷启动 TTFT（56,000 tok）模型 **14.22 s** 对实测 **13.08 s**（+8.7%）；prefill 单流约 **3938 tok/s**；decode 单流 B1 模型 **81.8 tok/s** 对实测 **86.5 tok/s**（−5.4%）。稠密 decode 不叠乘 MoE 争用曲线，`η_decode=0.75`、`η_prefill=0.85`；GDN state 每步读写和 TP/PP 复制关系已计入。
 
 ## 数据来源
 
 - **逐一核对的 HuggingFace 快照（2026-12-18）**：
 
-| 模型 | HuggingFace 仓库 | HF safetensors 逻辑总参数 | checkpoint 文件大小 | 计算器文本激活 |
-|---|---|---:|---:|---:|
-| Qwen3.8-2.4T-A95B | [Qwen/Qwen3.8-2.4T-A95B](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) | 2,446,182,725,504 | 4,892,365,787,113 B | 95.287866752B |
-| GLM-5.3 | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3/tree/ba32f8c19c8738e2c57c71798c601d477a7bf844) | 753,329,940,480 | 755,643,409,571 B | 41.081816832B |
-| GLM-5.3-Flash | [zai-org/GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash/tree/46a050bec13002ad29ee795c16e61cf4fa3c4a9c) | 321,323,031,390 | 328,345,862,285 B | 17.426254846B |
-| DeepSeek-V4.1-Flash-1017 | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/08c8657f02291e11b6f6b63e0e16014f8e749518) | 763,205,315,794 | 510,304,178,606 B | 16B（prefill 8B，技术报告） |
-| Qwen3.8-27B | [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0) | 27,781,427,952 | 55,563,118,992 B | 26.895998464B |
-| Kimi-K3.1-Pro | [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/tree/c51ef0766d2cef8b78c972f97710245f9866c939) | 2,780,110,363,392 | 1,561,352,937,446 B | 97.555813696B |
+| 模型 | HuggingFace 仓库 | HF safetensors 逻辑总参数 | HF 默认权重格式 | 实测张量字节（`metadata.total_size`） | checkpoint 文件大小（含 header/索引） | 计算器文本激活 |
+|---|---|---:|---|---:|---:|---:|
+| Qwen3.8-2.4T-A95B | [Qwen/Qwen3.8-2.4T-A95B](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) | 2,446,182,725,504 | 全量 BF16 | 4,892,365,451,008 B | 4,892,365,787,113 B | 95.287866752B |
+| GLM-5.3 | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3/tree/ba32f8c19c8738e2c57c71798c601d477a7bf844) | 753,329,940,480 | FP8 E4M3（block 128×128）+ BF16 非量化 | 755,617,140,416 B | 755,643,409,571 B | 41.081816832B |
+| GLM-5.3-Flash | [zai-org/GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash/tree/46a050bec13002ad29ee795c16e61cf4fa3c4a9c) | 321,323,031,390 | FP8 E4M3（block 128×128）+ BF16 非量化 | 328,326,771,576 B | 328,345,862,285 B | 17.426254846B |
+| DeepSeek-V4.1-Flash-1017 | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/08c8657f02291e11b6f6b63e0e16014f8e749518) | 763,205,315,794 | FP8 + FP4 打包专家（`expert_dtype=fp4`） | 510,286,023,000 B | 510,304,178,606 B | 16B（prefill 8B，技术报告） |
+| Qwen3.8-27B | [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0) | 27,781,427,952 | 全量 BF16 | 55,562,855,904 B | 55,563,118,992 B | 26.895998464B |
+| Kimi-K3.1-Pro | [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/tree/c51ef0766d2cef8b78c972f97710245f9866c939) | 2,780,110,363,392 | MXFP4 打包路由专家（group 32）+ BF16/F32 非专家 | 1,561,217,377,280 B | 1,561,352,937,446 B | 97.555813696B |
 
 文本激活由 HF 模型类在 meta device 上的模块参数求和（GLM-5.3-Flash 用 `Glm5NextModel`，Kimi 用 safetensors 头验证 latent-MoE 形状）；`attnParams` 同样按模块求和，避免旧版只数 16 层 GQA / 11 层 MLA 而漏掉 GDN、KDA 与 indexer。
 - 总/激活参数：逐一读取 HuggingFace 的 `config.json`、`model.safetensors.index.json`/safetensors 头与权重总量（2026-12-18）。总参数为 HF checkpoint 全部逻辑参数；激活参数按文本主干每 token 实际参与的权重求和，含 embedding + lm_head，再扣除它们得到 prefill 激活参数。视觉塔、MTP/草稿权重不计入文本激活；DSV4.1 的 `active=16B`（prefill 8B）仍采用技术报告口径，HF 总参数含 Engram 与 Draft/MTP。
 - 模型表内 `attnParams` 是该模型全部注意力模块权重（含线性注意力 GDN/KDA、DSA indexer），`expertParams` 只含可被 EP 切分的 routed experts；shared experts 留在其他权重中，避免 EP 复制时误把它们当切分项。
 - 已核实的关键值：Qwen3.8-2.4T-A95B 总 2.446T / 激活 95.29B；GLM-5.3 总 753.33B（含 MTP，主干 743.38B）/ 激活 41.08B；GLM-5.3-Flash 总 321.32B / 文本激活 17.43B；DeepSeek-V4.1-Flash-1017 总 763.21B / 原生权重 510.30GB / 激活 16B；Qwen3.8-27B 总 27.78B / 文本激活 26.90B；Kimi-K3.1-Pro 总 2.780T / 文本激活 97.56B（模型卡 104B 为含多模态口径）。
-- DSV4.1 在 FP8 选项下按原生混合精度计权重字节：expert 为 FP4 打包、Engram 为 FP8，页面显示 510.30GB；其他精度仍按 `total × B/参数` 的均匀量化近似。
+- **默认权重精度来自 HuggingFace checkpoint，不再一律按 BF16**：`MODELS` 每个模型有 `defaultWq`/`weightBytes`/`nativeLabel`，切换模型时 UI 自动选默认精度；用户仍可手动改成其他精度。默认值来自各仓库 `config.json` 的 `quantization_config` 与 safetensors 头，`config.dtype=bfloat16` 只是计算 dtype，不能把这个字段当成实际权重存储类型。
+  - Qwen3.8-2.4T / Qwen3.8-27B：safetensors 全是 BF16，默认 `bf16`；张量字节分别为 4,892,365,451,008 B / 55,562,855,904 B，与参数 × 2 一致。
+  - GLM-5.3：`quant_method=fp8`、`fmt=e4m3`、`activation_scheme=dynamic`、`weight_block_size=[128,128]`；实际张量约 751.226B 个 FP8 元素 + 2.104B 个 BF16 元素 + F32 scale，默认 `fp8`，`metadata.total_size=755,617,140,416 B`。GLM-5.3-Flash 同为默认 FP8（314.397B F8 + 6.926B BF16 + F32 scale），张量 328,326,771,576 B。两者在激活权重中分别按 `activeBytes=43,108,245,504 B`、`23,729,718,782 B` 计（按 safetensors 头中文本主干的 BF16/F8 权重折算，不计 GLM-5.3 的 layer 78 MTP 草稿层与 Flash 的视觉塔/MTP）；attention 权重存储字节分别为 `attnBytes=13,076,073,024 B`、`11,008,841,728 B`。
+  - DeepSeek-V4.1-Flash-1017：`quant_method=fp8`、`expert_dtype=fp4`、`weight_block_size=[32,32]`、`scale_fmt=ue8m0`；专家按 FP4 打包，默认 `fp8` 选项使用原生混合字节 510,286,023,000 B（不是 763B 参数 × 1B）。
+  - Kimi-K3.1-Pro：text config 的 `compressed-tensors/mxfp4-pack-quantized`，group_size=32；U8 路由专家共 2.722T 逻辑参数，存储为 0.5 B/参数 + 1 B/32 参数 scale = 0.53125 B/参数，即 1,446,456,066,048 B；其余 BF16/F32 为 114,761,311,232 B，总计 1,561,217,377,280 B。默认 `fp4` 选项使用原生字节，激活权重 123,700,456,064 B、attention 权重 56,770,374,272 B。
+- 非默认精度仍按 `total × B/参数` 的均匀量化近似（例如把 GLM FP8 仓库手动切到 BF16 是按均匀 BF16 估算，而非仓库实际文件）；`weightBytes` 取 safetensors index 的 `metadata.total_size`（张量数据字节），checkpoint 文件大小还含 header、scale/index 等文件开销。
 - KV 结构：各模型 `config.json`（MLA 取 `kv_lora_rank + qk_rope_head_dim`；GQA 取 `2 × kv_heads × head_dim`；线性注意力按每请求固定状态计入；DSA 按 `index_topk` 收窄注意力窗口）。
 - GPU 算力：厂商公开**稠密**值（稀疏值 ÷2）。
 - 海光 S2000 为未发布参考值：FP4 2.66 PF / FP8 1.33 PF / BF16 0.665 PF / 144 GB / 3.4 TB/s。
@@ -126,7 +156,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 
 - 一体化与 PD 的并发都受 HBM 槽位约束；PD 的 D 池排队等待时间未计入 TTFT。混合 P 池的有效命中按主 P 形态估算，未做池级拆分。固定并发观察目前仅支持一体化形态；当前推荐/指定为 PD 时输入并发数会明确报错并提示切回不分离。
 - decode 单流是逐层 roofline + 通信的估计，高度稀疏 MoE 的真实值波动较大。
-- **并发效率曲线是模型近似**：prefill 的 η₁/η∞ 是 MoE 与稠密两类锚点，decode 附加争用来自单一 GLM-5.3/H200/vLLM 基准族；换模型、换引擎、换 KV 精度、换并行策略或不同调度器会改变真实争用。模型没有建模每个模型的动态路由、专家负载不均、kernel launch、CPU 调度与网络抖动；η 与曲线因子是实测反推/拟合常数，不能当作物理 MFU 上界。它只适用于同量级对照，不可外推为通用性能保证。固定并发输入的是**每实例** B，不是整个集群的总并发用户数。
+- **并发与性能是模型近似**：prefill 按 chunk 算力+TP 通信并 FIFO 排队，decode 的 MoE 争用曲线来自单一 GLM-5.3/H200/vLLM 基准族；换模型、换引擎、换 KV 精度、换并行策略或调度器会改变真实争用。模型未覆盖动态路由、专家负载不均、kernel launch、CPU 调度、网络抖动、长上下文 DSA/indexer 扫描（262K prefill 残差约 +24%）；H200 `decodeEff=0.80` 和 4090 `η_decode=0.75` 是实测反推的可达带宽效率，不能当作通用物理 MFU 上界。GDN 5 槽、容量边界在 64K/251K 的 1 槽级偏差见校准节。固定并发输入的是**每实例** B，不是整个集群的总并发用户数。
 - KV 命中视为 HBM 直接命中或下层读回；替换策略按「容量 ÷ 写入速率」的保留窗口近似，KV 写入量按未命中历史 + 新增（+ D 输出）计，未做跨请求去重。
 - SSD 寿命按 **DWPD × 5 年**额定写入量折算（DWPD 1 = 每天写满盘 1 次、额定 5 年）；实际日写入量超过额定值时按比例缩短。页面的“SSD 目标寿命”只作判定基准，不改变额定写入量。
 - 输入长度超过模型 `ctx` 时不会强行截断，结果仅作外推参考。

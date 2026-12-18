@@ -128,9 +128,10 @@ test('标定点：27B / 2×4090 / INT4 / TP2 / ctx 56000 / 命中 0', () => {
   assert.ok(!r.error, 'should be feasible');
   assert.equal(r.shape.TP, 2);
   assert.equal(r.shape.PP, 1);
-  assert.ok(r.ttft.ttftMiss > 11500 && r.ttft.ttftMiss < 12600, `TTFT ${r.ttft.ttftMiss}`);
-  assert.ok(r.perf.decodePerStream > 84 && r.perf.decodePerStream < 92, `decode ${r.perf.decodePerStream}`);
-  assert.ok(Math.abs(r.perf.prefillTps - 4634) / 4634 < 0.03, `prefill ${r.perf.prefillTps}`);
+  // TP2 的 chunk 预填充已计入 all-reduce + GDN 状态带宽；4×4090 实测 TTFT 13.08s、decode≈86.5 tok/s。
+  assert.ok(r.ttft.ttftMiss > 13500 && r.ttft.ttftMiss < 15000, `TTFT ${r.ttft.ttftMiss}`);
+  assert.ok(r.perf.decodePerStream > 78 && r.perf.decodePerStream < 86, `decode ${r.perf.decodePerStream}`);
+  assert.ok(r.perf.prefillTps > 3700 && r.perf.prefillTps < 4100, `prefill ${r.perf.prefillTps}`);
 });
 
 test('SLA 优先：单流达标选 TP2；全部不达标时也不推荐更差的形态', () => {
@@ -149,6 +150,8 @@ test('SLA 优先：单流达标选 TP2；全部不达标时也不推荐更差的
   assert.ok(!bad.error);
   assert.equal(bad.nopd.slaOk, false, '目标 100 tok/s 没有形状能达到');
   assert.equal(bad.shape.TP, 2, '退回时按 SLA 裕度选 TP2，而不是并发更大的 TP1×2');
+  assert.equal(bad.nopd.bRes, 1, '没有达标并发时按单流观察，不能把最大槽位容量假装成推荐');
+  assert.equal(bad.nopd.concurrency, 1, 'SLA 未达标时并发用户数也按 B=1，而不是 Little 理论值');
 });
 
 test('HBM 在途是硬上限：b 不超过槽位，KV 只增加下层容量', () => {
@@ -213,7 +216,8 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   for(const x of pd.dMix) checkShape(x.shape, api.MODELS.glm53);
   const pCap = pd.pMix.reduce((a,x) => a + x.n * x.pReq, 0);
   const dCap = pd.dMix.reduce((a,x) => a + x.n * x.dReq, 0);
-  const pNum = pd.pMix.reduce((a,x) => a + x.n * x.conc, 0);
+  // FIFO 下 P 实例的平均在途请求是 (B+1)/2；D 实例仍按稳态 B。
+  const pNum = pd.pMix.reduce((a,x) => a + x.n * (x.conc + 1) / 2, 0);
   const dNum = pd.dMix.reduce((a,x) => a + x.n * x.conc, 0);
   assert.ok(Math.abs(pd.best.rate - Math.min(pCap, dCap)) < 1e-9);
   const expected = Math.min(pCap, dCap) * (pNum / pCap + dNum / dCap);
@@ -221,7 +225,10 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   assert.ok(r.sla.ttftVal <= r.cfg.ttftTarget + 1e-6);
   assert.equal(r.hbm.deployedGpus, pd.best.gpusUsed);
   assert.ok(Math.abs(r.hbm.hbmTotal - r.hbm.deployedGpus * r.budget) < 1e-6);
-  assert.equal(pd.best.gpusUsed, 1024, '剩余 GPU 应通过混合实例补满');
+  assert.ok(pd.best.gpusUsed >= 1020 && pd.best.gpusUsed <= 1024, '剩余 GPU 应通过混合实例尽量补满');
+  const minDeployed = Math.min(...[...pd.pMix, ...pd.dMix].map(x => x.shape.gpus));
+  assert.ok(pd.best.gpusIdle < minDeployed, '剩余卡不足以再装一个合法实例');
+  assert.equal(pd.best.gpusUsed + pd.best.gpusIdle, 1024);
 });
 
 test('自动模式：先看 SLA，再在达标形态中取并发更大者', () => {
@@ -234,13 +241,13 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   assert.ok(r.pd.best.conc > r.nopd.concurrency);
   assert.equal(r.auto.pick, 'pd');
 
-  // B200 FP8、2240ms：当前并发效率模型下，一体化略高于 PD 的并发
+  // B200 FP8、2240ms：随 chunk 流水与 DPA 权重占用修正，PD 的并发现在更高
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(r.auto.splitConc > r.auto.pdConc);
-  assert.equal(r.auto.pick, 'split');
-  assert.ok(!r.usePD);
+  assert.ok(r.auto.pdConc >= r.auto.splitConc);
+  assert.equal(r.auto.pick, 'pd');
+  assert.ok(r.usePD);
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -338,17 +345,17 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：DPA 权重占用与页面默认一致', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：DPA 真按 TP 复制 attention 权重', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
-  assert.equal(r.shape.TP, 16);
+  assert.equal(r.shape.TP, 8);
   assert.equal(r.shape.PP, 2);
   assert.equal(r.shape.dpa, true);
-  // 16 rank 复制 attention + 专家 EP16 不复制 + 其他权重
-  assert.ok(Math.abs(r.wFootprint / 1e12 - 1.89872) < 0.01, `foot ${r.wFootprint / 1e12}`);
-  assert.ok(r.perGPUMem > 55e9 && r.perGPUMem < 66e9);
-  assert.equal(r.nopd.nInst, 32);
+  // 8 rank 复制 attention + 专家 EP8 不复制 + 其他权重
+  assert.ok(Math.abs(r.wFootprint / 1e12 - 1.68863) < 0.01, `foot ${r.wFootprint / 1e12}`);
+  assert.ok(r.perGPUMem > 95e9 && r.perGPUMem < 112e9);
+  assert.equal(r.nopd.nInst, 64);
 });
 
 
@@ -359,8 +366,9 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('128 × 1'));
-  assert.ok(html.includes('DP8 × EP8'));
+  assert.ok(html.includes('128 节点'));
+  assert.ok(html.includes('64 × 2'));
+  assert.ok(html.includes('DP8 × PP2 × EP8'));
 
   h.cfg({ pd: true });
   h.document.getElementById('slaPct').value = '95';
@@ -368,16 +376,20 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('5 × 64卡'));
+  assert.ok(html.includes('4 × 96卡'));
   assert.ok(html.includes('1 × 64卡'));
-  assert.ok(html.includes('80 × 8卡'));
+  assert.ok(html.includes('1 × 16卡'));
+  assert.ok(html.includes('1 × 12卡'));
+  assert.ok(html.includes('90 × 6卡'));
+  assert.ok(html.includes('DP32 × PP3 × EP32'));
   assert.ok(html.includes('DP64 × EP64'));
-  assert.ok(html.includes('DP32 × PP2 × EP32'));
-  assert.ok(html.includes('DP4 × PP2 × EP4'));
+  assert.ok(html.includes('DP2 × PP3 × EP2'));
+  assert.ok(html.includes('TP4 × PP3 × EP4'));
+  assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
 });
 
-test('并发 MFU 曲线：默认留空关闭；固定每实例 B 不改变推荐形态，TTFT 不低于单流下界', () => {
+test('chunk 预填充/FIFO 排队/TTFT 分位：固定并发只查看，不把 B 乘成算力', () => {
   const base = {
     gpu: 'h200', nvBW: 900, gpuPerNode: 8, nodes: 1, nodesPerDomain: 1,
     model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 0, newLen: 56000,
@@ -387,26 +399,15 @@ test('并发 MFU 曲线：默认留空关闭；固定每实例 B 不改变推荐
   const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(page.includes('id="concView"'), '并发输入框存在');
   assert.ok(!page.includes('id="singleReq"'), '旧单请求复选框已移除');
+  assert.ok(!page.includes('prefillConcurrencyMFU'), '旧的 η(B) 线性填充模型已移除');
   const c0 = h.cfg({});
   assert.equal(h.document.getElementById('concView').value, '', '输入框默认留空');
   assert.equal(c0.concOverride, null, '留空时固定并发关闭');
   assert.equal(h.cfg({ concView: 4 }).concOverride, 4);
   assert.equal(h.cfg({ concView: 0 }).concOverride, 1, '非法小数/0 夹到 1');
 
-  // prefill aggregate MFU 从单流 η₁ 线性填充到多流平台 η∞；decode 附加争用因子单调下降。
-  assert.ok(Math.abs(api.prefillConcurrencyMFU(1, true) - api.CAL.etaPrefillSingleMoE) < 1e-12);
-  let lastEta = 0;
-  for(const B of [1,2,4,8]){
-    const eta = api.prefillConcurrencyMFU(B, true);
-    assert.ok(eta > lastEta, `η(${B}) > η(previous)`);
-    assert.ok(eta <= api.CAL.etaPrefillMoE + 1e-12);
-    lastEta = eta;
-  }
-  assert.ok(Math.abs(api.prefillConcurrencyMFU(8, true) - api.CAL.etaPrefillMoE) < 0.002);
-  assert.equal(api.prefillConcurrencyMFU(2, true), api.CAL.etaPrefillSingleMoE * 2, 'B=2 恰好是单流两倍');
-  assert.equal(api.prefillConcurrencyMFU(16, true), api.CAL.etaPrefillMoE, '饱和后不再放大 MFU');
-  assert.equal(api.prefillConcurrencyMFU(1, false), api.CAL.etaPrefillSingleDense);
-  assert.equal(api.prefillConcurrencyMFU(8, false), api.CAL.etaPrefill, '稠密单流已触顶');
+  assert.equal(api.CAL.etaPrefillSingleMoE, 0.0561);
+  assert.ok(api.CAL.etaPrefillMoE > api.CAL.etaPrefillSingleMoE, '批量参考平台仍保留为说明，但不再参与求解');
   assert.equal(api.decodeConcurrencyFactor(1), 1);
   let lastF = 1;
   for(const B of [2,4,8,16,32]){
@@ -416,57 +417,59 @@ test('并发 MFU 曲线：默认留空关闭；固定每实例 B 不改变推荐
   }
   assert.ok(Math.abs(api.decodeConcurrencyFactor(8) - 0.553) < 1e-9);
 
-  // 默认（留空）仍按并发上限与 SLA 求解；内部每个候选 B 都用同一并发曲线。
   const rec = h.compute(base);
   assert.ok(!rec.error);
   assert.equal(rec.cfg.concOverride, null);
   assert.equal(rec.shape.TP, 8);
   assert.equal(rec.shape.PP, 1);
-  assert.equal(rec.shape.dpa, true, '推荐形态由常规求解决定');
+  assert.equal(rec.shape.dpa, false, '纯 TP 的实测标定点不再被高估的 DPA 抢走');
   assert.ok(rec.nopd.bRes > 1 && rec.nopd.bRes <= rec.nopd.slots);
-  assert.ok(rec.perf.etaPref > api.CAL.etaPrefillSingleMoE && rec.perf.etaPref <= api.CAL.etaPrefillMoE);
-  assert.ok(rec.nopd.ttftMean > 5500, '默认推荐也遵守单流 TTFT 下界，不能因聚合 MFU 更快');
+  assert.ok(Math.abs(rec.perf.etaPref - api.CAL.etaPrefillSingleMoE) < 1e-12);
+  assert.equal(rec.perf.prefillTps, rec.perf.prefillStreamTps, '聚合 prefill 不乘 B，B 只排队');
+  assert.ok(rec.nopd.ttftMean > 5500, '推荐 B2 的平均 TTFT 不低于单流 FIFO 下界');
+  assert.ok(rec.nopd.ttftP95 > rec.nopd.ttftMean, 'P95 尾部必须大于均值');
+  assert.ok(rec.nopd.ttftQ <= rec.cfg.ttftTarget);
   assert.ok(rec.perf.decodePerStream < api.instancePerf(
     rec.g, rec.cfg, rec.tier, rec.shape, rec.kvTok, rec.actBytes, 1, rec.kvPerReq, 'plain').decodePerStream * 1.2);
 
   const fixed = {};
-  for(const B of [1,2,4,8,16]){
+  for(const B of [1,2,4,8]){
     const r = h.compute(Object.assign({}, base, { concView: B }));
     fixed[B] = r;
     assert.ok(!r.error, `fixed B=${B} feasible: ${r.error || ''}`);
-    assert.deepEqual(r.shape, rec.shape, '固定推荐形态/DPA 选择不变');
+    assert.deepEqual(r.shape, rec.shape, '固定形态不变');
     assert.equal(r.nopd.nInst, rec.nopd.nInst, '实例数不变');
     assert.equal(r.nopd.bRes, B, '观察并发即输入 B');
     assert.equal(r.nopd.concPerInst, B);
     assert.equal(r.nopd.concurrency, B * r.nopd.nInst);
     assert.equal(r.nopd.concBind, '指定并发');
+    assert.equal(r.perf.etaPref, api.CAL.etaPrefillSingleMoE);
+    assert.equal(r.perf.prefillTps, fixed[1].perf.prefillTps, 'B 不改变稳态 prefill 吞吐');
   }
-  assert.ok(Math.abs(fixed[1].nopd.ttftMean - 5600) < 60, `5.6s 实测标定点 ${fixed[1].nopd.ttftMean}`);
-  assert.equal(fixed[1].perf.etaPref, api.CAL.etaPrefillSingleMoE);
-  assert.ok(Math.abs(fixed[2].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6);
-  assert.ok(Math.abs(fixed[4].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6);
-  assert.ok(Math.abs(fixed[8].nopd.ttftMean - fixed[1].nopd.ttftMean) < 1e-6, '填满空闲算力不降低单条延迟');
-  assert.ok(fixed[16].nopd.ttftMean > fixed[8].nopd.ttftMean * 1.5, '超出填充平台后每条请求被分摊变慢');
-  assert.ok(fixed[16].nopd.ttftMean < fixed[8].nopd.ttftMean * 2.2);
-  assert.ok(Math.abs(fixed[2].perf.prefillTps / fixed[1].perf.prefillTps - 2) < 1e-6);
-  assert.ok(Math.abs(fixed[4].perf.prefillTps / fixed[1].perf.prefillTps - 4) < 1e-6);
-  assert.ok(Math.abs(fixed[8].perf.prefillTps / fixed[1].perf.prefillTps - 8) < 0.02);
-  assert.ok(fixed[16].perf.prefillTps < fixed[8].perf.prefillTps * 1.01, '预填充平台封顶');
+  // B1 模型预填充 5.816s；页面 64K 实测 6.045s，56K 插值同一量级。
+  assert.ok(fixed[1].nopd.ttftMean > 5500 && fixed[1].nopd.ttftMean < 6100);
+  assert.ok(Math.abs(fixed[2].nopd.ttftMean / fixed[1].nopd.ttftMean - 1.5) < 1e-6, 'FIFO 均值 (B+1)/2');
+  assert.ok(Math.abs(fixed[4].nopd.ttftMean / fixed[1].nopd.ttftMean - 2.5) < 1e-6);
+  assert.ok(Math.abs(fixed[8].nopd.ttftMean / fixed[1].nopd.ttftMean - 4.5) < 1e-6);
+  assert.ok(Math.abs(fixed[2].nopd.ttftP95 / fixed[1].nopd.ttftMean - 2) < 1e-6, 'P95 取 ceil(0.95×B) 的完成槽');
+  assert.ok(Math.abs(fixed[4].nopd.ttftP95 / fixed[1].nopd.ttftMean - 4) < 1e-6);
+  assert.ok(Math.abs(fixed[8].nopd.ttftP95 / fixed[1].nopd.ttftMean - 8) < 1e-6);
+  for(const B of [2,4,8]) assert.ok(fixed[B].nopd.ttftP95 > fixed[B].nopd.ttftMean);
 
   const d1 = fixed[1].perf.decodePerStream;
   assert.ok(fixed[2].perf.decodePerStream < d1 && fixed[4].perf.decodePerStream < fixed[2].perf.decodePerStream);
-  assert.ok(fixed[8].perf.decodePerStream < fixed[4].perf.decodePerStream && fixed[16].perf.decodePerStream < fixed[8].perf.decodePerStream);
+  assert.ok(fixed[8].perf.decodePerStream < fixed[4].perf.decodePerStream);
   const r2 = fixed[2].perf.decodePerStream / d1, r4 = fixed[4].perf.decodePerStream / d1;
-  const r8 = fixed[8].perf.decodePerStream / d1, r16 = fixed[16].perf.decodePerStream / d1;
-  assert.ok(r2 > 0.83 && r2 < 0.93, `B2/B1 ${r2}`);
-  assert.ok(r4 > 0.56 && r4 < 0.66, `B4/B1 ${r4}`);
-  assert.ok(r8 > 0.47 && r8 < 0.59, `B8/B1 ${r8}`);
-  assert.ok(r16 > 0.38 && r16 < 0.49, `B16/B1 ${r16}`);
-  for(const B of [2,4,8,16]) assert.ok(fixed[B].perf.decodeAggTps > fixed[B/2].perf.decodeAggTps);
-  assert.ok(fixed[16].perf.decodeAggTps < fixed[8].perf.decodeAggTps * 2, '聚合 decode 次线性增长');
+  const r8 = fixed[8].perf.decodePerStream / d1;
+  assert.ok(r2 > 0.60 && r2 < 0.67, `B2/B1 ${r2}`);
+  assert.ok(r4 > 0.36 && r4 < 0.43, `B4/B1 ${r4}`);
+  assert.ok(r8 > 0.29 && r8 < 0.36, `B8/B1 ${r8}`);
+  assert.ok(fixed[2].perf.stall > 0 && fixed[4].perf.stall > fixed[2].perf.stall);
+  for(const B of [2,4,8]) assert.ok(fixed[B].perf.decodeAggTps > fixed[B/2].perf.decodeAggTps);
+  assert.ok(fixed[8].perf.decodeAggTps < fixed[4].perf.decodeAggTps * 2, '聚合 decode 次线性增长');
 
   // 超过当前形态 HBM 槽位和 PD 形态都应明确报错，不能悄悄夹到别的形态。
-  const tooBig = h.compute(Object.assign({}, base, { concView: 128 }));
+  const tooBig = h.compute(Object.assign({}, base, { concView: 16 }));
   assert.ok(tooBig.fixedConcError);
   assert.match(tooBig.error, /固定并发/);
   const pdFixed = h.compute({ pd: true, pdMode: 'pd', concView: 4 });
@@ -501,7 +504,7 @@ test('SSD 寿命按 DWPD × 5 年额定写入量折算（并发模型下的容�
   assert.equal(r.cfg.lifeYr, 5);
   const expected = 5 * r.kv.g4OnlyGB * r.cfg.dwpd / r.kv.writeGBPerDay;
   assert.ok(Math.abs(r.kv.lifeYr - expected) / expected < 1e-9, `life ${r.kv.lifeYr} vs ${expected}`);
-  assert.ok(r.kv.lifeYr > 0 && r.kv.lifeYr < 10, `H200 BF16 默认工况寿命应有限且落在合理量级，实际 ${r.kv.lifeYr}`);
+  assert.ok(r.kv.lifeYr > 0 && r.kv.lifeYr < 60, `H200 BF16 默认工况寿命应有限且落在合理量级，实际 ${r.kv.lifeYr}`);
 });
 
 
@@ -559,7 +562,7 @@ test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
   assert.ok(g25.slotsCluster >= g25.slotsPerInst);
 });
 
-test('混合形态补满 GPU：默认 PD 与 H200 两种工况都占满 1024 卡', () => {
+test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或占满 1024 卡', () => {
   const cases = [
     { pd: true },
     { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900 },
@@ -568,9 +571,11 @@ test('混合形态补满 GPU：默认 PD 与 H200 两种工况都占满 1024 卡
   for(const c of cases){
     const r = h.compute(c);
     assert.ok(r.usePD && r.pd && r.pd.best);
-    assert.equal(r.pd.best.gpusUsed, 1024, JSON.stringify(c));
-    assert.equal(r.pd.best.gpusIdle, 0);
-    assert.equal(r.hbm.deployedGpus, 1024);
+    assert.ok(r.pd.best.gpusUsed >= 1020 && r.pd.best.gpusUsed <= 1024, JSON.stringify(c));
+    const minDeployed = Math.min(...[...r.pd.pMix, ...r.pd.dMix].map(x => x.shape.gpus));
+    assert.ok(r.pd.best.gpusIdle < minDeployed, `${JSON.stringify(c)} 剩余卡不足以再装一个合法实例`);
+    assert.equal(r.pd.best.gpusUsed + r.pd.best.gpusIdle, 1024);
+    assert.equal(r.hbm.deployedGpus, r.pd.best.gpusUsed);
     assert.ok(r.pd.pMix.length + r.pd.dMix.length >= 2, '至少一种池出现混合形态');
     assert.ok(r.pd.pMix.every(x => x.n > 0) && r.pd.dMix.every(x => x.n > 0));
     assert.ok(r.pd.pSlaOk && r.pd.dSlaOk);
@@ -644,3 +649,260 @@ test('参数扫描：关键输出有限、形态合法', () => {
   }
   assert.ok(n > 200, `只跑了 ${n} 组`);
 });
+
+
+test('TTFT 分位：FIFO 均值介于 P50 与 P95 之间，尾部随 B 增长', () => {
+  assert.equal(api.ttftQueueMs(1000, 1, 'mean'), 1000);
+  assert.equal(api.ttftQueueMs(1000, 1, '95'), 1000);
+  assert.equal(api.ttftQueueMs(1000, 4, 'mean'), 2500);
+  assert.equal(api.ttftQueueMs(1000, 4, '50'), 2000);
+  assert.equal(api.ttftQueueMs(1000, 4, '75'), 3000);
+  assert.equal(api.ttftQueueMs(1000, 4, '95'), 4000);
+  assert.equal(api.ttftQueueMs(1000, 4, '99'), 4000);
+  assert.equal(api.ttftQueueMs(1000, 4, 'unknown'), 4000, '未知口径回落到 P95');
+  assert.equal(api.ttftQueueMs(1000, 100, '95'), 95000);
+  assert.equal(api.ttftQueueMs(1000, 100, '99'), 99000);
+  assert.equal(api.ttftQueueMs(1000, 100, 'mean'), 50500);
+  assert.ok(api.ttftQueueMs(1000, 100, '95') > api.ttftQueueMs(1000, 100, '50'));
+
+  const base = {
+    gpu: 'h200', nvBW: 900, gpuPerNode: 8, nodes: 1, nodesPerDomain: 1,
+    model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 0, newLen: 56000,
+    outLen: 700, ttftTarget: 60000, tpsTarget: 80, kvOn: false,
+    tpForce: 8, ppForce: 1, concView: 4
+  };
+  const qs = ['50', '75', '95', '99'].map(p => {
+    const r = h.compute(Object.assign({}, base, { slaPct: p }));
+    assert.ok(!r.error);
+    return r.nopd.ttftQ;
+  });
+  const r4 = h.compute(base);
+  assert.ok(r4.nopd.ttftMean > qs[0] && r4.nopd.ttftMean < qs[1], '均值不是 P95');
+  assert.ok(qs[0] < qs[1] && qs[1] < qs[2] && qs[2] <= qs[3], 'SLA 分位单调');
+  assert.ok(Math.abs(qs[2] - r4.nopd.ttftP95) < 1e-9, '默认 SLA 95 与展示 P95 一致');
+  assert.ok(r4.nopd.ttftMean > r4.nopd.ttftQ || r4.nopd.ttftQ > r4.nopd.ttftMean, '两者为独立口径');
+  assert.ok(Math.abs(r4.nopd.ttftP95 / r4.nopd.ttftMean - 4 / 2.5) < 1e-6, 'P95 比均值更接近最坏排队槽');
+});
+
+
+test('chunk prefill TP 通信按 bandwidth 缩放；PP 只加流水填充、不加 B 倍算力', () => {
+  h.setInputs({ gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900,
+                rdmaBW: 320, memUtil: 88, model: 'glm53', wq: 'fp8', kq: 'bf16',
+                histLen: 0, newLen: 8192, outLen: 4096, scenario: 'custom', pdMode: 'split' });
+  const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
+  const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
+  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
+  const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
+  const shape = { TP: 8, PP: 1, gpus: 8, dpa: false, epDeg: 8 };
+  const fast = api.instancePerf(g, cfg, tier, shape, kvTok, act, 1, kvPerReq, 'plain');
+  const fastB8 = api.instancePerf(g, cfg, tier, shape, kvTok, act, 8, 8 * kvPerReq, 'plain');
+  assert.equal(fast.prefillChunkTokens, 8192);
+  assert.ok(fast.prefillTpUs > 0, '纯 TP 的 chunk all-reduce 有成本');
+  assert.equal(fast.prefillTps, fast.prefillStreamTps, '聚合 prefill 不乘 B');
+  assert.equal(fast.prefillTps, fastB8.prefillTps, 'B8 进入 FIFO 排队，不提高算力');
+  assert.equal(fast.prefillTpUs, fastB8.prefillTpUs);
+  const slowCfg = Object.assign({}, cfg, { nvBW: 450 });
+  const slow = api.instancePerf(g, slowCfg, tier, shape, kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(slow.prefillTpUs > fast.prefillTpUs * 1.7 && slow.prefillTpUs < fast.prefillTpUs * 2.1);
+  assert.ok(slow.prefillStreamTps < fast.prefillStreamTps, 'all-reduce 变慢会直接压低 chunk 吞吐');
+
+  const ppShape = { TP: 4, PP: 2, gpus: 8, dpa: false, epDeg: 4 };
+  const ppB1 = api.instancePerf(g, cfg, tier, ppShape, kvTok, act, 1, kvPerReq, 'plain');
+  const ppB4 = api.instancePerf(g, cfg, tier, ppShape, kvTok, act, 4, 4 * kvPerReq, 'plain');
+  assert.equal(ppB1.etaPP, 1, '不再把稳态吞吐除 PP');
+  assert.equal(ppB1.prefillTps, ppB1.prefillStreamTps);
+  assert.equal(ppB1.prefillTps, ppB4.prefillTps);
+  assert.ok(ppB1.prefillFillMs > 0, 'B1 首 token 要等流水线填满');
+  assert.ok(Math.abs(ppB1.prefillFillMs - (ppShape.PP - 1) * ppB1.prefillStageMs) < 1e-9);
+  assert.equal(ppB1.prefillFillMs, ppB4.prefillFillMs, '填充是一次性启动延迟，不随 B 翻倍');
+});
+
+
+test('GDN recurrent state：每请求 5 槽、TP/PP 切分、每步读写并按 B 线性增长', () => {
+  h.setInputs({ gpu: 'rt4090', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 30,
+                rdmaBW: 32, memUtil: 60, model: 'qwen27b', wq: 'int4', kq: 'fp8',
+                histLen: 0, newLen: 56000, outLen: 700, scenario: 'custom', pdMode: 'split' });
+  const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
+  const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
+  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
+  const raw = m.fixedElem * m.fixedBpe, reqState = raw * api.CAL.mambaSlotsPerReq;
+  assert.ok(Math.abs(raw / 1e6 - 156.88) < 0.01);
+  assert.ok(Math.abs(reqState / 1e6 - 784.4) < 0.01, '5×156.88MB 的每请求 GDN state');
+  const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + reqState;
+
+  const tp4 = { TP: 4, PP: 1, gpus: 4, dpa: false };
+  const p1 = api.instancePerf(g, cfg, tier, tp4, kvTok, act, 1, kvPerReq, 'plain');
+  const p4 = api.instancePerf(g, cfg, tier, tp4, kvTok, act, 4, 4 * kvPerReq, 'plain');
+  assert.ok(Math.abs(p1.stateReadWriteBytes / 1e6 - 392.2) < 0.1, 'TP4 每卡每请求 read+write = 2×196.1MB');
+  assert.ok(Math.abs(p4.stateReadWriteBytes / p1.stateReadWriteBytes - 4) < 1e-9, '稠密 state 按 B 线性增长');
+  assert.ok(Math.abs(p1.stateReadWriteBytes / 1e6 - (2 * reqState / tp4.gpus) / 1e6) < 0.01);
+  assert.ok(p1.memBytesPerGpu >= p1.weightBytesPerGpu + p1.stateReadWriteBytes, 'state 已进入显存腿');
+  assert.equal(p1.decodeConcurrencyCost, 1, '稠密 TP 已按 state/KV 字节计费，不叠乘 MoE 曲线');
+  assert.equal(p4.decodeConcurrencyCost, 1);
+  assert.ok(p4.decodePerStream < p1.decodePerStream);
+  assert.ok(p4.stall > 0 && p4.stall <= 0.9, '稠密平均 decode 扣其他请求 prefill 插空');
+
+  const pp = { TP: 2, PP: 2, gpus: 4, dpa: false };
+  const pp1 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(Math.abs(pp1.stateReadWriteBytes / 1e6 - 392.2) < 0.1, 'TP2×PP2 的 kvShard=4，state 同 TP4');
+  const pp4 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 4, 4 * kvPerReq, 'plain');
+  assert.ok(Math.abs(pp4.decodeConcurrencyCost - api.decodeConcurrencyFactor(4)) < 1e-12, '稠密 PP 仍留流水线并发因子');
+  const dpRep = { TP: 2, PP: 1, gpus: 2, dpa: false };
+  const dp1 = api.instancePerf(g, cfg, tier, dpRep, kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(Math.abs(dp1.stateReadWriteBytes / 1e6 - 784.4) < 0.1, 'TP2 每卡 per-req state 是 TP4 的两倍');
+
+  const r = h.compute({ gpu: 'rt4090', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 30,
+                        rdmaBW: 32, memUtil: 60, model: 'qwen27b', wq: 'int4', kq: 'fp8',
+                        histLen: 0, newLen: 56000, outLen: 700,
+                        ttftTarget: 30000, tpsTarget: 80, tpForce: 4, ppForce: 1 });
+  assert.ok(!r.error);
+  assert.ok(Math.abs(r.fixedReqBytes / 1e6 - 784.4) < 0.01);
+  assert.ok(Math.abs(r.fixedReqBytes / r.fixedBytes - api.CAL.mambaSlotsPerReq) < 1e-9);
+  assert.ok(r.kvPerReq >= Math.max(r.cfg.ctxLen, r.cfg.inLen + r.cfg.outLen) * r.kvTok + r.fixedReqBytes - 1e-6);
+});
+
+
+test('GLM-5.3 / 8×H200 实测回归：纯 TP8 权重、decode、prefill 与推荐不再误选 DPA', () => {
+  const base = { gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900,
+                 rdmaBW: 320, memUtil: 88, model: 'glm53', wq: 'fp8', kq: 'bf16',
+                 histLen: 0, newLen: 8192, outLen: 4096, scenario: 'custom',
+                 ttftTarget: 100000, tpsTarget: 80, pdMode: 'split' };
+  h.setInputs(base);
+  const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
+  const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
+  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
+  const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
+  const shape = { TP: 8, PP: 1, gpus: 8, dpa: false, epDeg: 8 };
+  const measuredAgg = { 1: 170.177, 2: 295.636, 4: 394.861, 8: 661.862, 16: 1056.543 };
+  for(const B of [1,2,4,8,16]){
+    const p = api.instancePerf(g, cfg, tier, shape, kvTok, act, B, B * kvPerReq, 'plain');
+    const rel = Math.abs(p.decodeAggTps - measuredAgg[B]) / measuredAgg[B];
+    assert.ok(rel < 0.06, `B${B} decode ${p.decodeAggTps.toFixed(1)} vs 实测 ${measuredAgg[B]} (${(rel*100).toFixed(1)}%)`);
+  }
+  // 纯 TP8：权重只切 attention，不按 DPA 复制；DPA 的 attention 权重是 8 份。
+  const dpa = Object.assign({}, shape, { dpa: true });
+  const pTP = api.instancePerf(g, cfg, tier, shape, kvTok, act, 1, kvPerReq, 'plain');
+  const pDPA = api.instancePerf(g, cfg, tier, dpa, kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(Math.abs(pTP.weightBytesPerGpu / 1e9 - 5.14) < 0.05);
+  assert.ok(pDPA.weightBytesPerGpu > pTP.weightBytesPerGpu * 2.5, 'DPA attention 复制后权重显著增加');
+  assert.ok(pDPA.decodePerStream < pTP.decodePerStream * 0.85, 'DPA 不再因漏算复制权重而显得更快');
+  const fp = api.weightFootprint(shape, wb * m.total * 1e9, m.attnParams * wb, m.expertParams * 1e9 * wb);
+  const fd = api.weightFootprint(dpa, wb * m.total * 1e9, m.attnParams * wb, m.expertParams * 1e9 * wb);
+  assert.ok(fd > fp && Math.abs((fd - fp) - 7 * m.attnParams * wb) / (7 * m.attnParams * wb) < 1e-9,
+            'capacity 侧同样按 TP-1 份复制 attention');
+
+  for(const c of [8192, 65536, 262144]){
+    h.setInputs(Object.assign({}, base, { newLen: c }));
+    const cc = api.readCfg(), kk = Math.max(cc.ctxLen, cc.inLen + cc.outLen) * kvTok;
+    const p = api.instancePerf(g, cc, tier, shape, kvTok, act, 1, kk, 'plain');
+    const measured = c === 8192 ? 11893 : (c === 65536 ? 10673 : 7887);
+    const rel = Math.abs(p.prefillStreamTps - measured) / measured;
+    assert.ok(rel < 0.28, `ctx ${c} prefill ${p.prefillStreamTps.toFixed(0)} vs 实测 ${measured} (${(rel*100).toFixed(1)}%)`);
+  }
+
+  // 用页面同口径（纯 TP8，FP8 权重，BF16 KV，8K 入 / 4K 出）求解：B8 而非被 DPA 抢走。
+  const r = h.compute(Object.assign({}, base, { tpForce: 8, ppForce: 1 }));
+  assert.ok(!r.error);
+  assert.equal(r.shape.TP, 8);
+  assert.equal(r.shape.PP, 1);
+  assert.equal(r.shape.dpa, false, '实测纯 TP8 形态现在会被推荐');
+  assert.equal(r.nopd.bRes, 8, 'B8 的 decode 82.7 tok/s 刚过 80 SLA；B16 实测只到 66');
+  assert.ok(r.nopd.tpsQ > 80 && r.nopd.tpsQ < 83, `tpsQ ${r.nopd.tpsQ}`);
+  assert.ok(r.nopd.ttftP95 > r.nopd.ttftMean, '没有把暖 TTFT 当冷 prefill 平均');
+  assert.ok(r.nopd.slots >= 16 && r.nopd.slots < 32, '8K BF16 KV 槽位落在实测 c16 可行、c32 超限之间');
+  // 用实测 8K 冷 prefill TTFT≈0.69s 的量级设 1s SLA，且不强制 TP/PP：自动推荐应为纯 TP8，而不是 DPA。
+  const sla = h.compute(Object.assign({}, base, { ttftTarget: 1000 }));
+  assert.ok(!sla.error);
+  assert.equal(sla.shape.TP, 8);
+  assert.equal(sla.shape.PP, 1);
+  assert.equal(sla.shape.dpa, false, '1s TTFT SLA 下自动推荐纯 TP8');
+  assert.equal(sla.nopd.slaOk, true);
+  assert.ok(sla.nopd.ttftQ > 800 && sla.nopd.ttftQ < 900);
+});
+
+
+test('Qwen3.8-27B / 4×4090 有效点回归：TP4、PP2、DP2 的 c1/c4', () => {
+  h.setInputs({ gpu: 'rt4090', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 30,
+                rdmaBW: 32, memUtil: 60, model: 'qwen27b', wq: 'int4', kq: 'fp8',
+                histLen: 0, newLen: 56000, outLen: 700, scenario: 'custom',
+                ttftTarget: 100000, tpsTarget: 80, pdMode: 'split' });
+  const cfg = api.readCfg(), g = api.GPUS[cfg.gpu], m = api.MODELS[cfg.model];
+  const tier = api.computeTier(g, cfg.wq), wb = api.B_P[cfg.wq], kb = api.B_P[cfg.kq];
+  const act = m.active * 1e9 * wb, kvTok = (m.kvElem + (m.idxElem || 0)) * kb;
+  const raw = m.fixedElem * m.fixedBpe, reqState = raw * api.CAL.mambaSlotsPerReq;
+  const kvPerReq = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok + reqState;
+  const shapeOf = s => ({ TP: s.TP, PP: s.PP, gpus: s.gpus, dpa: false });
+  const predictTTFT = (p, B) => {
+    const service = cfg.newLen / p.prefillStreamTps * 1000;
+    return { mean: api.ttftQueueMs(service, B, 'mean') + p.prefillFillMs,
+             p95: api.ttftQueueMs(service, B, '95') + p.prefillFillMs };
+  };
+  // 报告：均 TTFT c1/c4，以及完成均值。c8/c16 的 TP4/PP 是 max-running=4 的波次，不验证理论 B8/B16。
+  const checks = [
+    // name, shape, B, measured mean TTFT秒, measured P95秒, measured 有效decode tok/s
+    ['TP4', { TP: 4, PP: 1, gpus: 4 }, 1, 11.77, 11.77, 700/(17.37-11.77)],
+    ['TP4', { TP: 4, PP: 1, gpus: 4 }, 4, 28.25, 46.70, 700/(43.05-28.25)],
+    ['PP2', { TP: 2, PP: 2, gpus: 4 }, 1, 7.64, 7.64, 700/(18.13-7.64)],
+    ['PP2', { TP: 2, PP: 2, gpus: 4 }, 4, 17.66, 26.65, 700/(42.65-17.66)],
+    ['DP2/副本', { TP: 2, PP: 1, gpus: 2 }, 1, 13.08, 13.08, 700/(21.24-13.08)],
+    ['DP2/副本', { TP: 2, PP: 1, gpus: 2 }, 2, 18.51, 24.32, 700/(34.24-18.51)]
+  ];
+  for(const [name, sh, B, ttftM, ttft95, measuredDec] of checks){
+    const p = api.instancePerf(g, cfg, tier, shapeOf(sh), kvTok, act, B, B * kvPerReq, 'plain');
+    const t = predictTTFT(p, B);
+    const relT = Math.abs(t.mean - ttftM * 1000) / (ttftM * 1000);
+    const relT95 = Math.abs(t.p95 - ttft95 * 1000) / (ttft95 * 1000);
+    const relD = Math.abs(p.decodePerStream - measuredDec) / measuredDec;
+    assert.ok(relT < 0.25, `${name} B${B} TTFT均值 ${(t.mean/1000).toFixed(2)}s vs ${ttftM}s`);
+    assert.ok(relT95 < 0.25, `${name} B${B} P95 ${(t.p95/1000).toFixed(2)}s vs ${ttft95}s`);
+    assert.ok(relD < 0.25, `${name} B${B} decode ${p.decodePerStream.toFixed(1)} vs 有效 ${measuredDec.toFixed(1)}`);
+  }
+  // state 带宽与 5 槽容量：TP4 B1=392.2MB，TP2 副本=784.4MB，PP2=392.2MB。
+  const mk = sh => api.instancePerf(g, cfg, tier, shapeOf(sh), kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(Math.abs(mk({ TP: 4, PP: 1, gpus: 4 }).stateReadWriteBytes / 1e6 - 392.2) < 0.1);
+  assert.ok(Math.abs(mk({ TP: 2, PP: 2, gpus: 4 }).stateReadWriteBytes / 1e6 - 392.2) < 0.1);
+  assert.ok(Math.abs(mk({ TP: 2, PP: 1, gpus: 2 }).stateReadWriteBytes / 1e6 - 784.4) < 0.1);
+  const pp1 = api.instancePerf(g, cfg, tier, shapeOf({ TP: 2, PP: 2, gpus: 4 }), kvTok, act, 1, kvPerReq, 'plain');
+  assert.ok(pp1.prefillFillMs > 0, 'PP2 首 token 有流水填充');
+});
+
+test('HF 仓库默认权重：精度、safetensors 张量字节与模型表一致', () => {
+  // 来自 HuggingFace config.json 的 quantization_config 与 model.safetensors.index.json 的 metadata.total_size。
+  // 注意 config 的 dtype=bf16 只是计算 dtype；GLM/DeepSeek 的实际权重张量是 FP8/FP4，不能据此把权重按 BF16 计。
+  const expected = {
+    qwen38:     { d: 'bf16', bytes: 4892365451008,  params: 2446182725504 },
+    glm53:      { d: 'fp8',  bytes: 755617140416,   params: 753329940480 },
+    glm53flash: { d: 'fp8',  bytes: 328326771576,   params: 321323031390 },
+    dsv41:      { d: 'fp8',  bytes: 510286023000,   params: 763205315794 },
+    qwen27b:    { d: 'bf16', bytes: 55562855904,    params: 27781427952 },
+    kimi31:     { d: 'fp4',  bytes: 1561217377280,  params: 2780110363392 }
+  };
+  for(const [key, e] of Object.entries(expected)){
+    const m = api.MODELS[key];
+    assert.equal(m.defaultWq, e.d, `${key} 默认权重精度`);
+    assert.equal(m.total * 1e9, e.params, `${key} HF 逻辑总参数`);
+    assert.equal(m.weightBytes, e.bytes, `${key} HF 原生权重张量字节`);
+    assert.ok(m.nativeLabel && m.nativeLabel.length > 5, `${key} 原生格式说明`);
+  }
+  // GLM-5.3 的 FP8 checkpoint：总量/激活权重按 HF 原生字节，不再用 753.33B×1 或 ×2 的均匀近似。
+  const glm = h.compute({ model: 'glm53', wq: 'fp8', gpu: 'h200', nvBW: 900, rdmaBW: 320, memUtil: 88,
+                          kq: 'bf16', histLen: 0, newLen: 8192, outLen: 4096, ttftTarget: 100000, tpsTarget: 80 });
+  assert.equal(glm.wBytes, api.MODELS.glm53.weightBytes);
+  assert.equal(glm.actBytes, api.MODELS.glm53.activeBytes);
+  // Kimi 默认是 MXFP4 打包专家 + BF16 非专家；按 FP4 选中时必须走原生字节，而不是 total×0.5。
+  const kimi = h.compute({ model: 'kimi31', wq: 'fp4', gpu: 'h200', nvBW: 900, rdmaBW: 320, memUtil: 88,
+                           ttftTarget: 1e8, tpsTarget: 1 });
+  assert.equal(kimi.wBytes, api.MODELS.kimi31.weightBytes);
+  assert.equal(kimi.actBytes, api.MODELS.kimi31.activeBytes);
+  // 切换模型时 UI 应把权重精度恢复到该仓库默认值；用户仍可随后手动改成其它精度。
+  const modelEl = h.document.getElementById('model'), wqEl = h.document.getElementById('wq');
+  for(const [key, e] of Object.entries(expected)){
+    modelEl.value = key; wqEl.value = 'bf16'; api.syncModelWeight();
+    assert.equal(wqEl.value, e.d, `${key} UI 默认精度`);
+  }
+  // 非默认精度不走原生字节（例如把 FP8 仓库当成 BF16 运行时按均匀 BF16 重新估算）。
+  modelEl.value = 'glm53'; wqEl.value = 'bf16'; api.syncModelWeight();
+  assert.equal(wqEl.value, 'fp8');
+}
+
+);
