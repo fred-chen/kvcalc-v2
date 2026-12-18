@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.5** · 计算节点 + HBM + 可选 KV 分层存储 + 全命中历史前缀 + 并发吞吐模型。
+大模型推理容量计算器 **v2.6** · 计算节点 + HBM + 可选 KV 前缀缓存/分层存储 + 并发吞吐模型。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -11,7 +11,7 @@
 - 推荐哪种并行形态（TP / PP / DP attention / EP），每实例多少 GPU、多少实例；
 - **SLA 达标下最多能支持多少并发请求**（在 HBM 槽位内求解，批内 FIFO 排队计入 TTFT）；
 - 每请求 TTFT / decode 延迟、集群 prefill / decode 吞吐，以及并发上升时的聚合吞吐增益；
-- 权重与 KV 在 HBM 中占多少、还能缓存多少前缀；历史前缀按**全部命中**简化处理；
+- 权重与 KV 在 HBM 中占多少、还能缓存多少前缀；**仅开启 KV 前缀缓存时**历史前缀按全部命中简化处理，关闭时命中=0；
 - 可选 KV 分层（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪）的容量、带宽与寿命；KV 下层不参与命中率、TTFT 或 decode 吞吐计算。
 
 输出区默认折叠明细，只展开结论与关键数字；顶部「展开全部明细」可一次展开。
@@ -47,10 +47,10 @@
 - 权重占用按真实复制关系计：DPA attention 在 TP 个 rank 上复制；EP < TP 时专家权重在 TP/EP 个组间复制。
 - TP 组限制在一个超节点域内；PP 可跨域；PP 候选按模型层数的约数生成（如 78 层的 13/26/39）。
 - **HBM 在途 KV 是硬上限**：批大小 `b` 不超过 HBM 槽位（扣除权重与运行时开销后的槽位），在槽位内二分求解满足 SLA 的最大批；不假设「溢出后读回还能维持并发」。剩余槽位只用于 HBM 前缀布局统计。
-- TTFT 按 FIFO 排队：历史前缀全部命中，服务间隔 = 新增 tokens ÷ 当前并发下的有效 prefill 吞吐；B 条时第 j 条的完成时间 = j×间隔。均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位（默认 SLA=95 不再等于均值）；再加 PP 首 token 流水填充与交接。
+- TTFT 按 FIFO 排队：开启 KV 时历史前缀全部命中，服务间隔 = 新增 tokens ÷ 当前并发下的有效 prefill 吞吐；关闭 KV 时命中=0，服务间隔按全部输入 tokens 计。B 条时第 j 条的完成时间 = j×间隔。均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位（默认 SLA=95 不再等于均值）；再加 PP 首 token 流水填充与交接。
 - PD 分离：P/D 各自持有完整权重；P 池按 TTFT 约束求最大批，D 池按 HBM 槽位与 decode 单流约束求最大批；再用 Little's law `并发 = 到达率 × (TTFT + outLen / decodePerStream)` 枚举 `nP/nD`，取并发最大的组合。
 - **混合形态补满 GPU**：选定 P/D 主形态后，用剩余 GPU 补入更小的 P 或 D 实例，也允许替换一个主实例；补入实例必须自身满足 SLA，最终并发放进 P/D 供给侧重新计算。一体化形态按整实例复制，剩余卡不足以再放一个实例时保持空闲并说明原因。
-- **PD 模式下也启用 KV 分层**：只按 P 实例数展示下层容量与寿命。历史前缀全部按命中处理，D 输出不再写入命中模型；混合补入的实例参与吞吐、并发与 HBM 布局。
+- **PD 模式下也启用 KV 分层**：只按 P 实例数展示下层容量与寿命。开启 KV 时历史前缀按全部命中处理，关闭时命中=0；D 输出不再写入命中模型；混合补入的实例参与吞吐、并发与 HBM 布局。
 
 ## 计算口径
 
@@ -86,10 +86,10 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 - **chunk prefill + 有限并发增益**：单流 MoE `η₁ = 0.0561`（GLM 实测锚点），稠密 `η₁ = 0.85`；多流参考平台 `η∞ = 0.45` 不再作为无限上限。每个 chunk 的算力时间与 TP all-reduce 时间相加，消息量 = `chunk × hidden bytes`；PP 稳态吞吐由最慢 stage 决定，首 token 另加 `(PP−1)×stage` 的流水填充。聚合 prefill 不再恒定：PP>1、DPA、TP≤2 的形态在 B=1/2/4/8 按 `1 / 1.075 / 1.105 / 1.15` 提升后饱和；纯 TP≥4 卡按实测持平处理，因子=1。来源是 Qwen3.8-27B 4×4090 冷 prefill 的有效 c1/c4 点（PP2 7,327→8,095 tok/s、DP2 每副本 B1→B2 4,283→4,604 tok/s、PD 4,178→4,428、TP4 4,756→4,532），c8/c16 受测试并发封顶影响的点不用于拟合。
 - **decode 并发成本与聚合吞吐**：MoE 用实测争用因子 B=1/2/4/8/16 → `1 / 0.888 / 0.623 / 0.553 / 0.470`（来自 LocalMaxxing GLM-5.3 / vLLM 0.29）；稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计入显存腿，不再叠乘 MoE 曲线（因子=1）；稠密 PP 保留流水线气泡因子。该因子改变 decode 单流速度，但聚合 decode 吞吐 = 单流速度 × B，随并发上升后饱和；GLM 实测聚合 decode B=1/2/4/8/16 为 170→296→395→662→1,057 tok/s，模型按同一曲线回归。集群总吞吐取 prefill 与 decode 两条腿的较小值，因此会随并发上升，直到瓶颈切换/饱和。
 - **KV/state 的模型结构口径**：GLM-5.3 的 KV 与 indexer 元素/精度与参考一致；Flash 的 indexer 按 11 个 DSA 层 `index_kpool=4` 折算为 352 元素/token + FP8 scale 11B/token；Kimi 的 FP8 默认使用 SGLang packed MLA 656B/row×24 + indexer 3072+96B scale/token；DSV 默认使用原生 FP4 global（720B/tok）+ MXFP4 indexer（170B/tok，含 scale），其 SWA(128) 固定项按参考默认 `bounded replay` 不计；Qwen 的 full-attention KV 与参考元素一致。线性状态拆成 conv（BF16）/recurrent（FP32）分别计字节，并保留运行时 5 个 mamba 槽；state 按 linear value heads 独立切分（`stateShard`），不再借用 KV 的 `kvShard`。
-- **prefill 注意力按因果平均上下文计**：h 为历史前缀占比（全部按命中），平均看 `inLen × (1+h)/2`；冷启动参考仍看 `inLen/2`；DSA 按 top-k。
+- **prefill 注意力按因果平均上下文计**：h 为当前有效命中（开启 KV 时=历史前缀占比；关闭时=0），平均看 `inLen × (1+h)/2`；冷启动参考仍看 `inLen/2`；DSA 按 top-k。
 - **decode 平均速度计入其他请求的 prefill 插空**：停顿比例按 `rho × (B−1)/B` 计，rho 中的 prefill 时间使用当前并发下的有效 prefill 吞吐（含有限并发增益）；平均 decode 与 P95/P99 峰值都扣；B=1 时不把自身 prefill 当停顿；PD 的 D 池隔离，不扣此项。P99 峰值另留 `stall × (1+1/B)` 的有限批次余量，封顶 0.90。
 - **PP**：PP 必须整除层数，层数不均按最重 stage 扣效率；chunked prefill 用稳态流水 + 首 token 填充；稠密 decode 保留 PP 并发成本，MoE 走统一争用曲线。
-- **历史前缀全部命中**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`；有效命中直接等于这个比例，不再随 HBM 槽位、G2/G2.5/G4 容量、复用间隔分布或读回时延折减；TTFT 只算 `newLen` 的新增 tokens。场景预设不再包含 7 档复用间隔分布，`reuseCdf` / `cacheModel` / `evictPenaltyMs` 已删除。
+- **历史前缀命中受 KV 开关控制**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`；关闭 KV 存储/前缀缓存时 `kvOn=false`，有效命中=0，所有输入 tokens 重新 prefill；开启 `kvOn=true` 后历史前缀才全部视为命中（不再按 HBM/G2/G2.5/G4 容量或复用间隔折减），TTFT 只算 `newLen`。场景预设不再包含 7 档复用间隔分布。
 - **KV 分层**：G2 host 按每节点容量 × 节点数，实例私有；G2.5 RDMA 按每节点容量 × 节点数，集群共享；G4 按单设备容量 × 台数，集群共享。共享层容量不先除以实例数，读带宽按实例公平份额分。
 - **KV 分层展示**：G2 host 实例私有；G2.5/G4 集群共享。下层只展示容量、名义带宽/时延、写入量与 SSD 寿命，不参与前缀命中率、TTFT、prefill 或 decode 吞吐；原下层读回/重算折减算法已删除。
 
@@ -108,7 +108,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 - **decode 权重效率**：H200 `decodeEff=0.80`（其他卡默认 0.75）由这组曲线反推；这是硬件/引擎可达带宽效率，不是把 workload 整体乘一个拟合系数。旧 DPA 权重漏算复制导致 decode 被高估 13–27%，现在 DPA 的 attention 权重按每卡复制、普通 TP 才按 TP 切分；B=1 纯 TP8 权重 5.14 GB，DPA 权重 16.57 GB。
 - **prefill chunk 吞吐**：模型单流（B=1 参考）约 **9805 tok/s**；纯 TP8 无额外并发因子，聚合吞吐在该形态保持单流水平。页面单请求 prefill：8K 11,893、64K 10,673、262K 7,887 tok/s，残差分别约 −17.6% / −8.1% / +24.3%。长上下文的 DSA/indexer 扫描没有完全建模，这是 prefill 残差的主因；页面 warm TTFT 不含冷 prefill，所以不拿 warm TTFT 去拟合冷启动。
 - **容量边界**：8K BF16 KV 模型 20 槽（页面 c16 可行、c32 超限）；16K 10 槽（c8 可行、c16 超限）；32K 5 槽（c4 可行、c8 超限）；128K 1 槽（c1 可行）。64K 模型 3 槽而页面 c4 仍可行、251K 模型趋近 0 而页面 c1 可行，容量侧在长上下文边界偏保守，保留为已知误差。
-- **DPA 推荐**：页面同口径 hist0 下，纯 TP8 / TP8PP1 的 B8 达 SLA，`tpsQ≈82.6`；设 TTFT SLA=1s、decode SLA=80 自动推荐纯 TP8 B1。历史前缀全命中后 DPA 不再因 HBM 缓存槽位优势被优先选中；H200 单机默认 coding（FP8 或 BF16）自动推荐纯 TP8，而不是 DPA。DPA 仍作为候选，在其它集群规模/并行约束下按 decode 吞吐与权重内存竞争胜出；需要核对纯 TP 实测形态时可用 hist=0 或固定 TP/PP。
+- **DPA 推荐**：页面同口径 hist0 下，纯 TP8 / TP8PP1 的 B8 达 SLA，`tpsQ≈82.6`；设 TTFT SLA=1s、decode SLA=80 自动推荐纯 TP8 B1。**开启 KV 前缀缓存（kvOn=true）时**历史前缀全命中后 DPA 不再因 HBM 缓存槽位优势被优先选中；H200 单机 coding（FP8 或 BF16）自动推荐纯 TP8。关闭 KV 时命中=0，推荐可能回到 DPA/纯 TP 按无缓存竞争，且 SLA 更易不达标。DPA 仍作为候选，按 decode 吞吐与权重内存竞争胜出；需要核对纯 TP 实测形态时可用 hist=0 或固定 TP/PP。
 - **测试上限不进入模型**：报告里的 `--max-running-requests`、`--max-total-tokens` 只是跑测试的波次封顶；计算器仍按生产不限并发、按推荐形态求解。
 
 ### Qwen3.8-27B-INT4 / 4×4090
@@ -198,10 +198,10 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）�
 
 ## 已知边界
 
-- 一体化与 PD 的并发都受 HBM 槽位约束；PD 的 D 池排队等待时间未计入 TTFT。历史前缀全部按命中处理，不再验证缓存容量/复用间隔；下层 KV 只展示容量与寿命。固定并发观察目前仅支持一体化形态；当前推荐/指定为 PD 时输入并发数会明确报错并提示切回不分离。
+- 一体化与 PD 的并发都受 HBM 槽位约束；PD 的 D 池排队等待时间未计入 TTFT。KV 关闭时前缀命中=0；开启后历史前缀全部按命中处理，不再验证缓存容量/复用间隔；下层 KV 只展示容量与寿命。固定并发观察目前仅支持一体化形态；当前推荐/指定为 PD 时输入并发数会明确报错并提示切回不分离。
 - decode 单流是逐层 roofline + 通信的估计，高度稀疏 MoE 的真实值波动较大。
 - **并发与性能是模型近似**：prefill 按 chunk 算力+TP 通信并 FIFO 排队；聚合 prefill 的有限并发增益来自 Qwen3.8-27B/4×4090 的 PP/DP/PD 有效点，纯 TP≥4 卡不启用，B=8 后饱和于 1.15×。decode 的 MoE 争用曲线来自单一 GLM-5.3/H200/vLLM 基准族，聚合 decode = 单流 × B 随并发上升后饱和。换模型、换引擎、换 KV 精度、换并行策略或调度器会改变真实争用。模型未覆盖动态路由、专家负载不均、kernel launch、CPU 调度、网络抖动、长上下文 DSA/indexer 扫描（262K prefill 残差约 +24%）；H200 `decodeEff=0.80` 和 4090 `η_decode=0.75` 是实测反推的可达带宽效率，不能当作通用物理 MFU 上界。GDN/KDA 5 槽、容量边界在 64K/251K 的 1 槽级偏差见校准节；state 与 KV 分 shard 后，Qwen/Flash/Kimi 的槽位与显存腿会比旧版略高/更准确。固定并发输入的是**每实例** B，不是整个集群的总并发用户数。
-- 历史前缀全部按命中处理，不再按 HBM/下层容量、复用间隔或读回时延折减；KV 分层只保留容量、带宽、写入寿命的容量规划展示，SSD 写入量按新增 + 输出计。
+- KV 开关关闭时不做前缀命中假设（命中=0）；开启后历史前缀才按本版简化口径全部命中，不按 HBM/下层容量、复用间隔或读回时延折减；KV 分层只保留容量、带宽、写入寿命的容量规划展示，SSD 写入量按新增 + 输出计。
 - **参考 logical 口径 vs 本工具 runtime 口径**：kvcache.ai 的 KV 大小不含权重、allocator/page padding、transient buffers，且线性 state 只算1个 Prompt-End checkpoint；本工具默认在 HBM 容量/吞吐里乘 `mambaSlotsPerReq=5`，并计权重/运行时开销，用于部署容量求解，不能直接把两边的总 GB 视为同一个物理占用。DSV 的 SWA(128) 固定项默认不计（参考 `default_include_swa_cache=false`）；若实际部署强制保留 SWA，应另加约2,703,360B/seq 并按部署策略校验。
 - **默认 KV precision**：Qwen BF16、GLM/Flash FP8、DSV 原生 FP4、Kimi packed FP8 是本工具部署默认；参考页对未量化模型默认 BF16（GLM BF16=95232、Flash BF16=11627）；切换 KV 精度后以页面所选精度为准，非原生组合仍是近似。
 - SSD 寿命按 **DWPD × 5 年**额定写入量折算（DWPD 1 = 每天写满盘 1 次、额定 5 年）；实际日写入量超过额定值时按比例缩短。页面的“SSD 目标寿命”只作判定基准，不改变额定写入量。

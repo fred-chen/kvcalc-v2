@@ -279,7 +279,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 });
 
 
-test('KV A/B 与求解器一致；历史前缀全部命中，不再按缓存容量/读回折减', () => {
+test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前缀占比；KV A/B 与求解器一致', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80
@@ -289,10 +289,11 @@ test('KV A/B 与求解器一致；历史前缀全部命中，不再按缓存容�
   const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0, g4N: 0 });
   assert.ok(!off.error && !on.error);
   const share = off.cfg.histLen / off.cfg.inLen;
-  assert.ok(Math.abs(off.effHit - share) < 1e-12, '有效命中=历史前缀占比，全部命中');
-  assert.ok(Math.abs(on.effHit - share) < 1e-12, '开启 KV 分层也不改变历史前缀命中率');
-  assert.ok(Math.abs(onHbm.kv.base.conc - off.nopd.concurrency) < 1e-6, '纯 HBM 基准与关闭 KV 的求解一致');
-  assert.ok(Math.abs(onHbm.kv.withKV.conc - off.nopd.concurrency) < 1e-6, '无下层介质时 HBM 前缀不改变吞吐');
+  assert.equal(off.effHit, 0, '关闭 KV 时不能假设历史前缀命中');
+  assert.ok(Math.abs(on.effHit - share) < 1e-12, '开启 KV 后历史前缀全部命中');
+  assert.ok(Math.abs(onHbm.effHit - share) < 1e-12, '仅 HBM（无下层）也属于开启 KV 命中');
+  assert.ok(onHbm.kv.base.conc < onHbm.kv.withKV.conc, 'A/B 基准（关闭 KV）命中0，低于开启后命中');
+  assert.ok(Math.abs(onHbm.kv.withKV.conc - onHbm.nopd.concurrency) < 1e-6, '开启后命中口径与求解一致');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
   assert.equal(on.kv.penaltyMs, 0, '历史前缀直接命中，没有下层读回时延');
   assert.equal(on.kv.recomputeMs, 0, '历史前缀直接命中，不需要整段重算');
@@ -356,9 +357,9 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：全量历史命中后自动推荐纯 TP16×EP16', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP16×EP16', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
-                        nvBW: 900, wq: 'bf16' });
+                        nvBW: 900, wq: 'bf16', kvOn: true });
   assert.ok(!r.error);
   // 历史前缀不再按缓存容量折减，DPA 的前缀容量优势消失；纯 TP16 以吞吐/内存优势获胜。
   assert.equal(r.shape.TP, 16);
@@ -373,7 +374,7 @@ test('H200 1024 GPU / GLM-5.3 BF16：全量历史命中后自动推荐纯 TP16×
 
 
 test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态/供给', () => {
-  h.cfg({});
+  h.cfg({ kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
@@ -383,7 +384,7 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('128 × 1'));
   assert.ok(html.includes('DP8 × EP8'));
 
-  h.cfg({ pd: true });
+  h.cfg({ pd: true, kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   html = h.document.getElementById('out').innerHTML;
@@ -527,22 +528,28 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   assert.equal(t.capGB, 1024 * 128);
 });
 
-test('历史前缀全部算命中；prefill/decode 总吞吐随并发上升后有界饱和', () => {
-  const shot = h.compute({
+test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命中；prefill/decode 总吞吐随并发上升后有界饱和', () => {
+  const shotBase = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
-    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split', kvOn: false
-  });
+    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split'
+  };
+  const shotOff = h.compute(Object.assign({}, shotBase, { kvOn: false }));
+  assert.ok(!shotOff.error);
+  assert.equal(shotOff.effHit, 0, '关闭 KV/A 不假设前缀命中');
+  assert.ok(shotOff.prefillTok > 9000, '关闭 KV 后 256K 输入全部重算，不是只剩新增');
+  assert.ok(shotOff.nopd.ttftMean > 20000, '关闭 KV 时 TTFT 应接近整段 prefill');
+  const shot = h.compute(Object.assign({}, shotBase, { kvOn: true }));
   assert.ok(!shot.error);
   assert.equal(shot.cfg.hitRate, 100);
-  assert.ok(shot.effHit > 0.9999, '历史前缀输入 256K/新增≈0 → 全部命中');
-  assert.ok(shot.nopd.ttftMean < 1000, '不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
+  assert.ok(shot.effHit > 0.9999, '开启 KV 且历史前缀输入 256K/新增≈0 → 全部命中');
+  assert.ok(shot.nopd.ttftMean < 1000, '开启 KV 后不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
   assert.equal(shot.prefillTok, 0, '历史前缀全部命中后，新算 prefill 为 0（只剩 1 token 级新增）');
 
   const base = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 47600, newLen: 8400,
-    outLen: 700, ttftTarget: 100000, tpsTarget: 80, pdMode: 'split', kvOn: false
+    outLen: 700, ttftTarget: 100000, tpsTarget: 80, pdMode: 'split', kvOn: true
   };
   const vals = [1,2,4,8,16].map(B => h.compute(Object.assign({}, base, {concView:B})));
   for(const r of vals) assert.ok(!r.error, r.error || '');
