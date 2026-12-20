@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.20** · 计算节点 + HBM + 四层 KV 前缀缓存（容量覆盖 / 工作集+复用距离 trace 校准）+ 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.21** · 计算节点 + HBM + 四层 KV 前缀缓存（容量覆盖 / 工作集+复用距离 trace 校准）+ 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -25,7 +25,7 @@
 1. **计算节点**：GPU 型号（只影响算力与显存，不推断互联带宽）、单节点 GPU 数、节点总数、超节点域内节点数、RDMA 每节点带宽、域内互联带宽、PCIe 带宽（每 GPU）、DDR 内存带宽（每节点）、显存利用率。
 2. **模型**：模型、权重精度、KV 精度、部署形态（自动 / 不分离 / PD 分离）、TP/PP 覆盖（0 = 自动；TP 仅支持 2 的幂，PP 必须整除层数）。
 3. **负载**：场景、历史前缀 / 每轮新增 / 输出长度、TTFT 目标、decode 目标、忙闲时段。**只有选择“自定义”场景时才可编辑历史前缀/每轮新增/输出长度/TTFT目标/decode目标**；非自定义场景由预设锁定并灰掉。切到“自定义”会保留上一场景的当前数值。自定义下修改历史前缀/每轮新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；用户直接输入 TTFT 后以手工值为准，不再自动覆盖。另有 **固定并发观察** 数值框，默认留空关闭；填入后表示「每实例并发 B」，用于查看当前推荐形态在该 B 下的 TTFT / decode。
-4. **KV 存储（可选）**：总开关关闭时命中=0、完整重算。打开后 **HBM 层默认启用**；G2 主机内存、G2.5 RDMA、持久化存储各有独立开关，默认关闭，可逐层叠加。**未勾选对应层时，该层容量/带宽等参数输入灰掉冻结，不能编辑；勾选后才解锁对应参数；总开关关闭时所有下层开关与参数都冻结。**各层容量输入：G2 每节点 GB、G2.5 每节点 GB、持久化单设备容量/带宽/台数、每节点存储带宽、DWPD/寿命。新增 **缓存命中模型**：`自动`（当前场景有公开 trace 校准 profile 时用工作集+复用距离，否则回退容量覆盖）/ `工作集+复用距离（trace校准）` / `容量覆盖（旧模型）`。当前自动可用的 profile：chat 使用 Mooncake conversation trace、agent 使用 Mooncake tool-agent trace；coding/math/doc/sci/custom 暂无公开块级复用距离 profile，自动回退容量覆盖并明确标注。打开总开关后自动展开「KV 分层缓存」，输出各层容量覆盖/有效带宽/读回耗时、历史前缀覆盖率、总输入命中、SSD 寿命，以及**分层叠加收益对比**。
+4. **KV 存储（可选）**：总开关关闭时命中=0、完整重算。打开后 **HBM 层默认启用**；G2 主机内存、G2.5 RDMA、持久化存储各有独立开关，默认关闭，可逐层叠加。**未勾选对应层时，该层容量/带宽等参数输入灰掉冻结，不能编辑；勾选后才解锁对应参数；总开关关闭时所有下层开关与参数都冻结。**各层容量输入：G2 每节点 GB、G2.5 每节点 GB、持久化单设备容量/带宽/台数、每节点存储带宽、DWPD/寿命。新增 **缓存命中模型**：`自动`（当前场景有公开 trace 校准 profile 时用工作集+复用距离，否则回退容量覆盖）/ `工作集+复用距离（trace校准）` / `容量覆盖（旧模型）`。当前自动可用的 profile：coding 使用 CacheWise coding-agent trace 的近似 block 重建（见下节；界面明确标注近似方法）、chat 使用 Mooncake conversation trace、agent 使用 Mooncake tool-agent trace；math/doc/sci/custom 暂无公开块级复用距离 profile，自动回退容量覆盖并明确标注。打开总开关后自动展开「KV 分层缓存」，输出各层容量覆盖/有效带宽/读回耗时、历史前缀覆盖率、总输入命中、SSD 寿命，以及**分层叠加收益对比**。
 
 ## 输出
 
@@ -61,18 +61,20 @@
 **证据与 profile 来源**
 
 - 方法参考 [KVSET（The KV Cache Working Set）](https://arxiv.org/abs/2609.27746) 的 LRU stack distance / 工作集思路，并用 [PrefixBench-H100](https://www.alphaxiv.org/abs/2609.19657) 的工作集/容量比命中趋势做 sanity check。
-- 当前内嵌的 profile 由公开的 [Mooncake FAST'25 trace](https://github.com/kvcache-ai/Mooncake/blob/main/FAST25-release/README.md) 离线计算得到（Apache-2.0，512-token block hash `hash_ids` + timestamp）：
-  - `chat`：conversation trace，12,031 requests、288,500 block 引用；命中上限约36.6%；
-  - `agent`：tool-agent trace，23,608 requests、409,616 block 引用；命中上限约55.3%。
-- profile 元数据（来源/许可证/trace/block size/请求数/命中上限/工作集）随结果输出并显示在 KV 面板；不是凭空拟合的常数。可用 `tools/build_mooncake_profiles.py` 从上述公开 trace 重新计算内嵌的 CDF/工作集曲线（脚本无第三方依赖，输出 profile JSON）。
-- FreeInference/Copilot/CacheWise 等只用于场景/行为 sanity check，**不把其聚合命中率伪造为 stack-distance CDF**。coding/math/doc/sci/custom 没有可直接计算块级复用距离的公开 profile，因此自动回退容量覆盖并明确标注，不静默套用 chat/agent 曲线。
+- 当前内嵌的 profile 由公开 trace 离线计算得到：
+  - `chat` / `agent`：来自 [Mooncake FAST'25 trace](https://github.com/kvcache-ai/Mooncake/blob/main/FAST25-release/README.md)（Apache-2.0，512-token block hash `hash_ids` + timestamp）：
+    - `chat`：conversation trace，12,031 requests、288,500 block 引用；命中上限约36.6%；
+    - `agent`：tool-agent trace，23,608 requests、409,616 block 引用；命中上限约55.3%；
+  - `coding`：来自 [CacheWise coding-agent traces](https://github.com/cachewise-project/cachewise-coding-traces)。CacheWise 公开事件提供 session/timestamp、input/cache_creation/cache_read token，但**没有原始 block hash 或 prompt 内容**；因此 `coding` profile 是由真实 coding-agent 会话/token缓存统计**合成重建**的 block trace，不是原始 prompt hash 的精确曲线，界面标注为“近似profile”。当前结果：81 sessions、11,498 unique LLM calls、1,905,075 block 引用；合成曲线命中上限约93.10%，与 trace 实测 block 读命中比例约93.37%相符；50%命中工作集约214 blocks。重建方法写入 profile 元数据。
+- profile 元数据（来源/许可证/trace/block size/请求数/命中上限/工作集/近似方法）随结果输出并显示在 KV 面板；不是凭空拟合的常数。可用 `tools/build_mooncake_profiles.py` 与 `tools/build_coding_profile.py` 从公开 trace 重新计算内嵌 CDF/工作集曲线。
+- FreeInference/Copilot 等用于场景/行为 sanity check；不用其聚合命中率伪造精确 CDF。`coding` 采用 CacheWise 近似 profile，不再回退容量覆盖；`math/doc/sci/custom` 没有可直接计算的公开 profile，因此自动回退旧容量覆盖并明确标注，不静默套用 coding/chat/agent 曲线。
 
 **命中计算**
 
 - 每个 block 512 tokens；对场景 profile 查 `命中率 = P(LRU栈复用距离 ≤ 累计可用容量 blocks)`，容量从各层容量字节换算为 block 数。
 - 对 HBM → 本地 G2 → 共享 G2.5 → 共享持久化，按**累计容量** CDF 差值计算各层命中比例；HBM/G2本地、G2.5/持久化共享池按参与 P 实例公平分摊（第一版 partitioned-shared 近似）；当前 PD 只对 P 池应用前缀缓存模型，D 池不变。
 - 每层读写带宽、读回耗时入 TTFT、读回慢于重算按重算、活跃请求 KV 临时空间扣除等规则保持不变；命中比例不再使用“当前并发×历史长度÷容量”的需求覆盖。
-- 工作集模型下，未命中历史前缀与当前新增提示词完成后写入最快可写层（completed prompt prefix 可被未来请求复用）；输出 token 不缓存。旧容量覆盖模型仍只写入未命中历史前缀。该模型不模拟逐请求用户会话/LFU 精确淘汰；持久化层当前用 LRU 栈距离近似，非精确 LFU（后续需单独 trace/频率模型）。自定义场景、无 profile 场景回退旧模型；切换模型/场景会重新计算所有相关指标。
+- 工作集模型下，未命中历史前缀与当前新增提示词完成后写入最快可写层（completed prompt prefix 可被未来请求复用）；输出 token 不缓存。旧容量覆盖模型仍只写入未命中历史前缀。该模型不模拟逐请求用户会话/LFU 精确淘汰；持久化层当前用 LRU 栈距离近似，非精确 LFU（后续需单独 trace/频率模型）。`coding` 的 profile 是 CacheWise token/session统计重建的近似值（无原 prompt hash）；math/doc/sci/custom 无 profile 场景回退旧模型；切换模型/场景会重新计算所有相关指标。
 
 ## 计算口径
 
