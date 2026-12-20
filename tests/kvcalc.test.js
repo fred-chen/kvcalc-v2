@@ -1083,6 +1083,10 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   assert.ok(a.maxSlots >= a.usedSlots);
   assert.ok(a.residualHbm >= 0);
   assert.ok(a.bind === 'decode SLA' || a.bind === 'HBM槽位');
+  assert.ok(Number.isFinite(a.maxDecodeTps) && a.maxDecodeTps > 0, 'all-D 理论最高 decode tok/s 存在');
+  const thrSum = (a.throughputMix || []).reduce((s,x) => s + x.n * x.batch * x.decodePerStream, 0);
+  assert.ok(Math.abs(thrSum - a.maxDecodeTps) < 1e-6 * Math.max(1, a.maxDecodeTps), '吞吐最大值=纯D组合的批量×单流之和');
+  assert.ok((a.throughputGpusUsed || 0) <= 8);
   // 无前缀缓存、无 P 池的理论值不应受当前 kvOn 命中开关影响；推荐结果也不应因诊断值发生变化。
   const on = h.compute(Object.assign({}, base, { kvOn: true }));
   assert.ok(on.allD.valid);
@@ -1096,6 +1100,7 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   assert.ok(html.includes('D-only 理论天花板'));
   assert.ok(html.includes('allD-ceil'), '理论天花板数值用醒目大卡片展示');
   assert.ok(html.includes('理论 decode 活跃并发上界'));
+  assert.ok(html.includes('理论最高 decode 吞吐'), '输出区展示理论最高 decode tok/s');
   assert.ok(html.includes('不是可独立部署的方案'));
   assert.ok(!/undefined|NaN/.test(html));
 });
