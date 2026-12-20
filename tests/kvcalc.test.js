@@ -1472,3 +1472,31 @@ test('第四轮复核：PD混合P采用确定性保守保证态，不再随固�
   assert.ok(Math.abs(r1.pd.pCache.effHit - r2.pd.pCache.effHit) < 1e-9, '结果不依赖调用次数');
   assert.ok(Math.abs(r1.pd.best.rate - r2.pd.best.rate) < 1e-9, 'rate 不依赖调用次数');
 });
+
+test('KV 输入区：未勾选层时对应参数灰掉冻结，勾选后才可编辑', () => {
+  const idsOfKv = ['kvOn','g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'];
+  const kvCard = h.document.getElementById('kvCard');
+  kvCard.querySelectorAll = () => idsOfKv.map(id => h.document.getElementById(id));
+  const base = { kvOn:true, g2On:false, g25On:false, g4On:false };
+  h.cfg(base);
+  api.render();
+  assert.equal(h.document.getElementById('g2GB').disabled, true, 'G2 未勾选，G2 容量冻结');
+  assert.equal(h.document.getElementById('g25GB').disabled, true, 'G2.5 未勾选，G2.5 容量冻结');
+  for(const id of ['g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
+    assert.equal(h.document.getElementById(id).disabled, true, `持久层未勾选，${id} 冻结`);
+  assert.equal(h.document.getElementById('g2On').disabled, false, '总开关开启时层开关可操作');
+  h.cfg({...base, g2On:true});
+  api.render();
+  assert.equal(h.document.getElementById('g2GB').disabled, false, '勾选 G2 后 G2 参数可编辑');
+  assert.equal(h.document.getElementById('g25GB').disabled, true, '未勾选 G2.5 仍冻结');
+  h.cfg({...base, g4On:true});
+  api.render();
+  for(const id of ['g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
+    assert.equal(h.document.getElementById(id).disabled, false, `勾选持久层后 ${id} 可编辑`);
+  // 总开关关闭：全部参数冻结，总开关本身可操作
+  h.cfg({...base, kvOn:false, g2On:true, g25On:true, g4On:true});
+  api.render();
+  for(const id of ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
+    assert.equal(h.document.getElementById(id).disabled, true, `总开关关闭时 ${id} 冻结`);
+  assert.equal(h.document.getElementById('kvOn').disabled, false);
+});
