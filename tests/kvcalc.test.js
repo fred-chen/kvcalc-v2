@@ -392,11 +392,9 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
   assert.ok(html.includes('9 × 32卡'));
-  assert.ok(html.includes('121 × 6卡'));
-  assert.ok(html.includes('1 × 6卡'));
+  assert.ok(html.includes('122 × 6卡'));
   assert.ok(html.includes('DP32 × EP32'));
   assert.ok(html.includes('DP2 × PP3 × EP2'));
-  assert.ok(html.includes('TP2 × PP3 × EP2'));
   assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
 });
@@ -1268,7 +1266,7 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   assert.ok(seg.includes('PD P:'), 'auto 对比列应使用 computeAuto 并展示 PD 推荐');
   // 混合 P 实例输出加权缓存与最坏 TTFT
   const mix = h.compute({ pd:true, pdMode:'pd', kvOn:true, g2On:true, g25On:true, g4On:true, gpu:'h200', cacheModel:'capacity' });
-  assert.ok(mix.pd.pMix.length > 1, '该工况 P 池存在混合实例');
+  assert.equal(mix.pd.pMix.length, 1, '满配主形态后不再主动拆实例制造混合');
   assert.equal(mix.pd.pCache.mixed, true);
   assert.ok(mix.pd.pTtftWorstQ >= mix.pd.pTtftQ - 1e-9, '混合 P 输出最坏实例 TTFT 不低于加权值');
   assert.ok(Number.isFinite(mix.pd.pTtftMean) && Number.isFinite(mix.pd.pTtftQ));
@@ -1616,4 +1614,22 @@ test('工作集/复用距离模型：profiles 单调、chat/agent自动启用、
   assert.ok(g2 && g2.cover > 0, 'G2在profile模型下得到hit fraction');
   assert.ok(hbm.cover > 0 && g2.cap > 0);
   assert.ok(rChatG2.kv.cache.coverage > rChat.kv.cache.coverage, '新增G2容量提高总命中');
+});
+
+test('PD补位策略：满配主形态后不再主动拆主实例制造混形；截图式S2000应为50个DP8×EP8', () => {
+  const cfg = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
+               pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
+               scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
+               tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
+               slaPct:'95',cacheModel:'auto',objective:'conc'};
+  const r = h.compute(cfg);
+  assert.equal(r.usePD, true);
+  assert.equal(r.pd.pMix.length, 1, 'P池保持单一主形态');
+  assert.equal(r.pd.pMix[0].n, 50);
+  assert.equal(r.pd.pMix[0].shape.TP, 8);
+  assert.equal(r.pd.pMix[0].shape.dpa, true, '50个DP8×EP8（DPA=true）');
+  assert.equal(r.pd.dMix.length, 1);
+  assert.equal(r.pd.dMix[0].n, 78);
+  assert.equal(r.pd.dMix[0].shape.dpa, false, 'D池78个TP8×EP8');
+  assert.ok(r.pd.best.gpusUsed >= 1024-1e-9, '主形态满配GPU');
 });
