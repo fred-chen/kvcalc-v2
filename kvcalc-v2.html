@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.17 · 2026-12</span>
+    <span class="badge" id="ver">v2.18 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -327,6 +327,7 @@
       <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
+        <div class="hint">非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
         <div class="row"><label style="display:flex;align-items:center;gap:8px;font-weight:700">
           <span>固定并发观察 <span class="q" style="font-weight:400">每实例并发 B；留空=关闭</span></span>
           <input type="number" id="concView" value="" min="1" max="4096" step="1" placeholder="如 1 / 2 / 4 / 8"
@@ -553,8 +554,9 @@ const SCENARIOS = {
 
 /* ---------------- 实测校准常数（ai4090，2026-12） ---------------- */
 // 目标口径：1M token prefill 40s 内完成 → 25,000 tok/s；TTFT 目标 = inLen × 0.04 ms
-const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 40);   // 0.04 ms/token
+const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 40);   // 0.04 ms/token（1M前缀冷算40s）
 const TARGET_DECODE_TPS = 80;
+let ttftManual = false; // 用户直接输入 TTFT 后，自动公式不再覆盖
 
 const CAL = {
   etaPrefill: 0.85,     // 稠密模型 prefill MFU（2×4090 27B BF16：理论 5668、实测 5170）
@@ -3149,6 +3151,7 @@ function fold(title, pills, body, openOverride, attrs){
 }
 
 function render(){
+  syncLoadInputs();
   const cfg = readCfg();
   const pctEl = $("slaPct");
   cfg.slaPct = (pctEl && pctEl.value) || "95";
@@ -3510,17 +3513,45 @@ function fillSelects(){
 }
 
 function syncScenario(){
-  const s = SCENARIOS[$("scenario").value];
+  const key = $("scenario").value;
+  const s = SCENARIOS[key];
   if(!s) return;
+  $("loadTag").textContent = s.n;
+  if(key === "custom") return; // 自定义不覆盖：保留前一个选择的数值
   const hist = Math.round(s.inLen * (s.hist || 0) / 100);
   $("histLen").value = hist;
   $("newLen").value  = Math.max(1, s.inLen - hist);
   $("outLen").value  = s.outLen;
-  // TTFT 目标统一按「1M token prefill 在 40s 内完成」折算：25,000 tok/s → inLen × 0.04 ms
+  // 场景预设的默认 TTFT 目标：整个前缀长度 ÷ 25,000 tok/s（1M 前缀约 40s）
   $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
   $("tpsTarget").value   = TARGET_DECODE_TPS;
-  $("loadTag").textContent = s.n;
+  ttftManual = false;
 }
+
+function syncLoadInputs(){
+  const custom = $("scenario").value === "custom";
+  for(const id of ["histLen","newLen","outLen","ttftTarget","tpsTarget"]){
+    const el = $(id);
+    if(el) el.disabled = !custom;
+  }
+}
+
+function autoTTFTFromInputs(){
+  const rawH = Math.round(parseFloat($("histLen").value));
+  const rawN = Math.round(parseFloat($("newLen").value));
+  const h = isFinite(rawH) ? Math.max(0, rawH) : 0;
+  const n = isFinite(rawN) ? Math.max(1, rawN) : 1;
+  const total = h + n;
+  const v = Math.max(1, Math.min(600000, Math.round(total * TARGET_PREFILL_TPS_RATIO)));
+  $("ttftTarget").value = String(v);
+}
+
+function handleLoadInput(id){
+  if($("scenario").value !== "custom") return;
+  if(id === "ttftTarget"){ ttftManual = true; return; }
+  if((id === "histLen" || id === "newLen") && !ttftManual) autoTTFTFromInputs();
+}
+function setTTFTManual(v){ ttftManual = !!v; }
 
 function init(){
   fillSelects();
@@ -3534,7 +3565,7 @@ function init(){
     render();
   });
   $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); renderModelHint(); render(); });
-  $("scenario").addEventListener("change", () => { syncScenario(); render(); });
+  $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); render(); });
   $("pdMode").addEventListener("change", render);
   const kvEl = $("kvOn");
   if(kvEl) kvEl.addEventListener("change", () => {
@@ -3543,7 +3574,7 @@ function init(){
   });
 
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
-               "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
+               "wq","kq",
                "busyFrom","busyTo","busyLoad","idleLoad","concView",
                "g2On","g25On","g4On","tpForce","ppForce",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
@@ -3552,6 +3583,13 @@ function init(){
     if(!el) continue;                     // 控件可能已被移除，跳过而不是抛错
     el.addEventListener("input", render);
     el.addEventListener("change", render);
+  }
+  for(const id of ["histLen","newLen","outLen","ttftTarget","tpsTarget"]){
+    const el = $(id);
+    if(!el) continue;
+    const handler = () => { handleLoadInput(id); render(); };
+    el.addEventListener("input", handler);
+    el.addEventListener("change", handler);
   }
 }
 

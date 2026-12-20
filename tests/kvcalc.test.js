@@ -1500,3 +1500,40 @@ test('KV 输入区：未勾选层时对应参数灰掉冻结，勾选后才可�
     assert.equal(h.document.getElementById(id).disabled, true, `总开关关闭时 ${id} 冻结`);
   assert.equal(h.document.getElementById('kvOn').disabled, false);
 });
+
+test('负载输入：仅自定义场景可编辑，切自定义保留前一场景数值；TTFT目标随前缀自动估算，手输覆盖', () => {
+  // 非自定义：图中负载参数全部冻结，历史占比始终只读
+  h.cfg({ scenario:'coding' });
+  api.render();
+  for(const id of ['histLen','newLen','outLen','ttftTarget','tpsTarget'])
+    assert.equal(h.document.getElementById(id).disabled, true, `预设场景下 ${id} 冻结`);
+
+  // 切到其它预设，由 syncScenario 填预设值；再切自定义保留上一场景数字并解锁
+  const sc = h.document.getElementById('scenario');
+  sc.value = 'chat'; api.syncScenario(); api.syncLoadInputs(); api.render();
+  const before = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
+    .map(id => h.document.getElementById(id).value);
+  sc.value = 'custom'; api.syncScenario(); api.syncLoadInputs(); api.render();
+  const after = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
+    .map(id => h.document.getElementById(id).value);
+  assert.deepEqual(after, before, '选择自定义保留前一场景的数值');
+  for(const id of ['histLen','newLen','outLen','ttftTarget','tpsTarget'])
+    assert.equal(h.document.getElementById(id).disabled, false, `自定义场景 ${id} 可编辑`);
+
+  // 自定义下改历史/新增长度：默认 TTFT = 总前缀 / 25K tok/s = 总前缀 × 0.04 ms
+  h.cfg({ scenario:'custom', histLen:47600, newLen:8400, outLen:700, ttftTarget:999, tpsTarget:80 });
+  api.setTTFTManual(false);
+  api.handleLoadInput('histLen');
+  let expected = Math.max(1, Math.min(600000, Math.round((47600 + 8400) * 1000 / 25000)));
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), expected, '默认按25K tok/s估算前缀prefill时间');
+  h.document.getElementById('newLen').value = '9000';
+  api.handleLoadInput('newLen');
+  expected = Math.round((47600 + 9000) * 1000 / 25000);
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), expected, '改新增长度也跟随更新');
+  // 用户直接输入 TTFT 后，以用户输入为准，不再被自动公式覆盖
+  h.document.getElementById('ttftTarget').value = '12345';
+  api.handleLoadInput('ttftTarget');
+  h.document.getElementById('histLen').value = '60000';
+  api.handleLoadInput('histLen');
+  assert.equal(h.document.getElementById('ttftTarget').value, '12345', '手动 TTFT 后改前缀不覆盖');
+});
