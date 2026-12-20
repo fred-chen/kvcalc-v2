@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.23 · 2026-12</span>
+    <span class="badge" id="ver">v2.24 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -657,6 +657,14 @@ function fmt(v, d = 1){
   if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
   return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
 }
+function fmtRetention(hr){
+  if(hr == null || !isFinite(hr) || hr <= 0) return "—";
+  if(hr < 1/60) return fmt(hr * 3600, 1) + " 秒";
+  if(hr < 1) return fmt(hr * 60, 1) + " 分钟";
+  if(hr < 24) return fmt(hr, 1) + " 小时";
+  return fmt(hr / 24, 1) + " 天";
+}
+
 function fmtBw(v, d = 1){
   if(v == null || !isFinite(v)) return "–";
   const a = Math.abs(v);
@@ -2559,7 +2567,14 @@ function computeCore(cfg, noAlt){
       ? reqRateTotal * 86400 * g4WriteBytesPerReq / 1e9 : 0;
     const tbwGB = g4OnlyGB * cfg.dwpd * 365 * CAL.ssdLifeYr;
     const lifeYr = writeGBPerDay > 0 && g4OnlyGB > 0 ? tbwGB / writeGBPerDay / 365 : Infinity;
-    const retainHr = 0;
+    // KV保存周期：当前已启用各层的前缀缓存总容量，按每实例当前写入速率折算。
+    const retainCapBytes = layers.reduce((a,x) => a + (x.cap || 0), 0);
+    const retainInstances = usePD ? Math.max(1, pd.best.pInstances) : Math.max(1, nopd.nInst);
+    const retainReqRatePerInst = reqRateTotal / retainInstances;
+    const retainWriteBytesPerReq = cache ? (cache.writeBytes || 0) : 0;
+    const retainWriteGBsPerInst = retainReqRatePerInst * retainWriteBytesPerReq / 1e9;
+    const retainHr = retainCapBytes > 0 && retainWriteBytesPerReq > 0 && retainReqRatePerInst > 0
+      ? retainCapBytes / (retainReqRatePerInst * retainWriteBytesPerReq) / 3600 : 0;
     const slotsHBM = usePD ? pd.pSlots : nopd.slots;
     const hbmPrefixSlots = Math.max(0, hbm.prefixSlots);
     const hbmPrefixHbm = Math.max(0, hbm.prefixHbm);
@@ -2585,6 +2600,7 @@ function computeCore(cfg, noAlt){
       readSupplyGBs: layers.reduce((a,x) => a + (x.readBw || 0) / 1e9, 0),
       bwShort: !!(cache && (cache.readBwShort || cache.writeBwShort)),
       lifeYr, writeGBPerDay, retainHr, g4OnlyGB,
+      retainCapBytes, retainReqRatePerInst, retainWriteBytesPerReq, retainWriteGBsPerInst,
       covered: coverage * cfg.histLen,
       uncovered: (1 - coverage) * cfg.histLen,
       effHit: cache ? cache.effHit : 0,
@@ -3640,6 +3656,13 @@ function renderKV(r, cfg){
         <th class="num">命中读回耗时</th><th class="num">读带宽</th><th class="num">写带宽</th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
+    <table class="grid" style="margin:0 16px 12px">
+      <tbody><tr>
+        <td>KV 保存周期（当前各层总容量按写入速率折算）</td>
+        <td class="num"><b>${fmtRetention(k.retainHr)}</b></td>
+        <td class="num">总容量 ${bytes(k.retainCapBytes || 0)} ／ 每实例写入 ${fmtBw(k.retainWriteGBsPerInst || 0)}</td>
+      </tr></tbody>
+    </table>
     <div class="note">
       ${cm.mode === "working" && cm.profile ? `
       <b>工作集 + 复用距离口径：</b>场景 profile 来自公开 trace 的 LRU stack-distance 统计（${esc(cm.profile.source)}，${esc(cm.profile.license)}）。
@@ -3659,6 +3682,7 @@ function renderKV(r, cfg){
       每层命中按 token 比例计入；读回耗时计入 TTFT；读回时间不短于重算时间的层按重算处理，不计命中。
       ${cm.mode === "working" ? "工作集模型下：未命中历史 KV 与当前新增提示词完成后写入最快可用层（completed prompt prefix 可被未来请求复用），消耗该层写带宽；输出 token 不缓存。" : "容量覆盖模型下：未命中历史 KV 写入最快可用层；当前新增提示词不写入缓存。"}
       活跃请求 KV 仍按完整上下文占用 HBM，且不作为下一批缓存；HBM 容量是扣除活跃请求后的独立前缀池。
+      <b>KV 保存周期</b>按“当前已启用各层前缀缓存总容量 ÷（每实例请求率 × 每请求写入 KV）”估算，是容量按当前写入速率填满/轮转的时间尺度，不是命中目标、SLA 或“一周必命中”的保证。
       ${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}
       ${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}
     </div>

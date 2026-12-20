@@ -1633,3 +1633,24 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
   assert.equal(r.pd.dMix[0].shape.dpa, false, 'D池78个TP8×EP8');
   assert.ok(r.pd.best.gpusUsed >= 1024-1e-9, '主形态满配GPU');
 });
+
+test('KV保存周期：当前已启用各层总容量按每实例写入速率反推并展示', () => {
+  const base = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
+                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
+                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
+                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
+                slaPct:'95',cacheModel:'auto'};
+  const r = h.compute(base);
+  const cap = r.kv.layers.reduce((a,l)=>a+l.cap,0);
+  assert.ok(Math.abs(r.kv.retainCapBytes - cap) < 1e-6 * Math.max(1,cap), '保存周期容量=各启用层容量之和');
+  const expect = cap / (r.kv.retainReqRatePerInst * r.kv.cache.writeBytes) / 3600;
+  assert.ok(Math.abs(r.kv.retainHr - expect) < 1e-9 * Math.max(1,expect), '保存周期=容量/(每实例请求率×每请求写入)');
+  assert.ok(r.kv.retainHr > 0 && Number.isFinite(r.kv.retainHr));
+  const rMore = h.compute({...base, g2On:true});
+  assert.ok(rMore.kv.retainCapBytes > r.kv.retainCapBytes, '启用G2后总容量增加');
+  assert.ok(rMore.kv.retainHr > r.kv.retainHr, '总容量增加时保存周期提高');
+  h.cfg(base); api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV 保存周期'), '输出区展示KV保存周期');
+  assert.ok(/KV 保存周期[\s\S]*?小时|KV 保存周期[\s\S]*?分钟|KV 保存周期[\s\S]*?天/.test(html));
+});
