@@ -1052,3 +1052,40 @@ test('stateShard 独立于 kvShard：Qwen/Flash/Kimi 按 linear value heads 切 
     assert.equal(kqEl.value, m.defaultKq, `${key} UI 默认 KV`);
   }
 });
+
+test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊断不影响推荐', () => {
+  const base = {
+    gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
+    memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
+    histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
+    pdMode: 'split', kvOn: false, slaPct: '95', tpForce: 8, ppForce: 1
+  };
+  const r = h.compute(base);
+  assert.ok(!r.error);
+  const a = r.allD;
+  assert.ok(a && a.valid, '纯D理论天花板可用');
+  assert.ok(a.maxConc > 0 && Number.isFinite(a.maxConc));
+  const sumBatch = a.mix.reduce((s,x) => s + x.n * x.batch, 0);
+  const sumGpus = a.mix.reduce((s,x) => s + x.n * x.gpus, 0);
+  assert.equal(sumBatch, a.maxConc, '天花板 = 混合纯D实例的 decode 活跃批之和');
+  assert.equal(sumGpus, a.gpusUsed, '混合实例 GPU 数等于使用数');
+  assert.ok(a.gpusUsed <= 8 && a.gpusIdle >= 0);
+  assert.equal(a.usedSlots, a.maxConc);
+  assert.ok(a.maxSlots >= a.usedSlots);
+  assert.ok(a.residualHbm >= 0);
+  assert.ok(a.bind === 'decode SLA' || a.bind === 'HBM槽位');
+  // 无前缀缓存、无 P 池的理论值不应受当前 kvOn 命中开关影响；推荐结果也不应因诊断值发生变化。
+  const on = h.compute(Object.assign({}, base, { kvOn: true }));
+  assert.ok(on.allD.valid);
+  assert.equal(on.allD.maxConc, a.maxConc);
+  assert.equal(on.allD.gpusUsed, a.gpusUsed);
+  assert.ok(Math.abs(on.nopd.concurrency - r.nopd.concurrency) > 1e-9, 'kvOn 仍只改变当前命中模型，不改变 allD 纯解码口径');
+
+  h.cfg(base);
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('D-only 理论天花板'));
+  assert.ok(html.includes('理论 decode 活跃并发上界'));
+  assert.ok(html.includes('不是可独立部署的方案'));
+  assert.ok(!/undefined|NaN/.test(html));
+});
