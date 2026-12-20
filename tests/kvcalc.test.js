@@ -1453,3 +1453,22 @@ test('第三轮复核：fallback 的 perf hitGuess 与 cache eff 一致；固定
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('观察均值') && html.includes('SLA判定值'), '固定并发页面同时展示均值与SLA判定');
 });
+
+test('第四轮复核：PD混合P采用确定性保守保证态，不再随固定迭代轮数振荡', () => {
+  const cfg = { pd:true, pdMode:'pd', kvOn:true, gpu:'h200', gpuPerNode:8, nodes:32, nodesPerDomain:32,
+                nvBW:900, rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53',
+                wq:'fp8', kq:'fp8', scenario:'custom', histLen:1048576, newLen:8400, outLen:700,
+                ttftTarget:600000, tpsTarget:80, slaPct:'95' };
+  const r1 = h.compute(cfg), r2 = h.compute(cfg);
+  assert.ok(r1.usePD && r1.pd.pMix.length > 0);
+  for(const x of r1.pd.pMix){
+    assert.equal(x.conservative, true, 'PD P 条目采用保守保证态');
+    assert.equal(x.actualConverged, true, '自上而下 e←min(e,T(e)) 已收敛');
+    const pIn = api.throughputOf(x.perf, {inShare:1, outShare:0}, x.eff);
+    assert.ok(Math.abs(x.pReq - pIn / r1.cfg.inLen) < 1e-6, 'pReq 与最终 eff/perf 一致');
+    assert.ok(x.cache.effHit <= x.eff + 1e-9, '最终 cache 已封顶到保证命中率');
+  }
+  assert.equal(r1.pd.pCache.oscillated, false);
+  assert.ok(Math.abs(r1.pd.pCache.effHit - r2.pd.pCache.effHit) < 1e-9, '结果不依赖调用次数');
+  assert.ok(Math.abs(r1.pd.best.rate - r2.pd.best.rate) < 1e-9, 'rate 不依赖调用次数');
+});
