@@ -138,6 +138,12 @@
     letter-spacing:-.5px;margin-top:3px}
   .kpi .u{font-size:11.5px;color:var(--dim);font-weight:500;margin-left:3px}
   .kpi .s{font-size:11px;color:#98a2b3;margin-top:2px}
+  .allD-ceil{display:flex;align-items:center;gap:14px;margin:14px 16px 8px;padding:14px 16px;
+    border:1px solid var(--brand);border-radius:10px;background:var(--brand-soft)}
+  .allD-ceil .num{font-family:var(--mono);font-size:32px;font-weight:800;line-height:1;color:var(--brand)}
+  .allD-ceil .num .u{font-size:13px;font-weight:600;margin-left:4px;color:var(--dim)}
+  .allD-ceil .cap{font-size:12.5px;font-weight:700;color:var(--ink)}
+  .allD-ceil .sub{font-size:11px;color:var(--dim);margin-top:2px}
 
   /* 推荐配置：P/D 大卡片（节点数 + 形态 + 供给/吞吐） */
   .rec-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;
@@ -2244,6 +2250,7 @@ function renderDeploy(r){
 /* D-only 理论天花板面板：仅诊断，不参与推荐选择。 */
 function renderAllD(r){
   const a = r.allD;
+  const cfg = r.cfg;
   if(!a || !a.valid){
     return `<div class="t"><h3>D-only 理论天花板</h3>
       <span class="pill red">全节点纯D无法满足 decode SLA</span></div>
@@ -2265,8 +2272,12 @@ function renderAllD(r){
     : `当前${label}：${fmt(active, 1)} 条（当前 decode SLA 未达标，不能与满足 SLA 的纯D天花板直接比较）`;
   return `<div class="t"><h3>D-only 理论天花板</h3>
     <span class="pill">全节点纯D · 无P池 · 无前缀 · 请求KV已就绪</span></div>
+    <div class="allD-ceil">
+      <div class="num">${fmt(a.maxConc, 0)}<span class="u">条</span></div>
+      <div><div class="cap">理论 decode 活跃并发上界</div>
+        <div class="sub">满足当前 decode SLA（${esc(String(cfg.slaPct || "95"))} 口径：每流 decode ≥ ${fmt(cfg.tpsTarget, 1)} tok/s）· 全节点纯D</div></div>
+    </div>
     <div class="note">
-      <b>理论 decode 活跃并发上界：${fmt(a.maxConc, 0)} 条</b>　
       纯D组合：${mix}　
       GPU 使用：${fmt(a.gpusUsed, 0)} / ${fmt(r.gpuTotal, 0)}（空闲 ${fmt(a.gpusIdle, 0)}）<br>
       HBM 槽位：${fmt(a.maxSlots, 0)}，活跃占用 ${fmt(a.usedSlots, 0)}，剩余 ${bytes(Math.max(0, a.residualHbm))}；
