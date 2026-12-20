@@ -245,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.8 · 2026-12</span>
+    <span class="badge" id="ver">v2.9 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -274,6 +274,12 @@
             <input type="number" id="nvBW" value="900" min="1" max="4000" step="10"></div>
           <div><label>显存利用率 <span class="q">%</span></label>
             <input type="number" id="memUtil" value="90" min="30" max="99"></div>
+        </div>
+        <div class="row two">
+          <div><label>PCIe 带宽 <span class="q">GB/s / GPU</span></label>
+            <input type="number" id="pcieBW" value="120" title="单 GPU 读写 G2 主机内存的 PCIe 上限" min="1" max="2000" step="1"></div>
+          <div><label>DDR 内存带宽 <span class="q">GB/s / 节点</span></label>
+            <input type="number" id="ddrBW" value="960" title="单节点 DDR 内存读写总带宽（G2 主机内存层）" min="1" max="20000" step="10"></div>
         </div>
         <div class="hint" id="nodeHint">节点 × 单节点 GPU = 集群总 GPU；域大小只由本输入决定，不按 GPU 型号推断。TP 组限制在域内，PP 允许跨域。</div>
       </div>
@@ -360,12 +366,12 @@
         </label></div>
       <div class="bd">
         <div class="row two">
-          <div><label>G2 host 缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
+          <div><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
           <div><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
         </div>
         <div class="row three">
-          <div><label title="G3.5/G4 全闪单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
-          <div><label>单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
+          <div><label title="持久化 KV 存储（统一 G3/G3.5/G4）单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
+          <div><label>持久化存储单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
           <div><label>设备台数</label><input type="number" id="g4N" value="10" min="0" max="1000"></div>
         </div>
         <div class="row two">
@@ -375,7 +381,7 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint" id="kvHint">关闭时不假设前缀缓存命中（命中=0，全部输入重算）；开启后才按历史前缀全部命中并展示 G2 / G2.5 / G3.5|G4 下层容量、带宽与寿命（下层不参与命中/TTFT/decode）。</div>
+        <div class="hint" id="kvHint">关闭时不考虑前缀缓存（命中=0，全部输入重算，即使还剩 HBM）。开启后按 HBM → G2 → G2.5 → 持久化存储四层容量覆盖计算历史前缀命中，并受各层有效读写带宽、PCIe/RDMA/节点存储网络限制；读回耗时计入 TTFT，读回慢于重算按重算。</div>
       </div>
     </section>
 
@@ -388,7 +394,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-v2 · 计算节点 + KV 分层存储（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪，可选）。
+    kvcalc-v2 · 计算节点 + 四层 KV 缓存（HBM / G2 主机内存 / G2.5 RDMA / G3/G3.5/G4 持久化），可选。
     模型参数取自 HuggingFace 公开 config 与模型卡；GPU 算力取自厂商公开规格；海光 S2000 为未发布参考值。
   </footer>
 </div>
@@ -399,8 +405,8 @@
    ---------------------------------------------------------------------
    本版边界：
      · 权重在 HBM；KV 默认全部落在 HBM；
-     · 可选 KV 分层：G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪（开关默认关闭）；
-     · 开启 KV 时历史前缀全部按命中，关闭时命中=0；HBM 在途 KV 是硬上限；KV 下层只作容量/寿命展示。
+     · 可选四层 KV 缓存：HBM / G2 主机内存 / G2.5 RDMA 内存池 / G3/G3.5/G4 持久化存储（总开关默认关闭）；
+     · 关闭 KV 时命中=0、全部输入重算；开启后四层容量与带宽共同决定历史前缀覆盖率（HBM/G2/G2.5/持久化），命中率再反馈到 SLA 并发与形态选择。
    口径：
      · prefill 是算力瓶颈，decode 是「逐层显存读取 + 每层 all-reduce」；
      · 常数由 ai4090（2×RTX4090, Qwen3.8-27B-INT4）实测校准；
@@ -685,6 +691,8 @@ function readCfg(){
     nodesPerDomain: Math.max(1, Math.round(num("nodesPerDomain", 32))),
     rdmaBW: Math.max(0.1, num("rdmaBW", 320)),
     nvBW: Math.max(0.1, num("nvBW", 900)),
+    pcieBW: Math.max(0.1, num("pcieBW", 120)),
+    ddrBW: Math.max(0.1, num("ddrBW", 960)),
     memUtil: clamp(num("memUtil", 90), 30, 99),
     model: $("model").value,
     wq: $("wq").value,
@@ -842,7 +850,7 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
 /* 读回带宽口径：
    · G2 host：每 GPU PCIe Gen6 x16 ≈ 120 GB/s（本机内存）
    · G2.5 RDMA 池：每节点 4×CX8 = 320 GB/s × 0.70 多网卡聚合效率 = 224 GB/s
-   · G3.5|G4 全闪：单请求受「每计算节点存储带宽」限制（默认 80 GB/s）；
+   · G3/G3.5/G4 持久化存储：单请求受「每计算节点存储带宽」限制（默认 80 GB/s）；
      集群聚合带宽 = min(阵列带宽, 节点数 × 每节点存储带宽)                    */
 function kvReadersOf(shape, m){
   // 一条请求的 KV 落在多少个 rank 上：DPA 每级 1 个 rank；TP attention 按 KV heads 切
@@ -858,12 +866,15 @@ function makeKVTiers(cfg, nInst, kvPerReq, readers){
   const nodes = Math.max(1, cfg.nodes || 1);
   const rdmaBw = Math.max(0.1, cfg.rdmaBW || 320) * CAL.rdmaEff;
   const g4Total = cfg.g4CapTB > 0 && cfg.g4N > 0 ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
+  const pcieBw = Math.max(0.1, cfg.pcieBW || 120);
+  const ddrBw = Math.max(0.1, cfg.ddrBW || 960);
+  const g2NodeBw = Math.min(ddrBw, pcieBw * (cfg.gpuPerNode || 8));
   const raw = [
-    {k:"G2  host DRAM",    on: cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),  bw: 120,
-     aggBw: 120 * (cfg.gpuPerNode || 8) * nodes, shared: false},
+    {k:"G2  host DRAM",    on: cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),
+     bw: pcieBw, aggBw: g2NodeBw * nodes, shared: false},
     {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
      aggBw: rdmaBw * nodes, shared: true},
-    {k:"G3.5|G4 全闪",     on: g4Total > 0, capGB: g4Total, bw: Math.max(0.1, cfg.nodeStoreBw || 80),
+    {k:"G3/G3.5/G4 持久化",  on: g4Total > 0, capGB: g4Total, bw: Math.max(0.1, cfg.nodeStoreBw || 80),
      aggBw: Math.min(cfg.g4Bw * Math.max(1, cfg.g4N), (cfg.nodeStoreBw || 80) * nodes), shared: true}
   ];
   return raw.filter(t => t.on).map(t => {
@@ -895,8 +906,8 @@ function ttftQueueMs(serviceMs, B, pct){
   return serviceMs * Math.max(1, Math.min(b, Math.ceil(q * b)));
 }
 
-/* 对给定形态完整求解一遍。HBM 在途 KV 是硬上限，b 不超过槽位；
-   开启 KV 时历史前缀全部按命中，关闭时命中=0；不再做缓存概率/换出折减；剩余 HBM 只做布局统计。 */
+/* 对给定形态完整求解一遍。HBM 在途 KV 是硬上限，b 不超过槽位；关闭 KV 命中=0。
+   开启 KV 时按四层容量覆盖率、分层读写带宽和读回耗时求历史前缀命中，并在每个候选并发上做命中→prefill→TTFT 的固定点迭代。 */
 function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget, m,
                          wBytes, attnW, expertW, gpuTotal, kvOnOverride){
   const c = (kvOnOverride === undefined || kvOnOverride === cfg.kvOn)
@@ -910,20 +921,39 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
   const slotsRaw = slotsForShape(m, shape, slotFree, kvReqOnly, stateReq);
   if(slotsRaw < 1) return null;
   const slots = slotsRaw;
-  const tiers = makeKVTiers(c, nInst, kvPerReq, kvReadersOf(shape, m));
   const kPct = slaKCoeff(c.slaPct);
   const ratio = loadRatio(c);
-  const hit0 = histShareOf(c);
+  const hit0 = c.kvOn ? histShareOf(c) : 0;
+  const evalMemo = new Map();
   const evalAt = (b) => {
-    // 开启 KV 时历史前缀全部命中，关闭时命中=0：不再迭代缓存容量/复用概率。
-    const eff = hit0;
-    const perf = instancePerf(g, c, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
-    const tInst = throughputOf(perf, ratio, eff);
-    const cache = simpleCache(c, eff);
+    if(evalMemo.has(b)) return evalMemo.get(b);
+    // 每个候选并发都先求缓存命中，再把命中反馈给 prefill/TTFT 重新求 perf；
+    // 反复固定点迭代，因为命中改变预填充耗时，也可能改变 HBM 带宽可用量。
+    let eff = c.kvOn ? hit0 : 0;
+    let perf, tInst, reqRate, cache;
+    for(let it = 0; it < 4; it++){
+      const cc = Object.assign({}, c, {_hitOverride: c.kvOn ? eff : 0});
+      perf = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
+      tInst = throughputOf(perf, ratio, eff);
+      reqRate = tInst / Math.max(1, c.inLen + c.outLen);
+      cache = evalCacheForCandidate(c, m, shape, nInst, b, kvTok, kvPerReq, perf,
+                                    wBytes, attnW, expertW, budget, g, reqRate, perf.prefillTps);
+      const newEff = c.kvOn ? cache.effHit : 0;
+      if(Math.abs(newEff - eff) < 1e-5){ eff = newEff; break; }
+      eff = newEff;
+    }
+    // 用收敛后的命中率再求一次性能/缓存；避免最后一轮仍使用上一轮命中率。
+    const cc = Object.assign({}, c, {_hitOverride: c.kvOn ? eff : 0});
+    perf = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
+    tInst = throughputOf(perf, ratio, eff);
+    reqRate = tInst / Math.max(1, c.inLen + c.outLen);
+    cache = evalCacheForCandidate(c, m, shape, nInst, b, kvTok, kvPerReq, perf,
+                                  wBytes, attnW, expertW, budget, g, reqRate, perf.prefillTps);
+    eff = c.kvOn ? cache.effHit : 0;
+    cache.effHit = eff;
     const missIn = c.inLen * (1 - eff);
-    // 同一实例的 chunked prefill 按 FIFO 服务：每条请求需 missIn/有效吞吐秒。
-    // 第 j 条完成于 j×服务间隔；均值是 (B+1)/2 个间隔，P95/P99 取实际完成序位。
-    const serviceMs = missIn / Math.max(1, perf.prefillTps) * 1000;
+    // 同一实例的 chunked prefill 按 FIFO 服务；缓存读回耗时计入单请求服务时间。
+    const serviceMs = missIn / Math.max(1, perf.prefillTps) * 1000 + cache.readMs;
     const ttftMean = ttftQueueMs(serviceMs, b, "mean") + perf.prefillFillMs + perf.handoffMs;
     const ttftP99 = ttftQueueMs(serviceMs, b, "99") + perf.prefillFillMs + perf.handoffMs;
     const ttftQ = ttftQueueMs(serviceMs, b, c.slaPct)
@@ -933,8 +963,10 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     const decodeSec = c.outLen / Math.max(1e-9, perf.decodePerStream);
     const concInst = rateInst * (ttftMean / 1000 + decodeSec);
     const slaOk = ttftQ <= c.ttftTarget && tpsQ >= c.tpsTarget;
-    return {b, perf, tInst, cache, eff, ttftMean, ttftP99, ttftQ, tpsQ, slaOk,
-            rateInst, concInst};
+    const result = {b, perf, tInst, cache, eff, ttftMean, ttftP99, ttftQ, tpsQ, slaOk,
+                    rateInst, concInst};
+    evalMemo.set(b, result);
+    return result;
   };
   // 固定每实例并发 B：不做 SLA/并发二分，直接报告该 B 下的 TTFT / decode 均值。
   if(c.concOverride != null){
@@ -962,6 +994,37 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     const ev = evalAt(mid);
     if(ev.slaOk){ Bsla = mid; bestVal = ev; lo = mid + 1; }
     else hi = mid - 1;
+  }
+  // 开启缓存后，命中率由 HBM 余量随并发变化，可支持并发不保证单调。
+  // 除二分外再做一组稀疏迭代探测，并在可行探测点与下一个不可行点之间做局部二分细化。
+  if(c.kvOn && hiB > 1){
+    const probes = new Set([1, hiB]);
+    const probeCount = Math.min(8, hiB);
+    for(let i = 1; i < probeCount; i++){
+      probes.add(Math.max(1, Math.min(hiB, Math.round(1 + (hiB - 1) * i / Math.max(1, probeCount - 1)))));
+    }
+    const sorted = Array.from(probes).sort((a,b) => a - b);
+    let bestScan = Bsla;
+    const probeOk = new Map();
+    for(const bb of sorted){
+      const ev = evalAt(bb), ok = !!ev.slaOk;
+      probeOk.set(bb, ok);
+      if(ok && bb > Bsla){ Bsla = bb; bestVal = ev; }
+      if(ok) bestScan = Math.max(bestScan, bb);
+    }
+    // 在最大可行探测点与下一个更大探测点之间细化（若该探测点不可行）。
+    for(let i = 0; i < sorted.length; i++){
+      if(!probeOk.get(sorted[i])) continue;
+      const next = i + 1 < sorted.length ? sorted[i + 1] : hiB;
+      if(next <= sorted[i] || probeOk.get(next)) continue;
+      let lo = sorted[i], hi = next;
+      while(lo <= hi){
+        const mid = (lo + hi) >> 1;
+        const ev = evalAt(mid);
+        if(ev.slaOk){ Bsla = Math.max(Bsla, mid); bestVal = ev; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+    }
   }
   if(!Bsla){
     // B=1 已是最小排队与最高单流速度；若它也不达标，不能反推高并发达标。
@@ -1192,15 +1255,15 @@ function loadRatio(cfg){
 }
 
 function histShareOf(cfg){
+  // 缓存模型迭代时可用 _hitOverride 传入“总输入 token 命中率”，避免内部重复求值。
+  if(cfg && cfg._hitOverride != null) return clamp(cfg._hitOverride, 0, 1);
   // KV 前缀缓存未开启时，不假设历史前缀命中（否则会把所有请求都当成可复用前缀）。
-  // 开启 KV 存储后，历史前缀按本版简化口径全部命中；关闭时命中为 0，prefill 需重算全部输入。
   if(!cfg.kvOn) return 0;
   const inLen = Math.max(1, cfg.inLen != null ? cfg.inLen : ((cfg.histLen || 0) + (cfg.newLen || 0)));
   return clamp((cfg.histLen || 0) / inLen, 0, 1);
 }
 
-/* 简化口径：开启 KV 时历史前缀全部按命中，关闭时命中=0；不再按缓存容量/复用间隔/读回延迟折减。
-   只需保留一个 HBM 直接命中标记，KV 分层仅用于容量、带宽和寿命展示。 */
+/* 旧版全命中标记（保留兼容字段；新求解器使用四层容量覆盖缓存对象）。 */
 function simpleCache(cfg, hit){
   const hs = hit != null ? clamp(hit, 0, 1) : histShareOf(cfg);
   return {
@@ -1211,7 +1274,109 @@ function simpleCache(cfg, hit){
   };
 }
 
-/* TTFT：开启 KV 时历史前缀全部命中，只计算新增 token；关闭时按整段输入计算 */
+/* 新的四层前缀缓存模型（简化、容量覆盖率口径）。
+   HBM 前缀池独立于当前活跃请求的 KV：活跃请求始终按完整上下文占用，下一批不能复用。
+   需求 = 当前实例并发数 × 历史前缀 KV 字节数；HBM→G2→G2.5→持久化逐层容量覆盖。
+   每层再受有效读写带宽与“读回比重算还慢就不算命中”的约束；读写带宽共享。
+   只缓存历史前缀；未命中历史写入缓存（默认写入最快可用层）消耗写带宽；不写新提示词/输出。 */
+function buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf, wBytes, attnW, expertW, budget, g, readers){
+  if(!cfg.kvOn) return [];
+  const kvReqOnly = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
+  const stateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
+  const freeBytes = budget * shape.gpus - weightFootprint(shape, wBytes, attnW, expertW);
+  if(freeBytes <= 0) return [];
+  const slotFree = Math.max(0, freeBytes - budget * shape.gpus * CAL.overHead);
+  const kvShard = kvShardOf(m, shape), stateShard = stateShardOf(m, shape);
+  const perGpuReq = kvReqOnly / Math.max(1, kvShard)
+                  + (hasLinearState(m) ? stateReq / Math.max(1, stateShard) : 0);
+  const activeMem = shape.gpus * Math.max(0, B) * perGpuReq;
+  const hbmCap = Math.max(0, slotFree - activeMem);
+  let activeBwPerGpu = 0;
+  if(perf && perf.stepUs > 0 && perf.memBytesPerGpu > 0){
+    activeBwPerGpu = Math.min(g.bw * 1e9, perf.memBytesPerGpu / (perf.stepUs * 1e-6));
+  }
+  const hbmAvailBw = Math.max(0, (g.bw * 1e9 - activeBwPerGpu) * shape.gpus);
+  const tiers = [{name:"HBM", kind:"HBM", cap:hbmCap, readBw:hbmAvailBw, writeBw:hbmAvailBw,
+                  shared:false, capPerInstGB:hbmCap / 1e9, aggBw:g.bw * 1e9 * shape.gpus / 1e9}];
+  for(const t of makeKVTiers(cfg, nInst, kvPerReq, readers)){
+    tiers.push({name:t.k, kind:t.k, cap:t.capPerInst * 1e9,
+                readBw:t.readBw * 1e9, writeBw:t.readBw * 1e9,
+                shared:t.shared, capPerInstGB:t.capPerInst, aggBw:t.aggBw,
+                pathBw:t.pathBw, fairBw:t.fairBw, raw:t});
+  }
+  return tiers;
+}
+
+function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps){
+  const histBytes = Math.max(0, histLen) * kvTok;
+  const demand = Math.max(0, B) * histBytes;
+  const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen), 0, 1);
+  const layers = tiers.map(t => Object.assign({}, t, {cover:0, readBytes:0, writeBytes:0, readMs:0, writeMs:0}));
+  if(!cfg.kvOn || !(demand > 0) || !(histBytes > 0)){
+    return {coverage:0, histShare, effHit:0, layers, readMs:0, writeMs:0,
+            writeBytes:0, missBytes:histBytes, readBwShort:false, writeBwShort:false};
+  }
+  // 未命中历史写入最快、且有实际写带宽的可用层；容量满按比例覆盖（不模拟 LRU/逐条淘汰）。
+  const writeDest = layers.find(t => t.cap > 1e-9 && t.writeBw > 1e-9) || null;
+  let coverage = 0, missBytes = 0; // 从“无未命中写入”起步，迭代收敛到覆盖率与写入带宽的共同固定点
+  // 固定点：覆盖率决定 miss 写入量，写入量又占用该层读写总带宽。
+  for(let it = 0; it < 3; it++){
+    let remaining = demand;
+    let readMs = 0;
+    for(const t of layers){
+      t.cover = 0; t.readBytes = 0; t.writeBytes = 0; t.readMs = 0; t.writeMs = 0;
+      if(!(t.cap > 0) || !(t.readBw > 0) || !(remaining > 0)) continue;
+      // 先按容量得到本层可覆盖的总需求比例（相对全部需求）。
+      let cover = Math.min(remaining, t.cap) / demand;
+      // 读写共享层带宽：本层每请求可分摊字节 = 带宽 / 实例请求率。
+      const bwPerReq = t.readBw / Math.max(1e-12, reqRate);
+      const writeBytesHere = (writeDest === t) ? missBytes : 0;
+      const maxReadBytesPerReq = Math.max(0, bwPerReq - writeBytesHere);
+      const bwCover = maxReadBytesPerReq / Math.max(1e-12, histBytes);
+      cover = Math.min(cover, bwCover);
+      if(cover <= 0) continue;
+      const readBytesPerReq = cover * histBytes;
+      const readMsLayer = readBytesPerReq / t.readBw * 1000;
+      // 读回时间不短于重算时间 → 该层不作为有效命中，按重算。
+      const recomputeMs = (cover * histLen) / Math.max(1, prefillTps) * 1000;
+      if(readMsLayer >= recomputeMs){
+        t.readBwShort = true;
+        continue;
+      }
+      t.cover = cover;
+      t.readBytes = readBytesPerReq;
+      t.readMs = readMsLayer;
+      readMs += readMsLayer;
+      remaining -= cover * demand;
+    }
+    const newCoverage = clamp(1 - remaining / demand, 0, 1);
+    if(Math.abs(newCoverage - coverage) < 1e-6){ coverage = newCoverage; break; }
+    coverage = newCoverage;
+    missBytes = (1 - coverage) * histBytes;
+  }
+  const writeBytes = (1 - coverage) * histBytes;
+  let totalWriteMs = 0;
+  if(writeDest){
+    writeDest.writeBytes = writeBytes;
+    // 写带宽（同样受读写共享带宽约束；写不直接计入 TTFT，只作为容量填充成本/约束）。
+    totalWriteMs = writeDest.writeBw > 0 ? writeBytes / writeDest.writeBw * 1000 : Infinity;
+  }
+  let readMs = 0;
+  for(const t of layers) readMs += t.readMs || 0;
+  const readBwShort = layers.some(t => t.readBwShort);
+  const writeBwShort = !!(writeDest && writeDest.writeBw > 0 && reqRate * writeBytes > writeDest.writeBw + 1e-9);
+  return {coverage, histShare, effHit: coverage * histShare, layers, readMs,
+          writeMs: totalWriteMs, writeBytes, missBytes, readBwShort, writeBwShort};
+}
+
+function evalCacheForCandidate(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
+                               wBytes, attnW, expertW, budget, g, reqRate, prefillTps){
+  const tiers = buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
+                                wBytes, attnW, expertW, budget, g, kvReadersOf(shape, m));
+  return evalCacheCoverage(cfg, tiers, B, cfg.histLen || 0, kvTok, reqRate, prefillTps);
+}
+
+/* TTFT 辅助：关闭 KV 时按整段输入；开启后命中率由缓存模型给出。 */
 function ttftOf(cfg, perf, hit, extraMs){
   const miss = cfg.inLen / Math.max(1, perf.prefillTpsCold || perf.prefillTps) * 1000
              + (perf.prefillFillMs || 0) + perf.handoffMs + extraMs;
@@ -1437,14 +1602,33 @@ function computeCore(cfg, noAlt){
         if(slots < 1) continue;
         let conc = 1, perf, cap = 0, slaOk = false, effP = hit, cacheP = null, sideMargin = 0;
         if(kind === "P"){
-          const hit0 = hit;
+          // PD 前缀缓存服务 P 池；这里用 P 实例的最大可能份额（全部节点做 P）保守估算，
+          // 最终 P 实例数会更少、下层共享份额只会更大；命中结果在 P 侧按容量/带宽迭代。
+          const nPcache = Math.max(1, Math.floor(gpuTotal / shape.gpus));
+          const hit0 = cfg.kvOn ? hit : 0;
           const evalP = (b) => {
-            const eff = hit0;
-            const pp = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, 0, "pd");
-            const pIn = throughputOf(pp, {inShare:1, outShare:0}, eff);
-            const cache = simpleCache(cfg, eff);
+            let eff = hit0, pp, pIn, cache;
+            for(let it = 0; it < 4; it++){
+              const cc = Object.assign({}, cfg, {_hitOverride: cfg.kvOn ? eff : 0});
+              pp = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, 0, "pd");
+              pIn = throughputOf(pp, {inShare:1, outShare:0}, eff);
+              const reqRateP = pIn / Math.max(1, cfg.inLen);
+              cache = evalCacheForCandidate(cfg, m, shape, nPcache, b, kvTok, kvPerReq, pp,
+                                            wBytes, attnW, expertW, budget, g, reqRateP, pp.prefillTps);
+              const newEff = cfg.kvOn ? cache.effHit : 0;
+              if(Math.abs(newEff - eff) < 1e-5){ eff = newEff; break; }
+              eff = newEff;
+            }
+            const cc = Object.assign({}, cfg, {_hitOverride: cfg.kvOn ? eff : 0});
+            pp = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, 0, "pd");
+            pIn = throughputOf(pp, {inShare:1, outShare:0}, eff);
+            const reqRateP = pIn / Math.max(1, cfg.inLen);
+            cache = evalCacheForCandidate(cfg, m, shape, nPcache, b, kvTok, kvPerReq, pp,
+                                          wBytes, attnW, expertW, budget, g, reqRateP, pp.prefillTps);
+            eff = cfg.kvOn ? cache.effHit : 0;
+            cache.effHit = eff;
             const missIn = cfg.inLen * (1 - eff);
-            const serviceMs = missIn / Math.max(1, pp.prefillTps) * 1000;
+            const serviceMs = missIn / Math.max(1, pp.prefillTps) * 1000 + cache.readMs;
             const tMean = ttftQueueMs(serviceMs, b, "mean") + pp.prefillFillMs + xferMs;
             const tP99 = ttftQueueMs(serviceMs, b, "99") + pp.prefillFillMs + xferMs;
             const tQ = ttftQueueMs(serviceMs, b, cfg.slaPct) + pp.prefillFillMs + xferMs;
@@ -1516,12 +1700,12 @@ function computeCore(cfg, noAlt){
             const tot  = rate * (cfg.inLen + cfg.outLen);
             const slaOk = ps.slaOk && ds.slaOk;
             const slaMargin = Math.min(ps.slaMargin, ds.slaMargin);
-            const candTput = tot * (ratio.inShare * (1 - hit) + ratio.outShare);
+            const candTput = tot * (ratio.inShare * (1 - ps.eff) + ratio.outShare);
             const cand = {nP, nD, rate, conc, tot, tput: candTput, slaOk, slaMargin,
                           P: nP * pIn, D: nD * dOut,
-                          prefillTok: tot * ratio.inShare * (1 - hit),
+                          prefillTok: tot * ratio.inShare * (1 - ps.eff),
                           decodeTok:  tot * ratio.outShare,
-                          hitTok:     tot * ratio.inShare * hit,
+                          hitTok:     tot * ratio.inShare * ps.eff,
                           gpusUsed: nP * pShape.gpus + nD * dShape.gpus,
                           gpusIdle: gpuTotal - (nP * pShape.gpus + nD * dShape.gpus),
                           dConc: ds.conc, dSlots: ds.slots, pConc: ps.conc,
@@ -1554,15 +1738,15 @@ function computeCore(cfg, noAlt){
         const pConc = bestP.conc, pSlots = bestP.slots;
         const dReqRate = dOut / Math.max(1, cfg.outLen);
         const dReqTotal = best.nD * dReqRate;
-        // P 缓存只用 P 实例的 G2 与 P 侧读者；D 输出走共享层写入，不占 P 的 G2。
-        const tiersP = makeKVTiers(cfg, best.nP, kvPerReq, kvReadersOf(pShape, m));
-        const effP = hit;
+        // P 池缓存按 P 侧候选的容量/带宽覆盖结果；D 池 HBM 不做前缀缓存，D 输出不回写。
+        const effP = bestP.eff;
         const decodeSec = cfg.outLen / Math.max(1e-6, dPerf.decodePerStream);
         const pPerf = bestP.perf, pIn = bestP.cap, pRate = pIn / Math.max(1, cfg.inLen);
-        const cacheP = simpleCache(cfg, effP);
+        const cacheP = bestP.cache;
         const actualRate = Math.min(best.nP * pRate, dReqTotal);
         const pMissIn = cfg.inLen * (1 - effP);
-        const pServiceMs = pMissIn / Math.max(1, pPerf.prefillTps) * 1000;
+        const pServiceMs = pMissIn / Math.max(1, pPerf.prefillTps) * 1000
+                         + (cacheP ? cacheP.readMs || 0 : 0);
         const pTtftMean = ttftQueueMs(pServiceMs, pConc, "mean") + pPerf.prefillFillMs + xferMs;
         const pTtftP99 = ttftQueueMs(pServiceMs, pConc, "99") + pPerf.prefillFillMs + xferMs;
         const pTtftQ = ttftQueueMs(pServiceMs, pConc, cfg.slaPct) + pPerf.prefillFillMs + xferMs;
@@ -1581,8 +1765,9 @@ function computeCore(cfg, noAlt){
           const meanP = pNum / Math.max(1e-9, pCap);
           const meanD = dNum / Math.max(1e-9, dCap);
           const tot = rate * (cfg.inLen + cfg.outLen);
-          return {pCap, dCap, pNum, dNum, used, rate, tot,
-                  tput: tot * (ratio.inShare * (1 - hit) + ratio.outShare),
+          const pEffW = pCap > 0 ? pm.reduce((a,x) => a + x.n * x.pReq * (x.eff || 0), 0) / pCap : 0;
+          return {pCap, dCap, pNum, dNum, used, rate, tot, pEffW,
+                  tput: tot * (ratio.inShare * (1 - pEffW) + ratio.outShare),
                   conc: rate * (meanP + meanD)};
         };
         const cloneMix = (pm, dm) => ({
@@ -1669,10 +1854,14 @@ function computeCore(cfg, noAlt){
         const dCapTok = finalMix.d.reduce((a,x) => a + x.n * x.cap, 0);
         const conc = finalSt.conc;
         const tot = finalSt.rate * (cfg.inLen + cfg.outLen);
+        const pReqTotalMix = finalMix.p.reduce((a,x) => a + x.n * x.pReq, 0);
+        const effPmix = pReqTotalMix > 0
+          ? finalMix.p.reduce((a,x) => a + x.n * x.pReq * (x.eff || 0), 0) / pReqTotalMix
+          : effP;
         best.rate = finalSt.rate; best.conc = conc; best.tot = tot; best.tput = finalSt.tput;
         best.P = pCapTok; best.D = dCapTok;
-        best.prefillTok = tot * ratio.inShare * (1 - effP);
-        best.hitTok = tot * ratio.inShare * effP;
+        best.prefillTok = tot * ratio.inShare * (1 - effPmix);
+        best.hitTok = tot * ratio.inShare * effPmix;
         best.decodeTok = tot * ratio.outShare;
         best.pSlaOk = pAllSla; best.dSlaOk = dAllSla;
         best.slaOk = pAllSla && dAllSla;
@@ -1685,7 +1874,7 @@ function computeCore(cfg, noAlt){
               kvReqBytes, xferMs,
               maxP: Math.floor(gpuTotal / pShape.gpus),
               pConc, dConc: bestD.conc, pSlots, dSlots: bestD.slots,
-              pSlaOk:pAllSla, dSlaOk:dAllSla, pEffHit: effP, pCache: cacheP,
+              pSlaOk:pAllSla, dSlaOk:dAllSla, pEffHit: effPmix, pCache: cacheP,
               pTtftMean, pTtftP95: pTtftP99, pTtftQ,
               pMix: finalMix.p, dMix: finalMix.d,
               pInstances: nPtotal, dInstances: nDtotal};
@@ -1859,7 +2048,7 @@ function computeCore(cfg, noAlt){
   // PD 需要 P、D 两套完整权重，GPU 不够时不可行
   result.pdFeasible = !!(pd && pd.best && pd.best.nP > 0 && pd.best.nD > 0);
 
-  /* ---------- KV 分层缓存（HBM 前缀 / G2 / G2.5 / G4） ---------- */
+  /* ---------- KV 分层缓存（四层容量覆盖模型） ---------- */
   {
     const cache = usePD ? pd.pCache : nopd.cache;
     const nInstTiers = usePD ? pd.best.pInstances : nopd.nInst;
@@ -1867,29 +2056,36 @@ function computeCore(cfg, noAlt){
     const layers = (cache && cache.layers) || [];
     const hbmLayer = layers.find(x => x.name === "HBM");
     const hbmEffHit = cache && hbmLayer
-      ? Math.max(0, Math.min(1, (cache.histShare || 0) * (hbmLayer.usedFrac || 0)))
+      ? Math.max(0, Math.min(1, (cache.histShare || 0) * (hbmLayer.cover || 0)))
       : 0;
     for(const t of tiers){
       const layer = layers.find(x => x.name === t.k);
       if(layer){
-        t.readBw = layer.readBw; t.latMs = layer.latMs;
-        t.dataStill = layer.frac * (cache.histShare || 0);
-        t.used = layer.usedFrac * (cache.histShare || 0);
-        t.readFrac = layer.readFrac;
-        t.windowHr = layer.windowHr;
+        t.readBw = layer.readBw / 1e9;
+        t.writeBw = layer.writeBw / 1e9;
+        t.capBytes = layer.cap;
+        t.cover = layer.cover || 0;
+        t.readBytes = layer.readBytes || 0;
+        t.writeBytes = layer.writeBytes || 0;
+        t.readMs = layer.readMs || 0;
+        t.writeMs = layer.writeMs || 0;
+        t.latMs = layer.readMs || 0; // 兼容旧字段
+        t.dataStill = layer.cover || 0;
+        t.used = layer.cover || 0;
+        t.readFrac = layer.cover || 0;
       }
     }
     const reqRateTotal = usePD ? pd.best.rate : (nopd.tInst * nopd.nInst / Math.max(1, cfg.inLen + cfg.outLen));
-    const missHist = cfg.histLen * (1 - (cache ? cache.cdf : 0));
-    const writeTok = missHist + cfg.newLen + cfg.outLen;
-    const writeGBPerDay = reqRateTotal * 86400 * writeTok * kvTok / 1e9;
+    const coverage = cache ? cache.coverage || 0 : 0;
+    const missHist = cfg.histLen * (1 - coverage);
+    // 只缓存历史前缀；新提示词/输出不写入缓存（按用户补充口径）。
+    const writeTok = missHist;
+    const writeGBPerDay = cfg.kvOn ? reqRateTotal * 86400 * writeTok * kvTok / 1e9 : 0;
     const g4OnlyGB = (cfg.kvOn && cfg.g4CapTB > 0 && cfg.g4N > 0) ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
     const tbwGB = g4OnlyGB * cfg.dwpd * 365 * CAL.ssdLifeYr;
     const lifeYr = writeGBPerDay > 0 && g4OnlyGB > 0 ? tbwGB / writeGBPerDay / 365 : Infinity;
-    const retainHr = layers.reduce((a,x) => a + (isFinite(x.windowHr) ? x.windowHr : 0), 0);
+    const retainHr = 0;
     const slotsHBM = usePD ? pd.pSlots : nopd.slots;
-    // HBM 布局区按整个池汇总；KV 表统一用这个总量。
-    // 简化口径：开启 KV 时历史前缀全部命中，关闭时命中=0；下层介质只保留容量/带宽/寿命展示。
     const hbmPrefixSlots = Math.max(0, hbm.prefixSlots);
     const hbmPrefixHbm = Math.max(0, hbm.prefixHbm);
     const slotsSpill = tiers.reduce((a,t) => a + t.slotsPerInst, 0);
@@ -1907,19 +2103,23 @@ function computeCore(cfg, noAlt){
       cache, layers, tiers, slotsHBM, slotsSpill, slotsAll, extraSlots: slotsSpill,
       hbmEffHit,
       base, withKV,
-      penaltyNoKV: cache ? cache.recomputeHistMs : 0,
-      penaltyMs: 0,
-      readDemandGBs: 0, readSupplyGBs: tiers.reduce((a,t)=>a+t.aggBw,0), bwShort: false,
+      penaltyNoKV: cache ? cache.recomputeHistMs || 0 : 0,
+      penaltyMs: cache ? cache.readMs || 0 : 0,
+      readDemandGBs: cache ? reqRateTotal * (cache.histShare || 0) * cfg.histLen * kvTok * coverage / 1e9 : 0,
+      readSupplyGBs: layers.reduce((a,x) => a + (x.readBw || 0) / 1e9, 0),
+      bwShort: !!(cache && (cache.readBwShort || cache.writeBwShort)),
       lifeYr, writeGBPerDay, retainHr, g4OnlyGB,
-      covered: 0, uncovered: 0,
+      covered: coverage * cfg.histLen,
+      uncovered: (1 - coverage) * cfg.histLen,
       effHit: cache ? cache.effHit : 0,
       histShare: cache ? cache.histShare : (cfg.histLen / Math.max(1, cfg.inLen)),
-      dataStill: cache ? cache.cdfStill * (cache.histShare || 0) : 0,
-      cdf: cache ? cache.cdf : 0,
+      dataStill: coverage,
+      cdf: coverage,
       hbmPrefixSlots, hbmPrefixHbm,
-      readAvgMs: 0,
-      recomputeMs: cache ? cache.recomputeHistMs : 0,
-      writeTok, reqRateTotal
+      readAvgMs: cache ? cache.readMs || 0 : 0,
+      recomputeMs: cache ? (cfg.histLen * (1 - coverage) / Math.max(1, (usePD ? pd.pPerf.prefillTps : nopd.perf.prefillTps))) * 1000 : 0,
+      writeTok, reqRateTotal,
+      layerHits: cache && cache.layers ? cache.layers.map(x => ({name:x.name, coverage:x.cover, readBytes:x.readBytes, writeBytes:x.writeBytes, readMs:x.readMs, cap:x.cap, readBw:x.readBw, writeBw:x.writeBw})) : []
     };
   }
   return result;
@@ -2076,7 +2276,7 @@ function renderAlerts(r){
   }
   const rows = [];
   if(!sla.ttftOk){
-    rows.push(`<tr><td class="k">TTFT（历史前缀命中）</td>
+    rows.push(`<tr><td class="k">TTFT（含前缀命中）</td>
       <td class="v">${msf(sla.ttftVal)}</td>
       <td class="t">目标 ${msf(cfg.ttftTarget)}，超出 ${msf(sla.ttftVal - cfg.ttftTarget)}</td></tr>`);
     rows.push(`<tr><td class="k">TTFT（P95）</td>
@@ -2209,7 +2409,7 @@ function renderDeploy(r){
         <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
       <div class="kpi"><div class="k">prefill（新算）</div>
         <div class="v">${fmt(n.prefillTok, 0)}<span class="u">tok/s</span></div>
-        <div class="s">历史前缀命中 ${fmt(n.effHit * 100, 1)}%，其中 ${fmt(n.hitTok, 0)} tok/s 不重算</div></div>
+        <div class="s">总输入 token 命中 ${fmt(n.effHit * 100, 1)}%，其中 ${fmt(n.hitTok, 0)} tok/s 不重算（前缀容量覆盖率 ${fmt((n.cache && n.cache.coverage || 0) * 100, 1)}%）</div></div>
       <div class="kpi"><div class="k">decode</div>
         <div class="v">${fmt(n.decodeTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">输出侧生成能力</div></div>
@@ -2234,7 +2434,7 @@ function renderDeploy(r){
         <div class="kv"><span>单实例 decode</span><b>${fmt(perf.decodeAggTps, 0)} tok/s</b></div>
         <div class="kv"><span>decode 单流</span><b>${fmt(perf.decodePerStream, 1)} tok/s</b></div>
         <div class="kv"><span>TPOT P99（单流）</span><b>${fmt(perf.tpotP99, 1)} ms <i style="font-style:normal;color:var(--dim)">(${fmt(perf.tpsP99, 1)} tok/s)</i></b></div>
-        <div class="kv"><span>TTFT 平均（历史前缀命中）</span><b>${msf(r.ttft.ttftMean)}</b></div>
+        <div class="kv"><span>TTFT 平均（含前缀命中读回）</span><b>${msf(r.ttft.ttftMean)}</b></div>
         <div class="kv"><span>TTFT P95</span><b>${msf(r.ttft.ttftP95)}</b></div>
         <div class="kv"><span>每请求固定状态（含 mamba 槽）</span><b>${bytes(r.fixedReqBytes)}</b></div>
       </div>
@@ -2295,7 +2495,7 @@ function renderDeploy(r){
       <b>PD 交接开销：</b>每请求 KV（${bytes(r.pd.kvReqBytes)}）要从 P 经 RDMA 搬到 D，
       按 ${fmtBw(cfg.rdmaBW)} 计约 <b>${fmt(xferMs, 1)} ms</b>，已计入 TTFT。
       连续最优配比 nP/nD = ${idealRatio.toFixed(2)}（按请求流平衡）；实际取整数化后并发最大，并用剩余 GPU 补入混合实例。
-      <br>注：P 池按 HBM 槽位与 TTFT 约束；D 池按 HBM 槽位与 decode 单流约束。开启 KV 时历史前缀全部按命中，关闭时命中=0；KV 分层仅展示容量与寿命，不参与命中或吞吐计算。
+      <br>注：P 池按 HBM 槽位与 TTFT 约束；D 池按 HBM 槽位与 decode 单流约束。关闭 KV 时命中=0；开启后 P 池按四层容量覆盖、读写带宽和读回耗时计算前缀命中（D 池不参与前缀命中，D 输出不回写缓存）。
     </div>`;
 }
 
@@ -2406,13 +2606,13 @@ function renderTables(r){
           <td class="num">${fmt(perf.decodePerStream, 1)} tok/s</td></tr>
       <tr><td>decode 聚合</td><td>当前批 × 单流（${usePD ? "D 实例" : "单实例"}）</td>
           <td class="num">${fmt(perf.decodeAggTps, 0)} tok/s</td></tr>
-      <tr><td>历史前缀命中</td><td>${cfg.kvOn ? `历史前缀占比 ${fmt(r.kv.histShare * 100, 1)}%（全部按命中）` : "KV 关闭：命中=0（全部输入重算）"}</td>
+      <tr><td>历史前缀容量覆盖率 / 总输入命中</td><td>${cfg.kvOn ? `历史前缀占比 ${fmt(r.kv.histShare * 100, 1)}%；容量覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%；读回耗时计入 TTFT` : "KV 关闭：命中=0（全部输入重算）"}</td>
           <td class="num">${fmt(r.kv.effHit * 100, 1)}%</td></tr>
       ${usePD ? "" : `<tr><td>TTFT P95（当前批）</td>
           <td>新增 tokens ÷ 有效 prefill 吞吐 + FIFO 排队 + PP 首 token 填充/交接</td>
           <td class="num">${msf(r.ttft.ttftP95)}</td></tr>
-      <tr><td>TTFT 平均（历史前缀命中）</td>
-          <td>历史前缀命中 ${fmt(r.effHit * 100, 1)}%</td>
+      <tr><td>TTFT 平均（含前缀命中读回）</td>
+          <td>总输入 token 命中 ${fmt(r.effHit * 100, 1)}%；历史前缀覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</td>
           <td class="num">${msf(r.ttft.ttftMean)}</td></tr>`}
     </tbody>
   </table>`);
@@ -2514,8 +2714,8 @@ function renderHbm(r){
       : `<span style="color:var(--warn);font-weight:700">
          HBM 已无余量可做前缀缓存：权重 ${bytes(b.wCluster)} + 在途 KV ${bytes(b.kvInFlight)} 已占满。</span>
          <br>${cfg.kvOn
-           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g25GB * cfg.nodes, 0)} GB / G3.5|G4 ${cfg.g4CapTB * cfg.g4N} TB 可承接下层 KV，读回替代重算。`
-           : `如需下层承接历史 KV，打开第 4 节「KV 存储」开关（G2 host / G2.5 RDMA 池 / G3.5|G4 全闪）。`}
+           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g25GB * cfg.nodes, 0)} GB / G3/G3.5/G4 持久化存储 ${cfg.g4CapTB * cfg.g4N} TB，按容量覆盖并可读回替代重算。`
+           : `如需下层承接历史 KV，打开第 4 节「KV 存储」开关（G2 主机内存 / G2.5 RDMA 池 / G3/G3.5/G4 持久化存储）。`}
          眼下也可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
   </div>`;
 }
@@ -2580,7 +2780,7 @@ function renderMethod(){
     <ul style="margin:6px 0 10px;padding-left:20px">
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li><b>prefill（chunk 流水 + 有限并发增益）：</b>一次 chunk=${CAL.prefillChunkTokens} token 的算力时间 ÷ 实测算力效率，再加该 chunk 在 TP 组内的 all-reduce 通信时间（消息量 = chunk × hidden bytes，使用输入的节点内带宽 nvBW）；PP 稳态吞吐由最慢 stage 决定。首 token 另加 (PP−1)×stage 时间的流水线填充。MoE 算力效率沿用 GLM-5.3 / 8×H200 / TP8 / 56K 实测反推的 ${CAL.etaPrefillSingleMoE}，稠密沿用 ${CAL.etaPrefillSingleDense}。并发 B 的聚合并发效率按实测有限曲线上升后饱和：PP>1、DPA 或 TP≤2 形态 B=1/2/4/8 → ${PREFILL_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}；纯 TP≥4 卡不启用该增益。</li>
-      <li><b>TTFT 尾部：</b>开启 KV 时历史前缀全部按命中；关闭时命中=0，按全部输入 tokens 计；每条请求的服务间隔 = 新增/全部 tokens ÷ 当前并发下的有效 prefill 吞吐；B 条 FIFO 排队时第 j 条完成于 j×间隔。均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位，因此默认 SLA=95% 不再等同于均值。</li>
+      <li><b>TTFT 尾部：</b>关闭 KV 时命中=0，按全部输入 tokens 计；开启后按四层容量覆盖率折减历史前缀重算，命中读取耗时计入 TTFT。每条请求的服务间隔 = 重算 tokens ÷ 当前并发下的有效 prefill 吞吐 + 缓存读回；B 条 FIFO 排队时第 j 条完成于 j×间隔；均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位。</li>
       <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA conv(BF16)+recurrent(FP32) state 按每步读写计入，并按 SGLang mamba allocator 的 ${CAL.mambaSlotsPerReq} 个运行时槽/请求计容量与带宽；state 单独按 linear value heads 切分（stateShard=PP×min(TP,linearHeads)），不借用 KV 的 kvShard（KV 仍按 kvh/DPA 规则）。KV/indexer 字节按模型结构 profile：Flash indexer 11层/Kpool4+scale、Kimi packed MLA、DSV 原生 FP4+MXFP4+scale、Qwen BF16、GLM FP8；与 <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a> 同精度结构口径对齐，但本工具另算权重/运行时槽位/吞吐。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
       <li><b>第二组实测回归：</b>4×4090 / Qwen3.8-27B-INT4 的 TP4、TP2×PP2、TP2×DP2，在 c1/c4 有效点核对冷 prefill、GDN state 与 decode/prefill 插空；其中 PP c1→c4 聚合 prefill +10.5%、DP 每副本 B1→B2 +7.5%、PD +6.0%，TP4 持平/下降，报告见工作区 <code>tokpress_bench/report_cold_prefill_20261218.md</code>。</li>
       <li><b>固定并发观察（输入框默认留空关闭）：</b>留空时按并发上限与 SLA 做常规推荐；填入每实例并发 B 后，先求出默认推荐形态/实例数，再锁定形态只改观察点为 B，输出该 B 的 TTFT / decode。当前支持一体化（不分离）形态。</li>
@@ -2597,15 +2797,16 @@ function renderMethod(){
     也可在输入区手动固定为不分离或 PD 分离。
     选定主形态后，若还有剩余 GPU，会在同一 P/D 池内补入更小实例（也允许替换一个主实例），
     直到没有可装下的合法形态；补入实例必须自身满足 SLA，最终并发放进 P/D 供给侧重新计算。
-    混合补入的实例会参与吞吐、并发与 HBM 布局；开启 KV 时历史前缀全部按命中，关闭时命中=0，不再为补入实例拆分缓存复用收益。
+    混合补入的实例会参与吞吐、并发与 HBM 布局；开启 KV 时每个候选形态/并发都重算四层缓存覆盖率，关闭时命中=0；不为补入实例单独拆分复用收益。
     <br><br>
-    <b>KV 前缀命中（简化口径）：</b>「历史前缀占比」= histLen / (histLen + newLen)，代表请求中已经存在的历史前缀。
-    本版仅在**开启 KV 前缀缓存/KV 存储**时将这些历史前缀<strong>全部按命中处理</strong>；关闭时有效命中为 0，新增全部按输入重算：
+    <b>KV 前缀命中（四层容量覆盖模型）：</b>「历史前缀占比」= 历史前缀 token / (历史前缀 token + 新提示词 token)。
+    关闭 KV 存储时命中=0、全部输入重算；开启后才进入四层模型：
     <ul style="margin:6px 0 10px;padding-left:20px">
-      <li>开启 KV 后：有效命中 = 历史前缀占比，不再按 HBM 槽位、G2/G2.5/G4 容量、复用间隔分布或下层读回时延折减。关闭时：有效命中 = 0。</li>
-      <li>TTFT 只计算新增 tokens ÷ 有效 prefill 吞吐，不再计入前缀重算或下层读回。</li>
-      <li>KV 分层仍展示 G2/G2.5/G4 容量、带宽、写入量与 SSD 寿命，但不参与前缀命中率、prefill 或 decode 吞吐计算。</li>
-      <li>场景预设只需提供输入/输出长度和历史前缀占比，不再用 7 档复用间隔表。</li>
+      <li><b>需求：</b>当前并发数 × 单请求历史前缀 KV 字节数（只缓存历史前缀，不缓存新提示词/输出；活跃请求 KV 完整占用，下一批不复用活跃 KV）。</li>
+      <li><b>容量：</b>HBM 扣掉权重/运行时/活跃 KV 后的剩余；G2 主机内存（本节点）；G2.5（集群共享，受每节点 RDMA）；持久化存储（G3/G3.5/G4 统一，集群共享，受每节点存储网络）。</li>
+      <li><b>命中：</b>按 HBM→G2→G2.5→持久化顺序逐层用容量覆盖需求，每层再受有效读写带宽约束；带宽不足时降低该层覆盖或让 SLA 失败。历史前缀覆盖率按 token 比例；总输入命中率 = 历史前缀覆盖率 × 历史前缀占比。</li>
+      <li><b>读回/写入：</b>读回耗时计入 TTFT；读回时间不短于重算时间的层按重算；未命中历史写入最快可用层消耗写带宽；缓存已热，按稳态、不模拟 LRU/逐条淘汰。</li>
+      <li><b>迭代：</b>命中提高 prefill 速度后可能提高满足 SLA 的并发；并发提高又挤占 HBM 前缀余量；每个候选形态/并发重复容量→命中→TTFT→SLA，直到找到最优。推荐目标同时保留并发最高/吞吐最高两个选项。</li>
     </ul>    <br><br>
     <b>数据来源：</b>模型总/激活参数取自 HuggingFace 权重实测与模型卡；KV/indexer 结构对照
     <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a>
@@ -2617,9 +2818,8 @@ function renderMethod(){
     参考 logical 口径只算1个 Prompt-End checkpoint，本工具按 runtime 5 槽；stateShard 独立于 kvShard。
     GPU 算力取厂商公开稠密值；海光 S2000 为未发布参考值（FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s）。
     <br><br>
-    <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层（G2 host / G2.5 RDMA 内存池 / G3.5|G4 全闪）。
-    开关默认关闭（只算纯 HBM）；开启后输出区给出分层容量、带宽、写入量、SSD 寿命与保留窗口。
-    开启 KV 时历史前缀全部按命中、关闭时命中=0，KV 分层不参与命中率、TTFT 或 decode 吞吐。
+    <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层（G2 主机内存 / G2.5 RDMA 内存池 / G3/G3.5/G4 持久化存储）。
+    开关默认关闭（命中=0，只算完整重算）；开启后输出区给出每层容量/有效带宽/覆盖/读回耗时、写入量、SSD 寿命，并把缓存命中反馈进 TTFT、并发和推荐形态。
   </div>`;
 }
 
@@ -2687,14 +2887,14 @@ function render(){
   const capPills = `<span class="pill">实例权重 ${bytes(r.wFootprint)}</span><span class="pill">每卡 ${bytes(r.perGPUMem)}</span>`;
   const busyPills = `<span class="pill">忙 ${fmt(cfg.busyFrom, 0)}–${fmt(cfg.busyTo, 0)} 时 ${cfg.busyLoad}%</span><span class="pill">闲 ${cfg.idleLoad}%</span><span class="pill">日均加权 ${(r.busyIdle.weighted * 100).toFixed(0)}%</span><span class="pill">${r.usePD ? "PD 分离" : "不分离"}</span>`;
   const needBytes = cfg.histLen * r.kvTok;
-  const hbmPills = `<span class="pill">${r.hbm.insts} 实例</span><span class="pill ${r.hbm.prefixHbm > 0 ? "" : "red"}">${r.usePD ? "P 前缀余量（总）" : "HBM 前缀余量（总）"} ${bytes(Math.max(0, r.hbm.prefixHbm))}</span><span class="pill">单请求历史前缀 ${bytes(needBytes)}</span><span class="pill ok">历史前缀命中 ${fmt(r.effHit * 100, 1)}%</span>`;
+  const hbmPills = `<span class="pill">${r.hbm.insts} 实例</span><span class="pill ${r.hbm.prefixHbm > 0 ? "" : "red"}">${r.usePD ? "P 前缀余量（总）" : "HBM 前缀余量（总）"} ${bytes(Math.max(0, r.hbm.prefixHbm))}</span><span class="pill">单请求历史前缀 ${bytes(needBytes)}</span><span class="pill">历史前缀覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</span><span class="pill ok">总输入 token 命中 ${fmt(r.effHit * 100, 1)}%</span>`;
   const altBad = !!r.altError || !(otherConc > 0);
   const cmpPills = `<span class="pill ${thisSlaOk ? "on" : "red"}">当前 ${fmt(thisConc, 0)} 并发${thisSlaOk ? "" : " · SLA 未达标"}</span>` +
     `<span class="pill ${altBad ? "red" : (r.altSlaOk ? "" : "red")}">${altBad ? "另一模式不可行"
       : "另一 " + fmt(otherConc, 0) + " 并发" + (r.altSlaOk ? "" : " · SLA 未达标")}</span>`;
   const kvLife = cfg.kvOn && r.kv && r.kv.g4OnlyGB > 0 ? kvLifeInfo(r.kv, cfg) : null;
   const kvPills = cfg.kvOn && r.kv
-    ? `<span class="pill">${r.usePD ? "P 前缀槽位（总） " + fmt(r.kv.hbmPrefixSlots, 0) : "并发 " + fmt(r.kv.base.conc, 0) + " → " + fmt(r.kv.withKV.conc, 0)}</span><span class="pill">历史前缀命中 ${fmt(r.kv.effHit * 100, 1)}%</span>${kvLife ? `<span class="pill ${kvLife.bad ? "red" : ""}">SSD 寿命 ${kvLife.text}</span>` : ""}`
+    ? `<span class="pill">${r.usePD ? "P 前缀槽位（总） " + fmt(r.kv.hbmPrefixSlots, 0) : "并发 " + fmt(r.kv.base.conc, 0) + " → " + fmt(r.kv.withKV.conc, 0)}</span><span class="pill">历史前缀覆盖 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</span><span class="pill ok">总输入命中 ${fmt(r.kv.effHit * 100, 1)}%</span>${kvLife ? `<span class="pill ${kvLife.bad ? "red" : ""}">SSD 寿命 ${kvLife.text}</span>` : ""}`
     : "";
   const inputNote = `当前输入：${esc(r.g.n)} × ${cfg.nodes} 节点（${r.gpuTotal} GPU）·
         ${esc(r.m.n)} · 权重 ${B_LABEL[cfg.wq]} / KV ${B_LABEL[cfg.kq]} ·
@@ -2789,47 +2989,40 @@ function kvLifeInfo(k, cfg){
 
 function renderKV(r, cfg){
   const k = r.kv; if(!k) return "";
-  const hist = k.histShare || 0;
   const life = kvLifeInfo(k, cfg);
   const lifeBad = life.bad;
   const lifeText = life.text;
   const rows = [];
-  rows.push(`<tr><td>HBM 前缀缓存</td>
-    <td class="num">${bytes(k.hbmPrefixHbm)}</td>
-    <td class="num">${fmt(k.hbmPrefixSlots, 0)}${r.hbm.insts > 1 ? "（集群）" : ""}</td>
-    <td class="num">${fmt(k.effHit * 100, 1)}%</td>
-    <td class="num">全部直接命中</td>
-    <td class="num">—</td>
-    <td class="num">—</td></tr>`);
-  for(const t of (k.tiers || [])){
-    const capB = (t.shared ? t.capGB : t.capPerInst) * 1e9;
-    const slots = t.shared ? t.slotsCluster : t.slotsPerInst;
-    rows.push(`<tr><td>${t.k}</td>
-      <td class="num">${bytes(capB)}</td>
-      <td class="num">${fmt(slots, 0)}${t.shared ? "（集群）" : ""}</td>
-      <td class="num">不参与命中</td>
-      <td class="num">仅容量 / 写入寿命</td>
-      <td class="num">${fmtBw(t.readBw)}</td>
-      <td class="num">${fmt(t.latMs, 2)} ms</td></tr>`);
+  const layers = (k.layers || []);
+  for(const t of layers){
+    rows.push(`<tr><td>${esc(t.name)}</td>
+      <td class="num">${bytes(t.cap)}</td>
+      <td class="num">${fmt((t.cover || 0) * 100, 1)}%</td>
+      <td class="num">${fmt(t.readMs || 0, 2)} ms</td>
+      <td class="num">${fmtBw((t.readBw || 0) / 1e9)}</td>
+      <td class="num">${fmtBw((t.writeBw || 0) / 1e9)}</td>
+      <td class="num">${bytes(t.readBytes || 0)}</td>
+      <td class="num">${t.writeBytes ? bytes(t.writeBytes) : "—"}</td></tr>`);
   }
   return `
   <div class="kv-inner">
     <div class="t"><h3>KV 分层缓存 · ${k.mode}</h3>
-      <span class="pill">历史前缀占比 ${fmt(hist * 100, 1)}%</span>
-      <span class="pill ok">历史前缀命中 ${fmt(k.effHit * 100, 1)}%</span>
-      <span class="pill">${r.usePD ? "P 前缀槽位（总）" : "HBM 前缀槽位（总）"} ${fmt(k.hbmPrefixSlots, 0)}</span>
+      <span class="pill">历史前缀占比 ${fmt((k.histShare || 0) * 100, 1)}%</span>
+      <span class="pill ok">总输入 token 命中 ${fmt((k.effHit || 0) * 100, 1)}%</span>
+      <span class="pill">历史前缀覆盖率 ${fmt((k.cdf || 0) * 100, 1)}%</span>
     </div>
     <table class="grid" style="margin:0 16px 16px">
-      <thead><tr><th>层级</th><th class="num">容量</th><th class="num">可存请求</th>
-        <th class="num">命中</th><th class="num">用途</th><th class="num">读带宽</th><th class="num">名义时延</th></tr></thead>
+      <thead><tr><th>层级</th><th class="num">可用容量<br><span style="font-weight:400">每实例份额</span></th><th class="num">需求覆盖</th>
+        <th class="num">命中读回耗时</th><th class="num">读带宽</th><th class="num">写带宽</th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
     <div class="note">
-      开启 KV 时历史前缀全部按命中处理：命中率 = 历史前缀占比，不再按 HBM 槽位、G2/G2.5/G4 容量、复用间隔或读回时延折减；关闭 KV 时命中为 0，TTFT 按全部输入计算。
-      开启 KV 时 TTFT 只计算新增 tokens ÷ 有效 prefill 吞吐。
-      下层介质仅展示容量、带宽、写入量与 SSD 寿命，<b>不参与</b>前缀命中、prefill 或 decode 吞吐计算。
-      HBM 在途 KV 仍是硬上限；表中 HBM 与共享层的容量为集群总量，G2 为实例私有容量。
-      ${r.usePD ? `PD 模式 P 池 ${r.pd.pInstances} 实例、D 池 ${r.pd.dInstances} 实例；D 输出不写入命中模型。` : ""}
+      <b>容量覆盖口径：</b>并发请求所需历史前缀 KV 总容量 = 并发数 × 历史前缀 token × 每 token KV；按
+      HBM → G2 → G2.5 → 持久化的顺序逐层用容量覆盖需求，并用各层有效读写带宽限制覆盖比例。
+      每层命中按 token 比例计入；读回耗时计入 TTFT；读回时间不短于重算时间的层按重算处理，不计命中。
+      未命中历史 KV 会写入最快可用层，消耗该层写带宽；只缓存历史前缀，不缓存新提示词/输出。
+      活跃请求 KV 仍按完整上下文占用 HBM，且不作为下一批缓存；HBM 容量是扣除活跃请求后的独立前缀池。
+      ${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按最大可能 P 实例份额保守估算，实际 P 实例更少时共享份额更宽裕。" : ""}
     </div>
 
     ${k.g4OnlyGB > 0 ? `
@@ -2837,14 +3030,14 @@ function renderKV(r, cfg){
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>项目</th><th class="num">数值</th><th class="num">判定</th></tr></thead>
       <tbody>
-        <tr><td>每日 KV 写入量</td><td class="num">${bytes(k.writeGBPerDay * 1e9)}/天</td><td class="num">—</td></tr>
+        <tr><td>每日 KV 写入量（未命中历史）</td><td class="num">${bytes(k.writeGBPerDay * 1e9)}/天</td><td class="num">—</td></tr>
         <tr><td>预估寿命</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeText}</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
-        <tr><td>KV 保留窗口</td><td class="num">${fmt(k.retainHr, 1)} 小时</td><td class="num">按当前写入速率</td></tr>
+        <tr><td>SSD 额定写入量</td><td class="num">${fmt(k.g4OnlyGB, 0)} GB</td><td class="num">—</td></tr>
       </tbody>
     </table>` : ""}
-    ${k.g4OnlyGB > 0 ? `<div class="note" style="padding-top:0">SSD 寿命按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算：DWPD 1 = 每天可写满盘 1 次、额定 5 年；实际日写入量超过额定值时按比例缩短。</div>` : ""}
+    ${k.g4OnlyGB > 0 ? `<div class="note" style="padding-top:0">SSD 寿命按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；写带宽与读写共享约束同样参与容量覆盖。</div>` : ""}
   </div>`;
 }
 
@@ -2904,7 +3097,7 @@ function init(){
     render();
   });
 
-  const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","memUtil",
+  const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
                "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
                "busyFrom","busyTo","busyLoad","idleLoad","concView",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];

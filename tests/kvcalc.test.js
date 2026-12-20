@@ -295,10 +295,11 @@ test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前
   assert.ok(onHbm.kv.base.conc < onHbm.kv.withKV.conc, 'A/B 基准（关闭 KV）命中0，低于开启后命中');
   assert.ok(Math.abs(onHbm.kv.withKV.conc - onHbm.nopd.concurrency) < 1e-6, '开启后命中口径与求解一致');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
-  assert.equal(on.kv.penaltyMs, 0, '历史前缀直接命中，没有下层读回时延');
-  assert.equal(on.kv.recomputeMs, 0, '历史前缀直接命中，不需要整段重算');
+  assert.ok(on.kv.penaltyMs > 0, 'HBM 命中也有读回耗时，计入 TTFT');
+  assert.equal(on.kv.recomputeMs, 0, '历史前缀全部覆盖时不需要重算');
   assert.equal(on.kv.effHit, share);
-  assert.equal(on.kv.dataStill, share);
+  assert.equal(on.kv.dataStill, 1, 'dataStill 为历史前缀覆盖率');
+  assert.equal(on.kv.cdf, 1, '覆盖率为 1');
   assert.equal(on.kv.hbmEffHit, share);
   assert.ok(on.kv.tiers.length > 0);
   assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
@@ -513,9 +514,14 @@ test('SSD 寿命按 DWPD × 5 年额定写入量折算（并发模型下的容�
                         nodesPerDomain: 32, nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
   assert.equal(r.cfg.lifeYr, 5);
-  const expected = 5 * r.kv.g4OnlyGB * r.cfg.dwpd / r.kv.writeGBPerDay;
-  assert.ok(Math.abs(r.kv.lifeYr - expected) / expected < 1e-9, `life ${r.kv.lifeYr} vs ${expected}`);
-  assert.ok(r.kv.lifeYr > 0 && r.kv.lifeYr < 60, `H200 BF16 默认工况寿命应有限且落在合理量级，实际 ${r.kv.lifeYr}`);
+  // 新口径只缓存历史前缀；历史全部命中时没有未命中历史写入，SSD 不产生写入寿命消耗。
+  if(r.kv.writeGBPerDay > 0){
+    const expected = 5 * r.kv.g4OnlyGB * r.cfg.dwpd / r.kv.writeGBPerDay;
+    assert.ok(Math.abs(r.kv.lifeYr - expected) / expected < 1e-9, `life ${r.kv.lifeYr} vs ${expected}`);
+    assert.ok(r.kv.lifeYr > 0 && r.kv.lifeYr < 60, `有写入时寿命应有限，实际 ${r.kv.lifeYr}`);
+  } else {
+    assert.equal(r.kv.lifeYr, Infinity, '无历史未命中写入时寿命为无限');
+  }
 });
 
 
@@ -635,12 +641,14 @@ test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依�
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
   const share = r.cfg.histLen / r.cfg.inLen;
-  assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '历史前缀全部命中');
-  assert.equal(r.kv.hbmEffHit, r.kv.effHit, '不再用下层介质提高命中率');
-  assert.equal(r.kv.penaltyMs, 0);
+  assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '默认 P 池 HBM 足够覆盖历史前缀');
+  assert.equal(r.kv.hbmEffHit, r.kv.effHit, 'HBM 全覆盖时与总命中一致');
+  assert.ok(r.kv.penaltyMs > 0, '命中层读回耗时计入 TTFT');
   assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
+  // 四层模型仍报告所有已启用层；P 池默认 HBM 已覆盖时，下层覆盖为 0。
   const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
-  assert.ok(!shared, '简化后不再将 D 输出写入共享层计入命中折减');
+  assert.ok(shared, '四层模型应保留共享层容量/带宽');
+  assert.equal(shared.cover || 0, 0, 'HBM 已覆盖时共享层不承担命中');
   assert.equal(r.kv.mode, 'PD P 前缀缓存');
 });
 
@@ -652,8 +660,8 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('历史前缀全部按命中处理'));
-  assert.ok(html.includes('不参与前缀命中'));
+  assert.ok(html.includes('容量覆盖口径'));
+  assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
   assert.ok(!/undefined|NaN|Infinity/.test(html));
@@ -1127,5 +1135,63 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     assert.ok(!/undefined|NaN/.test(html));
   } finally {
     api.setObjective('concurrency');
+  }
+});
+
+test('四层前缀缓存：HBM 容量不足时按比例覆盖，下层容量可增加命中，且总命中=历史占比×覆盖率', () => {
+  const base = {
+    gpu: 'h200', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
+    memUtil: 90, model: 'qwen27b', wq: 'bf16', kq: 'bf16',
+    histLen: 1000000, newLen: 8400, outLen: 700, ttftTarget: 1000000, tpsTarget: 1,
+    pdMode: 'split', kvOn: true, slaPct: '95'
+  };
+  const onlyHbm = h.compute({ ...base, g2GB: 0, g25GB: 0, g4N: 0 });
+  const withLower = h.compute({ ...base, g2GB: 512, g25GB: 1024 });
+  assert.ok(!onlyHbm.error && !withLower.error);
+  const hs = onlyHbm.kv.histShare;
+  const cov = onlyHbm.kv.cache.coverage;
+  assert.ok(cov > 0 && cov < 1, `HBM 单独覆盖应为部分覆盖，实际 ${cov}`);
+  assert.ok(Math.abs(onlyHbm.effHit - hs * cov) < 1e-9, '总输入命中率 = 历史占比 × 历史前缀覆盖率');
+  assert.equal(onlyHbm.kv.cache.layers.length, 1, '只有 HBM 层启用');
+  assert.ok(onlyHbm.kv.cache.layers[0].cover > 0);
+  assert.ok(onlyHbm.kv.cache.readMs > 0, 'HBM 读回耗时计入 TTFT');
+  assert.ok(withLower.effHit > onlyHbm.effHit, '加入 G2/G2.5 容量后命中提升');
+  assert.ok(withLower.kv.cache.coverage > onlyHbm.kv.cache.coverage);
+  const g2 = withLower.kv.cache.layers.find(x => x.name.includes('G2'));
+  assert.ok(g2 && g2.cover > 0, 'G2 承担溢出覆盖');
+});
+
+test('前缀缓存读回慢于重算的层不计命中；写带宽不足会限制覆盖', () => {
+  const cfg = { kvOn: true, histLen: 1000, inLen: 2000 };
+  const slow = [{name:'SLOW', cap:1e9, readBw:1e6, writeBw:1e6}];
+  const cSlow = api.evalCacheCoverage(cfg, slow, 1, 1000, 1e6, 1, 100);
+  assert.equal(cSlow.coverage, 0, '慢层读回时间大于重算，不算命中');
+  assert.equal(cSlow.layers[0].cover, 0);
+  // 同容量、读带宽够快时应覆盖
+  const fast = [{name:'FAST', cap:1e9, readBw:1e9, writeBw:1e9}];
+  const cFast = api.evalCacheCoverage(cfg, fast, 1, 1000, 1e6, 1, 100);
+  assert.ok(cFast.coverage > 0, '快层可命中');
+  // 写带宽约束：覆盖不足时 miss 要写入；带宽太慢会压低覆盖并标记写带宽不足
+  const writeSlow = [{name:'WRITELOW', cap:3e8, readBw:1e8, writeBw:1e8}];
+  const cWrite = api.evalCacheCoverage(cfg, writeSlow, 1, 1000, 1e6, 10, 1e9);
+  assert.ok(cWrite.writeBwShort === true || cWrite.coverage === 0, '写带宽不足应受限/标记');
+});
+
+test('PCIe/DDR 拓扑输入参与 G2 有效带宽；G2.5/持久化受节点链路限制', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+                 histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+                 pdMode:'split', kvOn:true, g2GB:512, g25GB:1024, g4N:10 };
+  const rBase = h.compute({ ...base, pcieBW:120, ddrBW:960 });
+  const rDdr = h.compute({ ...base, pcieBW:120, ddrBW:100 });
+  const rPcie = h.compute({ ...base, pcieBW:10, ddrBW:960 });
+  const bw = (r, key) => (r.kv.cache.layers.find(x => x.name.includes(key)) || {}).readBw || 0;
+  assert.ok(bw(rDdr,'G2') < bw(rBase,'G2'), '降低 DDR 带宽应降低 G2 有效读带宽');
+  assert.ok(bw(rPcie,'G2') < bw(rBase,'G2'), '降低 PCIe 带宽应降低 G2 有效读带宽');
+  for(const r of [rBase, rDdr, rPcie]){
+    const g25 = r.kv.cache.layers.find(x => x.name.includes('G2.5'));
+    const g4 = r.kv.cache.layers.find(x => x.name.includes('G3.5') || x.name.includes('G4'));
+    assert.ok(g25 && g4, 'G2.5 与持久化层存在');
+    assert.ok(Number.isFinite(g25.readBw) && Number.isFinite(g4.readBw));
   }
 });

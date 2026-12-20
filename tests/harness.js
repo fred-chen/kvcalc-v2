@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_INPUTS = {
-  gpu: 'b200', gpuPerNode: 8, nodes: 128, nodesPerDomain: 32, rdmaBW: 320, nvBW: 1800,
+  gpu: 'b200', gpuPerNode: 8, nodes: 128, nodesPerDomain: 32, rdmaBW: 320, nvBW: 1800, pcieBW: 120, ddrBW: 960,
   memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
@@ -61,6 +61,7 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, ' +
     'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
+    'evalCacheCoverage, evalCacheForCandidate, buildCacheTiers, ' +
     'solvePlainShape, kvReadersOf, ' +
     'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective};'
   )();
