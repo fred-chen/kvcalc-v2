@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.21 · 2026-12</span>
+    <span class="badge" id="ver">v2.22 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -328,6 +328,8 @@
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
         <div class="hint">非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
+        <div class="row"><label class="chk"><input type="checkbox" id="forceRecompute"><span>完全重算 <span class="q" style="font-weight:400">忽略 HBM 前缀缓存命中，按全部输入重算</span></span></label></div>
+        <div class="hint">默认关闭：HBM 前缀缓存默认启用并参与命中，不需要打开 KV 存储开关。打开“完全重算”后，HBM/G2/G2.5/持久化前缀缓存均不参与命中（命中=0、全部输入重算），KV 下层开关和参数被冻结。</div>
         <div class="row"><label style="display:flex;align-items:center;gap:8px;font-weight:700">
           <span>固定并发观察 <span class="q" style="font-weight:400">每实例并发 B；留空=关闭</span></span>
           <input type="number" id="concView" value="" min="1" max="4096" step="1" placeholder="如 1 / 2 / 4 / 8"
@@ -337,7 +339,7 @@
           留空时按并发上限与 SLA 推荐形态；填入 B 后，固定当前推荐形态、负载及其他参数，只查看该每实例并发下的 TTFT / decode（仅一体化形态支持）。
         </div></div>
         <div class="row two">
-          <div><label>历史前缀 <span class="q">tok（开启 KV 后命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
+          <div><label>历史前缀 <span class="q">tok（默认 HBM 前缀缓存命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
         </div>
         <div class="row two">
@@ -362,11 +364,7 @@
     <!-- 4 KV 存储 -->
     <section class="card b-kv" id="kvCard">
       <div class="hd"><div class="no">4</div><h2>KV 存储</h2>
-        <label class="sw" title="启用 KV 前缀缓存；关闭时不假设历史前缀命中，可另配下层分层存储">
-          <input type="checkbox" id="kvOn">
-          <span class="sw-track"></span>
-          <span class="sw-txt" id="kvTag">关闭</span>
-        </label></div>
+        <span class="tag" style="margin-left:auto;font-size:11px;color:var(--dim)">HBM 默认启用；G2/G2.5/持久化按勾选叠加</span></div>
       <div class="bd">
         <div class="row two">
           <label class="chk"><input type="checkbox" id="g2On"><span>启用 G2 主机内存层</span></label>
@@ -739,7 +737,8 @@ function readCfg(){
     busyLoad: clamp(num("busyLoad", 100), 1, 100),
     idleLoad: clamp(num("idleLoad", 30), 1, 100),
     concOverride: concRaw === "" ? null : clamp(Math.round(num("concView", 0)), 1, 4096),
-    kvOn: $("kvOn").checked,
+    forceRecompute: !!($("forceRecompute") && $("forceRecompute").checked),
+    kvOn: !($("forceRecompute") && $("forceRecompute").checked),
     cacheModel: ($("cacheModel") && $("cacheModel").value) || "auto",
     g2On: !!($("g2On") && $("g2On").checked),
     g25On: !!($("g25On") && $("g25On").checked),
@@ -1381,7 +1380,7 @@ function buildHbmCacheTier(cfg, m, shape, B, kvTok, perf, wBytes, attnW, expertW
    capacity 强制旧容量覆盖；working 强制工作集模型，无 profile 时回退并说明原因。 */
 function resolveCacheModel(cfg){
   const mode = cfg && cfg.cacheModel ? cfg.cacheModel : "auto";
-  if(cfg && !cfg.kvOn) return {mode:"off", profile:null, label:"KV关闭：无前缀命中", fallback:false};
+  if(cfg && !cfg.kvOn) return {mode:"off", profile:null, label:"完全重算：前缀缓存命中=0", fallback:false};
   const profile = cfg ? CACHE_PROFILES[cfg.scenario] || null : null;
   if(mode === "capacity") return {mode:"capacity", profile:null, label:"容量覆盖（旧）", fallback:false};
   if(mode === "working"){
@@ -3047,7 +3046,7 @@ function renderAllD(r){
       瓶颈：<b>${a.bind}</b><br>
       ${compareText}
       <br>
-      <span style="color:var(--dim)">说明：理论值假设所有节点只做 decode、没有 P 池、不做前缀缓存，并假设请求 KV 已就绪；它只给出 decode 阶段活跃并发上界，不是可独立部署的方案。开启 KV 时也不使用前缀命中来抬高该天花板。</span>
+      <span style="color:var(--dim)">说明：理论值假设所有节点只做 decode、没有 P 池、不做前缀缓存，并假设请求 KV 已就绪；它只给出 decode 阶段活跃并发上界，不是可独立部署的方案。默认 HBM 前缀缓存/完全重算都不使用前缀命中来抬高该天花板。</span>
     </div>`;
 }
 
@@ -3117,7 +3116,7 @@ function renderTables(r){
           <td class="num">${fmt(perf.decodePerStream, 1)} tok/s</td></tr>
       <tr><td>decode 聚合</td><td>当前批 × 单流（${usePD ? "D 实例" : "单实例"}）</td>
           <td class="num">${fmt(perf.decodeAggTps, 0)} tok/s</td></tr>
-      <tr><td>历史前缀容量覆盖率 / 总输入命中</td><td>${cfg.kvOn ? `历史前缀占比 ${fmt(r.kv.histShare * 100, 1)}%；容量覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%；读回耗时计入 TTFT` : "KV 关闭：命中=0（全部输入重算）"}</td>
+      <tr><td>历史前缀容量覆盖率 / 总输入命中</td><td>${cfg.kvOn ? `历史前缀占比 ${fmt(r.kv.histShare * 100, 1)}%；容量覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%；读回耗时计入 TTFT` : "完全重算：命中=0（全部输入重算）"}</td>
           <td class="num">${fmt(r.kv.effHit * 100, 1)}%</td></tr>
       ${usePD ? "" : `<tr><td>TTFT P95（当前批）</td>
           <td>新增 tokens ÷ 有效 prefill 吞吐 + FIFO 排队 + PP 首 token 填充/交接</td>
@@ -3181,7 +3180,7 @@ function renderHbm(r){
     : `${b.kvInstances} 实例 × ${b.residentPerInst} 在途 × ${bytes(r.kvPerReq)}`;
   return `
   <div class="t"><h3>已部署实例的 HBM 布局</h3>
-    <span class="pill">${cfg.kvOn ? "开启 KV 前缀缓存/分层" : "关闭 KV（无前缀命中）"}</span>
+    <span class="pill">${cfg.kvOn ? "HBM 前缀缓存默认启用/分层" : "完全重算（无前缀命中）"}</span>
     <span class="pill">${b.insts} 个实例</span>
     <span class="pill ${b.freeHbm > 0 ? "" : "red"}">
       ${r.usePD ? "P 前缀缓存余量（总）" : "HBM 前缀缓存余量（总）"} ${bytes(Math.max(0, b.prefixHbm))}${r.usePD ? ` · D 余量 ${bytes(Math.max(0, b.dFreeHbm))}` : ""}
@@ -3291,7 +3290,7 @@ function renderMethod(){
     <ul style="margin:6px 0 10px;padding-left:20px">
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li><b>prefill（chunk 流水 + 有限并发增益）：</b>一次 chunk=${CAL.prefillChunkTokens} token 的算力时间 ÷ 实测算力效率，再加该 chunk 在 TP 组内的 all-reduce 通信时间（消息量 = chunk × hidden bytes，使用输入的节点内带宽 nvBW）；PP 稳态吞吐由最慢 stage 决定。首 token 另加 (PP−1)×stage 时间的流水线填充。MoE 算力效率沿用 GLM-5.3 / 8×H200 / TP8 / 56K 实测反推的 ${CAL.etaPrefillSingleMoE}，稠密沿用 ${CAL.etaPrefillSingleDense}。并发 B 的聚合并发效率按实测有限曲线上升后饱和：PP>1、DPA 或 TP≤2 形态 B=1/2/4/8 → ${PREFILL_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}；纯 TP≥4 卡不启用该增益。</li>
-      <li><b>TTFT 尾部：</b>关闭 KV 时命中=0，按全部输入 tokens 计；开启后按四层容量覆盖率折减历史前缀重算，命中读取耗时计入 TTFT。每条请求的服务间隔 = 重算 tokens ÷ 当前并发下的有效 prefill 吞吐 + 缓存读回；B 条 FIFO 排队时第 j 条完成于 j×间隔；均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位。</li>
+      <li><b>TTFT 尾部：</b>打开“完全重算”时命中=0，按全部输入 tokens 计；默认 HBM 前缀缓存参与命中，按缓存模型/四层容量覆盖折减历史前缀重算，命中读取耗时计入 TTFT。每条请求的服务间隔 = 重算 tokens ÷ 当前并发下的有效 prefill 吞吐 + 缓存读回；B 条 FIFO 排队时第 j 条完成于 j×间隔；均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位。</li>
       <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA conv(BF16)+recurrent(FP32) state 按每步读写计入，并按 SGLang mamba allocator 的 ${CAL.mambaSlotsPerReq} 个运行时槽/请求计容量与带宽；state 单独按 linear value heads 切分（stateShard=PP×min(TP,linearHeads)），不借用 KV 的 kvShard（KV 仍按 kvh/DPA 规则）。KV/indexer 字节按模型结构 profile：Flash indexer 11层/Kpool4+scale、Kimi packed MLA、DSV 原生 FP4+MXFP4+scale、Qwen BF16、GLM FP8；与 <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a> 同精度结构口径对齐，但本工具另算权重/运行时槽位/吞吐。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
       <li><b>第二组实测回归：</b>4×4090 / Qwen3.8-27B-INT4 的 TP4、TP2×PP2、TP2×DP2，在 c1/c4 有效点核对冷 prefill、GDN state 与 decode/prefill 插空；其中 PP c1→c4 聚合 prefill +10.5%、DP 每副本 B1→B2 +7.5%、PD +6.0%，TP4 持平/下降，报告见工作区 <code>tokpress_bench/report_cold_prefill_20261218.md</code>。</li>
       <li><b>固定并发观察（输入框默认留空关闭）：</b>留空时按并发上限与 SLA 做常规推荐；填入每实例并发 B 后，先求出默认推荐形态/实例数，再锁定形态只改观察点为 B，输出该 B 的 TTFT / decode。当前支持一体化（不分离）形态。</li>
@@ -3381,12 +3380,10 @@ function render(){
     return;
   }
 
-  const kvTag = $("kvTag");
-  if(kvTag) kvTag.textContent = cfg.kvOn ? "开启" : "关闭";
   const kvCard = $("kvCard");
   if(kvCard){
-    const masterOn = !!cfg.kvOn;
-    kvCard.classList.toggle("off", !masterOn);
+    const layersDisabled = !!cfg.forceRecompute;
+    kvCard.classList.toggle("off", layersDisabled);
     const layerMap = {
       g2On: ["g2GB"],
       g25On: ["g25GB"],
@@ -3397,21 +3394,17 @@ function render(){
       return null;
     };
     for(const el of kvCard.querySelectorAll("input, select")){
-      if(el.id === "kvOn"){
-        el.disabled = false;
-        continue;
-      }
       if(el.id === "cacheModel"){
-        el.disabled = !masterOn;
+        el.disabled = layersDisabled;
         continue;
       }
       if(["g2On", "g25On", "g4On"].includes(el.id)){
-        el.disabled = !masterOn;
+        el.disabled = layersDisabled;
         continue;
       }
       const layer = layerOf(el.id);
-      if(layer) el.disabled = !masterOn || !cfg[layer];
-      else el.disabled = !masterOn;
+      if(layer) el.disabled = layersDisabled || !cfg[layer];
+      else el.disabled = layersDisabled;
     }
   }
   const PCT_OPTS = [["95","P95"],["99","P99"],["75","P75"],["50","P50"],["mean","平均"]]
@@ -3787,15 +3780,9 @@ function init(){
   $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); renderModelHint(); render(); });
   $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); render(); });
   $("pdMode").addEventListener("change", render);
-  const kvEl = $("kvOn");
-  if(kvEl) kvEl.addEventListener("change", () => {
-    kvFoldOpen = kvEl.checked;
-    render();
-  });
-
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
                "wq","kq",
-               "busyFrom","busyTo","busyLoad","idleLoad","concView",
+               "busyFrom","busyTo","busyLoad","idleLoad","concView","forceRecompute",
                "g2On","g25On","g4On","cacheModel","tpForce","ppForce",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
