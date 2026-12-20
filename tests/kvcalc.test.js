@@ -550,7 +550,7 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   assert.equal(shot.cfg.hitRate, 100);
   assert.ok(shot.effHit > 0.9999, '开启 KV 且历史前缀输入 256K/新增≈0 → 全部命中');
   assert.ok(shot.nopd.ttftMean < 1000, '开启 KV 后不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
-  assert.equal(shot.prefillTok, 0, '历史前缀全部命中后，新算 prefill 为 0（只剩 1 token 级新增）');
+  assert.ok(shot.prefillTok < 5, '历史前缀全部覆盖后只剩约 1 token 级新增，预填充接近 0');
   assert.ok(shotOff.perf.rho > shot.perf.rho + 0.2, '关闭 KV 时 decode 的 prefill 插空也按全部输入计，不能只按 newLen');
 
   const base = {
@@ -610,8 +610,8 @@ test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
   const g2 = r.kv.tiers.find(t => t.k.includes('G2  host'));
   const g25 = r.kv.tiers.find(t => t.k.includes('G2.5'));
   assert.ok(g2 && g25);
-  assert.ok(Math.abs(g2.capPerInst - g2.capGB / r.nopd.nInst) < 1e-6, 'G2 容量除以实例数');
-  assert.ok(Math.abs(g25.capPerInst - g25.capGB) < 1e-6, 'G2.5 容量是全集群共享');
+  assert.ok(Math.abs(g2.capPerInst - g2.capGB / r.nopd.nInst) < 1e-6, 'G2 本地容量按实例均分');
+  assert.ok(Math.abs(g25.capPerInst - g25.capGB / r.nopd.nInst) < 1e-6, 'G2.5 共享池按实例公平份额参与容量覆盖，避免每实例重复使用全集群容量');
   assert.equal(g25.capGB, 1024 * r.cfg.nodes);
   assert.ok(g25.slotsCluster >= g25.slotsPerInst);
 });
@@ -1235,4 +1235,69 @@ test('KV 层独立开关与叠加收益对比：默认仅 HBM，按 HBM→G2→G
   assert.ok(seg.includes('HBM+G2+G2.5+持久化'));
   assert.ok(seg.includes('历史前缀覆盖率'));
   assert.ok(seg.includes('总输入 token 命中率'));
+});
+
+test('复核修复：共享层按实例份额、HBM布局与缓存余量一致、auto对比含PD、P临时空间与混合加权', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                 ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95' };
+  // 共享层按集群总量/实例数计算，不再每实例拿全集群容量
+  const shared = h.compute({ ...base, g25On:true, g2On:true, g4On:true });
+  const g25 = shared.kv.tiers.find(t => t.k.includes('G2.5'));
+  assert.ok(g25);
+  assert.ok(Math.abs(g25.capPerInst - g25.capGB / shared.nopd.nInst) < 1e-6, 'G2.5 每实例份额=集群容量/实例数');
+  // 纯 TP8/MLA 的 HBM 布局余量应与缓存 HBM 层同一口径
+  const tp8 = h.compute({ ...base, tpForce:8, ppForce:1 });
+  assert.ok(tp8.nopd && tp8.nopd.nInst >= 1);
+  const hbmPerInst = tp8.hbm.prefixHbm / Math.max(1, tp8.nopd.nInst);
+  assert.ok(Math.abs(hbmPerInst - tp8.kv.cache.layers[0].cap) < 1e-6 * Math.max(1, hbmPerInst), 'HBM布局前缀余量与缓存层容量一致');
+  // auto 模式的分层收益对比应展示 PD 推荐，而不是只给一体化
+  const autoBase = { ...base, nodes:128, nodesPerDomain:32, pdMode:'auto', gpu:'b200', nvBW:1800 };
+  h.cfg(autoBase);
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  let i = html.indexOf('分层叠加收益对比');
+  let seg = html.slice(i, i + 5000);
+  assert.ok(seg.includes('PD P:'), 'auto 对比列应使用 computeAuto 并展示 PD 推荐');
+  // 混合 P 实例输出加权缓存与最坏 TTFT
+  const mix = h.compute({ pd:true, pdMode:'pd', kvOn:true, g2On:true, g25On:true, g4On:true, gpu:'h200' });
+  assert.ok(mix.pd.pMix.length > 1, '该工况 P 池存在混合实例');
+  assert.equal(mix.pd.pCache.mixed, true);
+  assert.ok(mix.pd.pTtftWorstQ >= mix.pd.pTtftQ - 1e-9, '混合 P 输出最坏实例 TTFT 不低于加权值');
+  assert.ok(Number.isFinite(mix.pd.pTtftMean) && Number.isFinite(mix.pd.pTtftQ));
+});
+
+test('复核修复：零带宽不静默变可用、SSD寿命只算持久层写入、输入净化、TP/PP控件、P95非P99', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                 ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95' };
+  // G4 开启但容量小、写入落在 HBM 时不应把总 miss 写入算成 SSD 磨损
+  const g4Hbm = h.compute({ ...base, g4On:true });
+  const g4Layer = g4Hbm.kv.cache.layers.find(x => x.name.includes('持久化'));
+  assert.ok(g4Layer);
+  assert.equal(g4Hbm.kv.writeGBPerDay, 0, 'HBM 承担写入时持久层写入为0');
+  assert.equal(g4Hbm.kv.lifeYr, Infinity);
+  // 零带宽必须保持 0，不做 0.1/80 默认替换
+  const z = h.compute({ ...base, g4On:true, g4Bw:0, nodeStoreBw:0, g2On:true, g2GB:1 });
+  const zG4 = z.kv.cache.layers.find(x => x.name.includes('持久化'));
+  assert.ok(zG4 && zG4.readBw === 0 && zG4.writeBw === 0, '持久层 0 带宽保持 0');
+  // 输入净化：newLen=0 会被至少 1，但 inLen 必须用净化后值
+  const zero = h.cfg({ histLen:0, newLen:0, outLen:700 });
+  assert.equal(zero.newLen, 1);
+  assert.equal(zero.inLen, zero.histLen + zero.newLen);
+  assert.equal(zero.ctxLen, Math.max(256, zero.inLen));
+  const neg = h.cfg({ histLen:100, newLen:-100 });
+  assert.equal(neg.newLen, 1);
+  assert.equal(neg.inLen, 101);
+  assert.ok(neg.hitRate <= 100);
+  // TP/PP 输入现在真实存在并影响求解
+  const forced = h.compute({ ...base, tpForce:8, ppForce:1 });
+  assert.equal(forced.shape.TP, 8);
+  assert.equal(forced.shape.PP, 1);
+  // P95 与 P99 不应混标（B>1 时 P95 <= P99）
+  const q = h.compute({ ...base });
+  assert.ok(q.nopd.ttftP95 <= q.nopd.ttftP99 + 1e-9, 'P95 不等于被标成 P95 的 P99');
 });
