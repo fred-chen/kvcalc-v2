@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.18 · 2026-12</span>
+    <span class="badge" id="ver">v2.19 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -947,15 +947,25 @@ function convergeCacheHit(cfg, initialEff, evaluate){
     const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen || 1), 0, 1);
     // 按保守命中率继续向下重评，直到 perf 的 hitGuess 与 cache 的命中率一致；
     // 每轮覆盖封顶到 target，因此 cache 命中率只会 ≤ target，形成单调保守收敛。
-    for(let ri = 0; ri < 10; ri++){
+    let fallbackConverged = false;
+    for(let ri = 0; ri < 80; ri++){
       const cap = histShare > 0 ? target / histShare : 0;
       last = evaluate(target, cap);
       const newEff = cfg.kvOn ? clamp(last.cache.effHit, 0, target) : 0;
-      if(Math.abs(newEff - target) < 1e-5){ target = newEff; break; }
+      if(Math.abs(newEff - target) < 1e-5){ target = newEff; fallbackConverged = true; break; }
       target = newEff;
     }
+    if(!fallbackConverged){
+      // 极端情况下仍未一致：落到 0 命中率的完整一致态（perf/cache 都用0），而不是拼接。
+      target = 0;
+      last = evaluate(0, 0);
+      last.cache.effHit = 0;
+      target = 0;
+    } else {
+      eff = target;
+      last.cache.effHit = eff;
+    }
     eff = target;
-    last.cache.effHit = eff;
   }
   last.cache.converged = converged;
   last.cache.oscillated = !converged || !!last.cache.oscillated;
@@ -1050,13 +1060,11 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
       probes.add(Math.max(1, Math.min(hiB, Math.round(1 + (hiB - 1) * i / Math.max(1, probeCount - 1)))));
     }
     const sorted = Array.from(probes).sort((a,b) => a - b);
-    let bestScan = Bsla;
     const probeOk = new Map();
     for(const bb of sorted){
       const ev = evalAt(bb), ok = !!ev.slaOk;
       probeOk.set(bb, ok);
       if(ok && bb > Bsla){ Bsla = bb; bestVal = ev; }
-      if(ok) bestScan = Math.max(bestScan, bb);
     }
     // 在最大可行探测点与下一个更大探测点之间细化（若该探测点不可行）。
     for(let i = 0; i < sorted.length; i++){
@@ -1564,15 +1572,21 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
       e = newE;
     }
     if(!state) continue;
-    let finalState = evalAt(e, histShare > 0 ? e / histShare : 0);
-    let finalEff = finalState ? finalState.cache.effHit : 0;
-    // 若封顶后实际命中仍低于目标（极端不连续/未收敛），继续向下重评，直到一致。
-    for(let ri = 0; ri < 8 && finalState && Math.abs(finalEff - e) > 1e-5; ri++){
-      e = finalEff;
+    let finalState = null, finalEff = 0, finalConverged = false;
+    // 封顶后再检查，最多80轮；仍不一致则落到 e=0 的完整一致态（perf/cache 都用0），不拼接。
+    for(let ri = 0; ri < 80; ri++){
       finalState = evalAt(e, histShare > 0 ? e / histShare : 0);
-      finalEff = finalState ? finalState.cache.effHit : 0;
+      if(!finalState) break;
+      finalEff = finalState.cache.effHit;
+      if(Math.abs(finalEff - e) < 1e-5){ finalConverged = true; break; }
+      e = Math.min(e, finalEff);
     }
     if(!finalState) continue;
+    if(!finalConverged){
+      e = 0;
+      finalState = evalAt(0, 0);
+      finalEff = 0;
+    }
     x.perf = finalState.perf; x.cap = finalState.pIn; x.pReq = finalState.pReq;
     x.eff = finalEff; x.cache = finalState.cache; x.cacheActual = finalState.cache;
     const serviceMs = cfg.inLen * (1 - finalEff) / Math.max(1, finalState.perf.prefillTps) * 1000
@@ -1580,7 +1594,8 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
     const tQ = ttftQueueMs(serviceMs, x.conc, cfg.slaPct) + finalState.perf.prefillFillMs + (xferMs || 0);
     x.slaOk = tQ <= cfg.ttftTarget;
     x.conservative = true;
-    x.actualConverged = converged;
+    x.actualConverged = converged && finalConverged;
+    x.fallbackZero = !finalConverged;
   }
   const reqTotal = pMix.reduce((a,x) => a + x.n * (x.pReq || 0), 0);
   const instTotal = pMix.reduce((a,x) => a + x.n, 0) || 1;
@@ -1605,8 +1620,8 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
     readMs: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.readMs : 0), 0) / reqTotal : 0,
     writeBytes: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.writeBytes : 0), 0) / reqTotal : 0,
     layers: firstLayers, mixed:true,
-    converged: pMix.every(x => !x.cacheActual || x.cacheActual.converged !== false),
-    oscillated: pMix.some(x => x.cacheActual && x.cacheActual.oscillated)
+    converged: pMix.every(x => (!x.cacheActual || x.cacheActual.converged !== false) && x.actualConverged !== false),
+    oscillated: pMix.some(x => (x.cacheActual && x.cacheActual.oscillated) || x.actualConverged === false)
   });
 }
 
@@ -1629,6 +1644,33 @@ function computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerR
   const kvReqOnly = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
   const stateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
   const types = [];
+  // 对同一 D 形态，满足 SLA 的最大吞吐 batch 不一定等于最大 SLA batch：
+  // 总吞吐 = batch × 单流 decode；逐形态在 SLA 范围内找吞吐峰（粗采样 + 邻域细化）。
+  const bestThroughputBatch = (shape, bMax, slots) => {
+    const evalThr = (b) => {
+      const p = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "donly");
+      const tpsQ = p.decodePerStream + (p.tpsP99 - p.decodePerStream) * kPct;
+      if(!(tpsQ >= cfg.tpsTarget)) return {b, tps:-Infinity, p};
+      return {b, tps:p.decodePerStream * b, p};
+    };
+    let best = null;
+    const consider = (b) => {
+      if(b < 1 || b > bMax) return;
+      const ev = evalThr(b);
+      if(!best || ev.tps > best.tps || (ev.tps === best.tps && ev.b > best.b)) best = ev;
+    };
+    if(bMax <= 128){
+      for(let b = 1; b <= bMax; b++) consider(b);
+    } else {
+      const N = 32, step = Math.max(1, Math.floor(bMax / N));
+      const probes = new Set([1, bMax]);
+      for(let i = 1; i < N; i++) probes.add(Math.max(1, Math.min(bMax, Math.round(1 + (bMax - 1) * i / (N - 1)))));
+      for(const b of Array.from(probes).sort((a,b) => a - b)) consider(b);
+      const around = best ? best.b : 1;
+      for(let b = Math.max(1, around - step); b <= Math.min(bMax, around + step); b++) consider(b);
+    }
+    return best;
+  };
   for(const shape of shapes){
     const freeBytes = budget * shape.gpus - weightFootprint(shape, wBytes, attnW, expertW);
     if(freeBytes <= 0) continue;
@@ -1647,15 +1689,18 @@ function computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerR
       if(tpsQ >= cfg.tpsTarget){ b = mid; lo = mid + 1; } else hi = mid - 1;
     }
     const perf = instancePerf(g, cfg, tier, shape, kvTok, actBytes, b, b * kvPerReq, "donly");
+    const thrBest = bestThroughputBatch(shape, b, slots);
     const kvShard = kvShardOf(m, shape), stateShard = stateShardOf(m, shape);
     const perGpuReq = kvReqOnly / Math.max(1, kvShard)
                     + (hasLinearState(m) ? stateReq / Math.max(1, stateShard) : 0);
     const residualHbm = Math.max(0, slotFree - b * shape.gpus * perGpuReq);
     types.push({shape, gpus:shape.gpus, batch:b, slots, residualHbm,
-                decodePerStream:perf.decodePerStream, bind:b >= slots ? "HBM槽位" : "decode SLA"});
+                decodePerStream:perf.decodePerStream, bind:b >= slots ? "HBM槽位" : "decode SLA",
+                thrBatch:thrBest ? thrBest.b : b,
+                thrDecodePerStream:thrBest ? thrBest.p.decodePerStream : perf.decodePerStream,
+                decodeTps:thrBest ? thrBest.tps : b * perf.decodePerStream,
+                throughputBind:thrBest && thrBest.b < slots ? "decode SLA" : (b >= slots ? "HBM槽位" : "decode SLA")});
   }
-  // 每实例 decode tok/s = 最大活跃批 × decode 单流 tok/s；吞吐与并发分别做资源最优。
-  for(const t of types) t.decodeTps = t.batch * Math.max(0, t.decodePerStream || 0);
   const pruneTypes = (valueFn) => {
     const byCost = new Map();
     for(const t of types){
@@ -2813,7 +2858,7 @@ function renderAllD(r){
       <div class="note">${esc((a && a.note) || "无可用纯D形态")}；因此不存在可报告的 decode 活跃并发理论值。</div>`;
   }
   const mix = a.mix.map(x => `${x.n} × ${x.gpus}卡 ${shapeLabel(x.shape)}（每实例${x.batch}条）`).join(" + ");
-  const thrMix = (a.throughputMix || []).map(x => `${x.n} × ${x.gpus}卡 ${shapeLabel(x.shape)}（每实例${x.batch}条）`).join(" + ");
+  const thrMix = (a.throughputMix || []).map(x => `${x.n} × ${x.gpus}卡 ${shapeLabel(x.shape)}（每实例${x.thrBatch || x.batch}条）`).join(" + ");
   let active = 0, label = "当前形态活跃批";
   if(r.usePD && r.pd && r.pd.dMix){
     active = r.pd.dMix.reduce((s,x) => s + x.n * x.conc, 0);
@@ -2841,7 +2886,7 @@ function renderAllD(r){
     <div class="note">
       纯D组合（最大并发）：${mix}　
       GPU 使用：${fmt(a.gpusUsed, 0)} / ${fmt(r.gpuTotal, 0)}（空闲 ${fmt(a.gpusIdle, 0)}）<br>
-      ${thrMix ? `最高吞吐纯D组合：${thrMix}　GPU ${fmt(a.throughputGpusUsed || 0, 0)} / ${fmt(r.gpuTotal, 0)}<br>` : ""}
+      ${thrMix ? `最高吞吐纯D组合（按吞吐峰batch，不一定是最大活跃批）：${thrMix}　GPU ${fmt(a.throughputGpusUsed || 0, 0)} / ${fmt(r.gpuTotal, 0)}<br>` : ""}
       HBM 槽位：${fmt(a.maxSlots, 0)}，活跃占用 ${fmt(a.usedSlots, 0)}，剩余 ${bytes(Math.max(0, a.residualHbm))}；
       瓶颈：<b>${a.bind}</b><br>
       ${compareText}
