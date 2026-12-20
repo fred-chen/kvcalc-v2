@@ -1283,7 +1283,7 @@ test('复核修复：零带宽不静默变可用、SSD寿命只算持久层写�
   // 零带宽必须保持 0，不做 0.1/80 默认替换
   const z = h.compute({ ...base, g4On:true, g4Bw:0, nodeStoreBw:0, g2On:true, g2GB:1 });
   const zG4 = z.kv.cache.layers.find(x => x.name.includes('持久化'));
-  assert.ok(zG4 && zG4.readBw === 0 && zG4.writeBw === 0, '持久层 0 带宽保持 0');
+  assert.ok(!zG4 || (zG4.readBw === 0 && zG4.writeBw === 0), '持久层 0 带宽视为不可用，不应静默变可用');
   // 输入净化：newLen=0 会被至少 1，但 inLen 必须用净化后值
   const zero = h.cfg({ histLen:0, newLen:0, outLen:700 });
   assert.equal(zero.newLen, 1);
@@ -1300,4 +1300,93 @@ test('复核修复：零带宽不静默变可用、SSD寿命只算持久层写�
   // P95 与 P99 不应混标（B>1 时 P95 <= P99）
   const q = h.compute({ ...base });
   assert.ok(q.nopd.ttftP95 <= q.nopd.ttftP99 + 1e-9, 'P95 不等于被标成 P95 的 P99');
+});
+
+test('第二轮复核：PD混合P共享容量按实际节点/实例守恒；加权P99与tiers/layers一致', () => {
+  const base = { pd:true, pdMode:'pd', kvOn:true, g2On:true, g25On:true, g4On:true,
+                 gpu:'h200', gpuPerNode:8, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                 ttftTarget:1680, tpsTarget:80, slaPct:'95' };
+  const r = h.compute(base);
+  assert.ok(r.usePD && r.pd);
+  assert.ok(r.pd.pMix.length > 0);
+  const pGpus = r.pd.pMix.reduce((a,x) => a + x.n * x.shape.gpus, 0);
+  const pNodes = Math.min(base.nodes, Math.max(1, Math.ceil(pGpus / base.gpuPerNode)));
+  const g2 = r.pd.pCache.layers.find(x => x.name.includes('G2  host'));
+  if(g2){
+    const clusterG2GB = g2.cap * r.pd.pInstances / 1e9;
+    const g2PerNode = r.cfg.g2GB;
+    assert.ok(Math.abs(clusterG2GB - g2PerNode * pNodes) < 1e-6 * Math.max(1, clusterG2GB),
+              `G2 集群容量应按实际 P 节点 ${pNodes} 守恒，实际 ${clusterG2GB}`);
+    const tierG2 = r.kv.tiers.find(t => t.k.includes('G2  host'));
+    assert.ok(tierG2);
+    assert.ok(Math.abs(tierG2.capGB - clusterG2GB) < 1e-6 * Math.max(1, clusterG2GB),
+              'kv.tiers 与 kv.layers 使用同一最终 P 实例容量');
+  }
+  assert.ok(Number.isFinite(r.pd.pTtftP99), '最终 pd 对象携带加权 P99');
+  assert.ok(r.pd.pTtftP99 >= r.pd.pTtftP95 - 1e-9);
+});
+
+test('第二轮复核：写回选最高有效写带宽层；固定并发显示均值；perGPUMem含stateShard；fallback原子一致', () => {
+  const cfg = { kvOn:true, histLen:1000, inLen:2000 };
+  const tiers = [
+    {name:'HBM', cap:2e8, readBw:1e7, writeBw:1e7},
+    {name:'FAST', cap:2e8, readBw:1e8, writeBw:1e9}
+  ];
+  const c = api.evalCacheCoverage(cfg, tiers, 1, 1000, 1e6, 0.001, 0.1);
+  const slow = c.layers.find(x => x.name === 'HBM');
+  const fast = c.layers.find(x => x.name === 'FAST');
+  assert.ok(c.writeBytes > 0, '容量不足时存在未命中写入');
+  assert.equal(slow.writeBytes || 0, 0, '较慢 HBM 不应承担写入');
+  assert.ok((fast.writeBytes || 0) > 0, '最快写带宽层承担写入');
+  // 固定并发显示均值，SLA 检查保留分位值
+  const fb = h.compute({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                         pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                         scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                         ttftTarget:3000, tpsTarget:80, pdMode:'split', kvOn:true, concView:4, slaPct:'95' });
+  assert.ok(!fb.error);
+  assert.ok(Math.abs(fb.sla.ttftVal - fb.nopd.ttftMean) < 1e-6, '固定并发页面显示均值');
+  assert.equal(fb.sla.ttftCheckVal, fb.nopd.ttftQ, 'SLA 检查仍使用当前分位值');
+  // perGPUMem 必须包含 stateShard 的线性状态
+  const q = h.compute({ gpu:'h200', gpuPerNode:4, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                        pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16',
+                        scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                        ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:false, tpForce:4, ppForce:1 });
+  assert.ok(!q.error);
+  const sh = q.shape;
+  const kvOnly = Math.max(q.cfg.ctxLen, q.cfg.inLen + q.cfg.outLen) * q.kvTok;
+  const stateReq = api.fixedStateBytesOf(q.m) * 5;
+  const expected = q.wFootprint / sh.gpus + q.nopd.bRes * (kvOnly / Math.max(1, api.kvShardOf(q.m, sh))
+                     + (api.hasLinearState(q.m) ? stateReq / Math.max(1, api.stateShardOf(q.m, sh)) : 0));
+  assert.ok(Math.abs(q.perGPUMem - expected) < 1e-6 * Math.max(1, expected), 'perGPUMem 与分片活跃KV一致');
+  // converge fallback：震荡时返回的 cache 层覆盖/readMs 与最终命中率同一轮
+  const fakeCfg = { kvOn:true, histLen:100, inLen:200 };
+  const evaluate = (e, cap) => {
+    const raw = e > 0.2 ? 0.1 : 0.9;
+    const cov = Math.min(raw, cap == null ? 1 : cap);
+    return {perf:{tag:e}, cache:{histShare:0.5, coverage:cov, effHit:cov*0.5,
+      layers:[{name:'X', cover:cov, readMs:cov*100, writeBytes:(1-cov)*50}],
+      readMs:cov*100, writeBytes:(1-cov)*50, converged:false}};
+  };
+  const solved = api.convergeCacheHit(fakeCfg, 0.5, evaluate);
+  assert.ok(solved.cache.oscillated === true);
+  const xl = solved.cache.layers[0];
+  assert.ok(Math.abs(solved.cache.coverage - xl.cover) < 1e-9, 'fallback 最终覆盖率与层覆盖一致');
+  assert.ok(Math.abs(solved.cache.readMs - xl.readMs) < 1e-9, 'fallback readMs 与层覆盖一致');
+  assert.ok(Math.abs(solved.cache.effHit - solved.eff) < 1e-9, 'fallback 命中率与输出一致');
+});
+
+test('第二轮复核：零 RDMA/NV 带宽不在性能路径中被恢复为默认值', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                 ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:false };
+  const shape = {TP:8, PP:2, gpus:16, dpa:false, epDeg:8};
+  const r0 = h.compute({...base, rdmaBW:0});
+  const r1 = h.compute({...base, rdmaBW:320});
+  const p0 = api.instancePerf(r0.g, r0.cfg, r0.tier, shape, r0.kvTok, r0.actBytes, 1, r0.kvInstance, 'plain');
+  const p1 = api.instancePerf(r1.g, r1.cfg, r1.tier, shape, r1.kvTok, r1.actBytes, 1, r1.kvInstance, 'plain');
+  assert.ok(p0.stepUs === Infinity || p0.stepUs > p1.stepUs * 10, '零 RDMA 应使跨域通信不可用/显著变慢');
+  assert.ok(Number.isFinite(p1.stepUs) || p1.stepUs === Infinity);
 });

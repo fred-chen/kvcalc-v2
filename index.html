@@ -245,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.12 · 2026-12</span>
+    <span class="badge" id="ver">v2.13 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -880,16 +880,16 @@ function makeKVTiers(cfg, nInst, kvPerReq, readers){
   const rdmaBw = Math.max(0, rdmaInput) * CAL.rdmaEff;
   const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
   const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
-  const g4Total = cfg.g4CapTB > 0 && cfg.g4N > 0 ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
+  const g4Total = cfg.g4CapTB > 0 && cfg.g4N > 0 ? cfg.g4CapTB * 1000 * cfg.g4N : 0;
   const pcieBw = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
   const ddrBw = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
   const g2NodeBw = Math.min(ddrBw, pcieBw * (cfg.gpuPerNode || 8));
   const raw = [
-    {k:"G2  host DRAM",    on: cfg.g2On && cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),
+    {k:"G2  host DRAM",    on: cfg.g2On && cfg.g2GB  > 0 && g2NodeBw > 0 && pcieBw > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),
      bw: pcieBw, aggBw: g2NodeBw * nodes, shared: false},
-    {k:"G2.5 RDMA 内存池", on: cfg.g25On && cfg.g25GB > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
+    {k:"G2.5 RDMA 内存池", on: cfg.g25On && cfg.g25GB > 0 && rdmaBw > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
      aggBw: rdmaBw * nodes, shared: true},
-    {k:"G3/G3.5/G4 持久化",  on: cfg.g4On && g4Total > 0, capGB: g4Total, bw: nodeStoreBw,
+    {k:"G3/G3.5/G4 持久化",  on: cfg.g4On && g4Total > 0 && nodeStoreBw > 0 && g4DeviceBw > 0, capGB: g4Total, bw: nodeStoreBw,
      aggBw: Math.min(g4DeviceBw * Math.max(1, cfg.g4N || 1), nodeStoreBw * nodes), shared: true}
   ];
   return raw.filter(t => t.on).map(t => {
@@ -939,9 +939,12 @@ function convergeCacheHit(cfg, initialEff, evaluate){
   if(!converged){
     const vals = trail.flatMap(x => [x.eff, x.newEff]).filter(v => Number.isFinite(v));
     eff = vals.length ? Math.min(...vals) : 0;
-    last = evaluate(eff);
+    const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen || 1), 0, 1);
+    const cap = histShare > 0 ? eff / histShare : 0;
+    // 按保守命中率重新求同一轮 perf/cache，并把 cache 覆盖封顶到该命中率对应的历史覆盖率。
+    last = evaluate(eff, cap);
+    eff = cfg.kvOn ? clamp(last.cache.effHit, 0, eff) : 0;
     last.cache.effHit = eff;
-    last.cache.coverage = clamp(eff / Math.max(1e-12, last.cache.histShare || 0), 0, 1);
   }
   last.cache.converged = converged;
   last.cache.oscillated = !converged || !!last.cache.oscillated;
@@ -971,13 +974,13 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
     if(evalMemo.has(b)) return evalMemo.get(b);
     // 每个候选并发都先求缓存命中，再把命中反馈给 prefill/TTFT 重新求 perf；
     // 反复固定点迭代，因为命中改变预填充耗时，也可能改变 HBM 带宽可用量。
-    const step = (hitGuess) => {
+    const step = (hitGuess, covCap) => {
       const cc = Object.assign({}, c, {_hitOverride: c.kvOn ? hitGuess : 0});
       const perf = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, b * kvPerReq, "plain");
       const tInst = throughputOf(perf, ratio, hitGuess);
       const reqRate = tInst / Math.max(1, c.inLen + c.outLen);
       const cache = evalCacheForCandidate(c, m, shape, nInst, b, kvTok, kvPerReq, perf,
-                                          wBytes, attnW, expertW, budget, g, reqRate, perf.prefillTps);
+                                          wBytes, attnW, expertW, budget, g, reqRate, perf.prefillTps, covCap);
       return {perf, tInst, reqRate, cache};
     };
     const solved = convergeCacheHit(c, c.kvOn ? hit0 : 0, step);
@@ -1132,8 +1135,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
 
   /* 拓扑与域内带宽（prefill/decode 共用同一输入，不另建 PCIe/NVLink 拓扑表） */
   const nodesSpanned = Math.ceil(TP / cfg.gpuPerNode);
-  const bwNV   = (cfg.nvBW || 900) * 1e9;
-  const rdmaNodeBW = (cfg.rdmaBW || 320) * CAL.rdmaEff * 1e9;
+  const bwNV   = Math.max(0, cfg.nvBW != null ? cfg.nvBW : 900) * 1e9;
+  const rdmaNodeBW = Math.max(0, cfg.rdmaBW != null ? cfg.rdmaBW : 320) * CAL.rdmaEff * 1e9;
   const rdmaGpuBW  = rdmaNodeBW / Math.max(1, cfg.gpuPerNode);
   const bwTP   = tpCross ? rdmaGpuBW : bwNV;
   const latTP  = tpCross ? CAL.latencyRDMA : CAL.latencyNV;
@@ -1200,15 +1203,17 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const msgBytes = s * hiddenW;                       // 每个 microbatch 的一次通信量
   // TP：每层 2 次 all-reduce；环形精确传输量 = 2(N−1)/N·msg
   const tpAllReduceUs = (TP > 1 && !shape.dpa)
-    ? stageLayers * 2 * (latTP + ringCoef * msgBytes / bwTP * 1e6)
+    ? stageLayers * 2 * (latTP + (bwTP > 0 ? ringCoef * msgBytes / bwTP * 1e6 : Infinity))
     : 0;
   // PP：阶段可以跨超节点域。域内边走 NVLink，跨域边按每节点 RDMA 带宽。
   // 一个 TP 组占 TP/域内GPU 个域；每域可连续放 floor(域GPU/TP) 个阶段。
   const stagesPerDomain = Math.max(1, Math.floor(domainGpus / Math.max(1, TP)));
   const ppCrossEdges = Math.max(0, Math.ceil(PP / stagesPerDomain) - 1);
   const ppIntraEdges = Math.max(0, (PP - 1) - ppCrossEdges);
-  const ppIntraUs = ppIntraEdges * Math.max(CAL.latencyNV, msgBytes / bwNV * 1e6);
-  const ppCrossUs = ppCrossEdges * Math.max(CAL.latencyRDMA, msgBytes / rdmaNodeBW * 1e6);
+  const ppIntraUs = ppIntraEdges > 0
+    ? ppIntraEdges * (bwNV > 0 ? Math.max(CAL.latencyNV, msgBytes / bwNV * 1e6) : Infinity) : 0;
+  const ppCrossUs = ppCrossEdges > 0
+    ? ppCrossEdges * (rdmaNodeBW > 0 ? Math.max(CAL.latencyRDMA, msgBytes / rdmaNodeBW * 1e6) : Infinity) : 0;
   const ppXferUs = ppIntraUs + ppCrossUs;
   const ppCoordUs = 0;   // PP 协调开销未单独建模（会与 ppXferUs 的延迟项重复）
   // MoE 专家 all-to-all：EP 组若在域内走 NVLink，跨域则用每 GPU RDMA 份额。
@@ -1218,7 +1223,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const latEPbase = epCross ? CAL.latencyRDMA : CAL.latencyNV;
   const latEP  = latEPbase * Math.max(1, Math.ceil(Math.log2(Math.max(2, epDeg))));
   const moeMsg = s * (m.moeTopk || 8) * hiddenW * (epDeg - 1) / Math.max(1, epDeg);
-  const moeUs  = (isMoE && epDeg > 1) ? stageLayers * 2 * (latEP + moeMsg / bwEP * 1e6) : 0;
+  const moeUs  = (isMoE && epDeg > 1)
+    ? stageLayers * 2 * (latEP + (bwEP > 0 ? moeMsg / bwEP * 1e6 : Infinity)) : 0;
 
   // memStepUs 已按 TP×PP 分摊到每卡，就是「每级每步」的耗时
   // TP 的代价已经由 commUs（逐层 all-reduce 延迟）体现，不再叠乘 etaTP（否则重复计）
@@ -1345,7 +1351,16 @@ function buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf, wBytes,
   return tiers;
 }
 
-function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps){
+function fastestWriteLayer(layers){
+  let best = null;
+  for(const t of layers){
+    if(!(t.cap > 1e-9) || !(t.writeBw > 1e-9)) continue;
+    if(!best || t.writeBw > best.writeBw) best = t;
+  }
+  return best;
+}
+
+function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, coverageCap){
   const histBytes = Math.max(0, histLen) * kvTok;
   const demand = Math.max(0, B) * histBytes;
   const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen), 0, 1);
@@ -1368,7 +1383,7 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps){
       let cover = Math.min(remaining, t.cap) / demand;
       const bwPerReq = t.readBw / Math.max(1e-12, reqRate);
       // 写回目的地取最快可用层（此轮分配中第一个有容量且写带宽>0的层）。
-      const wDest = layers.find(x => x.cap > 1e-9 && x.writeBw > 1e-9) || null;
+      const wDest = fastestWriteLayer(layers);
       const writeBytesHere = (wDest === t) ? missBytes : 0;
       const maxReadBytesPerReq = Math.max(0, bwPerReq - writeBytesHere);
       const bwCover = maxReadBytesPerReq / Math.max(1e-12, histBytes);
@@ -1403,8 +1418,22 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps){
   }
   coverage = chosen.coverage;
   layers = chosen.layers;
+  // 保守回退时允许再给覆盖上限封顶：封顶后的层覆盖/读字节/读耗时同比例缩放，
+  // 使 cache 的最终覆盖率、层字段与返回命中率一致（不会拼接另一轮的 readMs/cover）。
+  if(coverageCap != null && isFinite(coverageCap)){
+    const capCov = clamp(coverageCap, 0, 1);
+    if(coverage > 0 && capCov < coverage){
+      const scale = capCov / coverage;
+      for(const t of layers){
+        t.cover = (t.cover || 0) * scale;
+        t.readBytes = (t.readBytes || 0) * scale;
+        t.readMs = (t.readMs || 0) * scale;
+      }
+      coverage = capCov;
+    }
+  }
   const writeBytes = (1 - coverage) * histBytes;
-  let writeDest = layers.find(t => t.cap > 1e-9 && t.writeBw > 1e-9) || null;
+  let writeDest = fastestWriteLayer(layers);
   let totalWriteMs = 0;
   for(const t of layers){ t.writeBytes = 0; }
   if(writeDest){
@@ -1421,10 +1450,81 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps){
 }
 
 function evalCacheForCandidate(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
-                               wBytes, attnW, expertW, budget, g, reqRate, prefillTps){
+                               wBytes, attnW, expertW, budget, g, reqRate, prefillTps, coverageCap){
   const tiers = buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
                                 wBytes, attnW, expertW, budget, g, kvReadersOf(shape, m));
-  return evalCacheCoverage(cfg, tiers, B, cfg.histLen || 0, kvTok, reqRate, prefillTps);
+  return evalCacheCoverage(cfg, tiers, B, cfg.histLen || 0, kvTok, reqRate, prefillTps, coverageCap);
+}
+
+/* 最终 PD 混合 P 池的实际容量守恒缓存：本地 G2 只按 P 实例实际占用的节点容量；
+   G2.5/G4 共享池按实际 P 实例总数公平分份额；所有层都用同一套 P 实例份额。
+   返回按实例与请求权重汇总的缓存对象，并更新每个 P 混合条目的实际 cache/eff。 */
+function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, budget, g){
+  if(!cfg.kvOn || !pMix || !pMix.length) return null;
+  const histBytes = Math.max(0, cfg.histLen) * kvTok;
+  if(!(histBytes > 0)) return null;
+  const gpuPerNode = Math.max(1, cfg.gpuPerNode || 8);
+  const nodes = Math.max(1, cfg.nodes || 1);
+  const nP = pMix.reduce((a,x) => a + x.n, 0) || 1;
+  const pGpus = pMix.reduce((a,x) => a + x.n * x.shape.gpus, 0);
+  const pNodes = Math.min(nodes, Math.max(1, Math.ceil(pGpus / gpuPerNode)));
+  const pcie = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
+  const ddr = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
+  const rdmaInput = Math.max(0, cfg.rdmaBW != null ? cfg.rdmaBW : 320);
+  const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
+  const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
+  const g2NodeBw = Math.min(ddr, pcie * gpuPerNode);
+  // 实际 P 节点上的 G2 容量/带宽；共享池仍按集群总容量/带宽并分给实际 P 实例。
+  const g2Cap = (cfg.g2On && cfg.g2GB > 0 && g2NodeBw > 0 && pcie > 0)
+    ? cfg.g2GB * pNodes * 1e9 : 0;
+  const g2Bw = (g2Cap > 0 ? g2NodeBw * pNodes * 1e9 : 0);
+  const rdmaBw = rdmaInput * CAL.rdmaEff;
+  const g25Cap = (cfg.g25On && cfg.g25GB > 0 && rdmaBw > 0) ? cfg.g25GB * nodes * 1e9 : 0;
+  const g25Bw = g25Cap > 0 ? rdmaBw * nodes * 1e9 : 0;
+  const g4Cap = (cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0)
+    ? cfg.g4CapTB * 1000 * cfg.g4N * 1e9 : 0;
+  const g4Bw = g4Cap > 0 ? Math.min(g4DeviceBw * cfg.g4N, nodeStoreBw * nodes) * 1e9 : 0;
+  for(const x of pMix){
+    const perf = x.perf || {prefillTps:1};
+    const orig = x.cache && x.cache.layers ? x.cache.layers : [];
+    const hbmSrc = orig.find(l => l.name === 'HBM');
+    if(!hbmSrc) continue;
+    const tiers = [Object.assign({}, hbmSrc)];
+    if(g2Cap > 0) tiers.push({name:'G2  host DRAM', cap:g2Cap / nP, readBw:g2Bw / nP, writeBw:g2Bw / nP, shared:false});
+    if(g25Cap > 0) tiers.push({name:'G2.5 RDMA 内存池', cap:g25Cap / nP, readBw:g25Bw / nP, writeBw:g25Bw / nP, shared:true});
+    if(g4Cap > 0) tiers.push({name:'G3/G3.5/G4 持久化', cap:g4Cap / nP, readBw:g4Bw / nP, writeBw:g4Bw / nP, shared:true});
+    const c = evalCacheCoverage(cfg, tiers, x.conc, cfg.histLen || 0, kvTok,
+                                x.pReq || 0, Math.max(1, perf.prefillTps || 1));
+    x.cacheActual = c;
+    x.eff = c.effHit;
+    x.cache = c;
+  }
+  const reqTotal = pMix.reduce((a,x) => a + x.n * (x.pReq || 0), 0);
+  const instTotal = pMix.reduce((a,x) => a + x.n, 0) || 1;
+  const template = (pMix.find(x => x.cacheActual) || {}).cacheActual;
+  if(!template) return null;
+  const names = template.layers.map(l => l.name);
+  const layers = names.map(name => {
+    let cap=0, readBw=0, writeBw=0, cover=0, readBytes=0, writeBytes=0, readMs=0;
+    for(const x of pMix){
+      const c = x.cacheActual; if(!c) continue;
+      const ly = c.layers.find(l => l.name === name); if(!ly) continue;
+      const wi = x.n / instTotal, wr = x.n * (x.pReq || 0) / Math.max(1e-12, reqTotal);
+      cap += wi * ly.cap; readBw += wi * ly.readBw; writeBw += wi * ly.writeBw;
+      cover += wr * ly.cover; readBytes += wr * ly.readBytes; writeBytes += wr * ly.writeBytes; readMs += wr * ly.readMs;
+    }
+    return {name, cap, readBw, writeBw, cover, readBytes, writeBytes, readMs};
+  });
+  const firstLayers = template.layers.map((l,i) => Object.assign({}, l, layers[i]));
+  return Object.assign({}, template, {
+    coverage: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.coverage : 0), 0) / reqTotal : 0,
+    effHit: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.effHit : 0), 0) / reqTotal : 0,
+    readMs: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.readMs : 0), 0) / reqTotal : 0,
+    writeBytes: reqTotal > 0 ? pMix.reduce((a,x) => a + x.n * (x.pReq || 0) * (x.cacheActual ? x.cacheActual.writeBytes : 0), 0) / reqTotal : 0,
+    layers: firstLayers, mixed:true,
+    converged: pMix.every(x => !x.cacheActual || x.cacheActual.converged !== false),
+    oscillated: pMix.some(x => x.cacheActual && x.cacheActual.oscillated)
+  });
 }
 
 /* TTFT 辅助：关闭 KV 时按整段输入；开启后命中率由缓存模型给出。 */
@@ -1635,8 +1735,8 @@ function computeCore(cfg, noAlt){
   let pd = null;
   if(cfg.pd){
     const kvReqBytes = cfg.inLen * kvTok;
-    const bwEff = Math.max(0.1, cfg.rdmaBW) * CAL.rdmaEff * 1e9;
-    const xferMs = kvReqBytes / bwEff * 1000 + CAL.pdHandoffMs;
+    const bwEff = Math.max(0, cfg.rdmaBW != null ? cfg.rdmaBW : 320) * CAL.rdmaEff * 1e9;
+    const xferMs = (bwEff > 0 ? kvReqBytes / bwEff * 1000 : Infinity) + CAL.pdHandoffMs;
     const ttftBudgetMs = cfg.ttftTarget - xferMs;
     // 每个池的「能在 SLA 内同时服务多少条请求」：
     //   P 池不驻留 KV，上限 = TTFT 窗口内能 prefill 完的请求数
@@ -1660,13 +1760,13 @@ function computeCore(cfg, noAlt){
           const nPcache = Math.max(1, Math.floor(gpuTotal / shape.gpus));
           const hit0 = cfg.kvOn ? hit : 0;
           const evalP = (b) => {
-            const step = (hitGuess) => {
+            const step = (hitGuess, covCap) => {
               const cc = Object.assign({}, cfg, {_hitOverride: cfg.kvOn ? hitGuess : 0});
               const pp = instancePerf(g, cc, tier, shape, kvTok, actBytes, b, 0, "pd");
               const pIn = throughputOf(pp, {inShare:1, outShare:0}, hitGuess);
               const reqRateP = pIn / Math.max(1, cfg.inLen);
               const cache = evalCacheForCandidate(cfg, m, shape, nPcache, b, kvTok, kvPerReq, pp,
-                                                  wBytes, attnW, expertW, budget, g, reqRateP, pp.prefillTps);
+                                                  wBytes, attnW, expertW, budget, g, reqRateP, pp.prefillTps, covCap);
               return {perf: pp, tInst: pIn, reqRate: reqRateP, cache};
             };
             const solved = convergeCacheHit(cfg, cfg.kvOn ? hit0 : 0, step);
@@ -1886,6 +1986,9 @@ function computeCore(cfg, noAlt){
         }
         const finalMix = cloneMix(chosen.p, chosen.d);
         const finalSt = stateStats(finalMix.p, finalMix.d);
+        const actualPMix = evalPMixedCache(cfg, m, finalMix.p, kvPerReq, kvTok,
+                                           wBytes, attnW, expertW, budget, g);
+        if(actualPMix) cacheP = actualPMix;
         const pAllSla = finalMix.p.every(x => x.slaOk);
         const dAllSla = finalMix.d.every(x => x.slaOk);
         const nPtotal = finalMix.p.reduce((a,x) => a + x.n, 0);
@@ -1958,7 +2061,7 @@ function computeCore(cfg, noAlt){
               maxP: Math.floor(gpuTotal / pShape.gpus),
               pConc, dConc: bestD.conc, pSlots, dSlots: bestD.slots,
               pSlaOk:pAllSla, dSlaOk:dAllSla, pEffHit: effPmix, pCache: cacheP,
-              pTtftMean, pTtftP95, pTtftQ, pTtftWorstQ: pWorstQ,
+              pTtftMean, pTtftP95, pTtftP99, pTtftQ, pTtftWorstQ: pWorstQ,
               pMix: finalMix.p, dMix: finalMix.d,
               pInstances: nPtotal, dInstances: nDtotal};
       }
@@ -2074,12 +2177,15 @@ function computeCore(cfg, noAlt){
   /* ---------- 推荐方案 ---------- */
   const chosenShape = usePD ? pd.dShape : nopd.shape;
   const chosenFootprint = weightFootprint(chosenShape, wBytes, attnW, expertW);
-  const chosenShard = chosenShape.dpa ? chosenShape.PP * chosenShape.TP
-                    : chosenShape.PP * Math.min(chosenShape.TP, m.kvh || 1);
+  const chosenKvShard = kvShardOf(m, chosenShape);
+  const chosenStateShard = stateShardOf(m, chosenShape);
   const chosenInflight = usePD ? Math.max(1, Math.min(pd.best.dConc, pd.best.dSlots || pd.best.dConc))
                               : Math.max(1, Math.min(nopd.bRes, nopd.slots));
+  const chosenKvOnly = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
+  const chosenStateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
   const perGPUMem = chosenFootprint / chosenShape.gpus
-                  + chosenInflight * kvPerReq / Math.max(1, chosenShard);
+                  + chosenInflight * (chosenKvOnly / Math.max(1, chosenKvShard)
+                    + (hasLinearState(m) ? chosenStateReq / Math.max(1, chosenStateShard) : 0));
 
   const result = Object.assign(base, {
     shape: chosenShape,
@@ -2103,10 +2209,13 @@ function computeCore(cfg, noAlt){
                    : decPerStream + (decodePerf.tpsP99 - decPerStream) * kPct;
   const ttftQ     = usePD ? (pd.pTtftQ || 0) : (nopd.ttftQ || 0);
   const ttftP95   = usePD ? (pd.pTtftP95 || 0) : (nopd.ttftP95 || 0);
+  // 固定并发观察页明确写“均值”：展示均值；SLA 达标判定仍按当前 SLA 分位口径。
+  const ttftDisplay = fixedMean ? (nopd.ttftMean || 0) : ttftQ;
   result.sla = {
     ttftOk: ttftQ <= cfg.ttftTarget && (!usePD || !!(pd && pd.pSlaOk)),
     tpsOk:  tpsQ >= cfg.tpsTarget,
-    ttftVal: ttftQ,
+    ttftVal: ttftDisplay,
+    ttftCheckVal: ttftQ,
     ttftMissVal: ttftP95,
     ttftMean: usePD ? pd.pTtftMean : nopd.ttftMean,
     ttftP95,
@@ -2145,33 +2254,31 @@ function computeCore(cfg, noAlt){
   {
     const cache = usePD ? pd.pCache : nopd.cache;
     const nInstTiers = usePD ? pd.best.pInstances : nopd.nInst;
-    const tiers = makeKVTiers(cfg, nInstTiers, kvPerReq, kvReadersOf(usePD ? pd.pShape : nopd.shape, m));
     const layers = (cache && cache.layers) || [];
+    const readersTiers = kvReadersOf(usePD ? pd.pShape : nopd.shape, m);
+    // tiers 直接来自最终缓存层，保证与 layers 使用同一套最终实例份额（尤其是 PD 混合 P 池）。
+    const tiers = layers.filter(l => l.name !== "HBM").map(l => {
+      const capBytesCluster = l.cap * nInstTiers;
+      const readBwGB = l.readBw / 1e9;
+      return {k:l.name, on:true, capGB:capBytesCluster / 1e9, capPerInst:l.cap / 1e9,
+              bw:readBwGB, aggBw:readBwGB * nInstTiers, pathBw:readBwGB * Math.max(1, readersTiers),
+              fairBw:readBwGB, readBw:readBwGB, writeBw:l.writeBw / 1e9, shared:!!l.shared,
+              slotsPerInst:Math.floor(l.cap / Math.max(1, kvPerReq)),
+              slotsCluster:Math.floor(capBytesCluster / Math.max(1, kvPerReq)),
+              capBytes:l.cap, cover:l.cover || 0, readBytes:l.readBytes || 0,
+              writeBytes:l.writeBytes || 0, readMs:l.readMs || 0, writeMs:l.writeMs || 0,
+              latMs:l.readMs || 0, dataStill:l.cover || 0, used:l.cover || 0, readFrac:l.cover || 0};
+    });
     const hbmLayer = layers.find(x => x.name === "HBM");
     const hbmEffHit = cache && hbmLayer
       ? Math.max(0, Math.min(1, (cache.histShare || 0) * (hbmLayer.cover || 0)))
       : 0;
-    for(const t of tiers){
-      const layer = layers.find(x => x.name === t.k);
-      if(layer){
-        t.readBw = layer.readBw / 1e9;
-        t.writeBw = layer.writeBw / 1e9;
-        t.capBytes = layer.cap;
-        t.cover = layer.cover || 0;
-        t.readBytes = layer.readBytes || 0;
-        t.writeBytes = layer.writeBytes || 0;
-        t.readMs = layer.readMs || 0;
-        t.writeMs = layer.writeMs || 0;
-        t.latMs = layer.readMs || 0; // 兼容旧字段
-        t.dataStill = layer.cover || 0;
-        t.used = layer.cover || 0;
-        t.readFrac = layer.cover || 0;
-      }
-    }
     const reqRateTotal = usePD ? pd.best.rate : (nopd.tInst * nopd.nInst / Math.max(1, cfg.inLen + cfg.outLen));
     const coverage = cache ? cache.coverage || 0 : 0;
     // 只缓存历史前缀；未命中历史写入最快可用层，SSD 只统计真正落到持久化层的写入。
-    const g4OnlyGB = (cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0) ? cfg.g4CapTB * 1024 * cfg.g4N : 0;
+    const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
+    const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
+    const g4OnlyGB = (cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0) ? cfg.g4CapTB * 1000 * cfg.g4N : 0;
     const g4Layer = layers.find(x => x.name.includes('G3') || x.name.includes('G4'));
     const g4WriteBytesPerReq = g4Layer ? (g4Layer.writeBytes || 0) : 0;
     const writeTok = g4WriteBytesPerReq / Math.max(1, kvTok);
@@ -3093,9 +3200,11 @@ function layerCompareStates(cfg){
   const base = Object.assign({}, cfg, {kvOn:false, g2On:false, g25On:false, g4On:false});
   const states = [{label:"重算", cfg:base}];
   if(!cfg.kvOn) return states;
-  const g2On = !!(cfg.g2On && cfg.g2GB > 0);
-  const g25On = !!(cfg.g25On && cfg.g25GB > 0);
-  const g4On = !!(cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0);
+  const pcie = cfg.pcieBW != null ? cfg.pcieBW : 120;
+  const ddr = cfg.ddrBW != null ? cfg.ddrBW : 960;
+  const g2On = !!(cfg.g2On && cfg.g2GB > 0 && Math.min(ddr, pcie * (cfg.gpuPerNode || 8)) > 0 && pcie > 0);
+  const g25On = !!(cfg.g25On && cfg.g25GB > 0 && (cfg.rdmaBW != null ? cfg.rdmaBW : 320) > 0);
+  const g4On = !!(cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && (cfg.g4Bw != null ? cfg.g4Bw : 240) > 0 && (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80) > 0);
   let cur = Object.assign({}, cfg, {kvOn:true, g2On:false, g25On:false, g4On:false});
   states.push({label:"仅HBM", cfg:cur});
   if(g2On){
@@ -3157,7 +3266,7 @@ function renderLayerCompare(r, cfg){
   rows.push(`<tr><td>历史前缀覆盖率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.cov * 100, 1) + "%")).join("")}</tr>`);
   rows.push(`<tr><td>总输入 token 命中率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.eff * 100, 1) + "%")).join("")}</tr>`);
   rows.push(`<tr><td>TTFT（当前SLA口径）</td>${data.map((d,i) => cell(metrics[i], m => msf(m.ttft))).join("")}</tr>`);
-  const enabled = ["HBM", ...(cfg.g2On && cfg.g2GB>0?["G2"]:[]), ...(cfg.g25On && cfg.g25GB>0?["G2.5"]:[]), ...(cfg.g4On && cfg.g4CapTB>0 && cfg.g4N>0?["持久化"]:[])];
+  const enabled = ["HBM", ...(cfg.g2On && cfg.g2GB>0 && Math.min(cfg.ddrBW != null ? cfg.ddrBW : 960, (cfg.pcieBW != null ? cfg.pcieBW : 120) * (cfg.gpuPerNode || 8)) > 0 && (cfg.pcieBW != null ? cfg.pcieBW : 120) > 0?["G2"]:[]), ...(cfg.g25On && cfg.g25GB>0 && (cfg.rdmaBW != null ? cfg.rdmaBW : 320)>0?["G2.5"]:[]), ...(cfg.g4On && cfg.g4CapTB>0 && cfg.g4N>0 && (cfg.g4Bw != null ? cfg.g4Bw : 240)>0 && (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80)>0?["持久化"]:[])];
   return `
   <div class="sect">分层叠加收益对比</div>
   <div class="note" style="padding-top:0">
