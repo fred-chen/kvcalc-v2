@@ -1090,3 +1090,42 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   assert.ok(html.includes('不是可独立部署的方案'));
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，点选后重算推荐', () => {
+  const base = {
+    gpu: 'h200', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
+    memUtil: 90, model: 'qwen27b', wq: 'bf16', kq: 'bf16', scenario: 'coding',
+    histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
+    pdMode: 'split', kvOn: true, slaPct: '95'
+  };
+  try{
+    api.setObjective('concurrency');
+    assert.equal(h.cfg(base).objective, 'concurrency');
+    const c = h.compute(base);
+    assert.ok(!c.error && c.nopd.slaOk);
+    api.setObjective('throughput');
+    assert.equal(h.cfg(base).objective, 'throughput');
+    const t = h.compute(base);
+    assert.ok(!t.error && t.nopd.slaOk);
+    // 同一组 SLA 达标形态下，并发优先选 TP2×PP1 两实例；吞吐优先选 TP4×PP1。
+    assert.equal(c.shape.TP, 2);
+    assert.equal(c.shape.PP, 1);
+    assert.equal(t.shape.TP, 4);
+    assert.equal(t.shape.PP, 1);
+    assert.ok(t.computeTok > c.computeTok, `吞吐 ${t.computeTok} > ${c.computeTok}`);
+    assert.ok(t.nopd.concurrency < c.nopd.concurrency, '吞吐优先方案的并发可低于并发优先方案');
+    // 输出区有单选按钮，且当前选择显示为“按吞吐Token数最高”
+    h.cfg(base);
+    h.document.getElementById('slaPct').value = '95';
+    api.render();
+    const html = h.document.getElementById('out').innerHTML;
+    assert.ok(html.includes('name="objective"'));
+    assert.ok(html.includes('按并发数最高'));
+    assert.ok(html.includes('按吞吐Token数最高'));
+    assert.ok(html.includes('value="throughput" checked'));
+    assert.ok(html.includes('SLA 达标下吞吐最大'));
+    assert.ok(!/undefined|NaN/.test(html));
+  } finally {
+    api.setObjective('concurrency');
+  }
+});

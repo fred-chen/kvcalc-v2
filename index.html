@@ -114,6 +114,8 @@
     border:1px solid var(--line2);background:#fff;font-family:var(--mono)}
   .pill.on{border-color:var(--brand);background:var(--brand-soft);
     color:var(--brand);font-weight:600}
+  .obj-opt{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--ink);cursor:pointer;white-space:nowrap}
+  .obj-opt input{width:15px;height:15px;accent-color:var(--brand);cursor:pointer}
   .pill.red{border-color:var(--warn-line);background:var(--warn-bg);
     color:var(--warn);font-weight:700}
   .alerts{padding:0 16px}
@@ -243,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.7 · 2026-12</span>
+    <span class="badge" id="ver">v2.8 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -301,7 +303,7 @@
         <div class="row two">
         </div>
         <div class="row">
-          <label>部署形态 <span class="q">自动按 SLA 达标下并发选择</span></label>
+          <label>部署形态 <span class="q">自动按 SLA 达标下所选推荐目标选择</span></label>
           <select id="pdMode">
             <option value="auto" selected>自动推荐（并发优先）</option>
             <option value="split">不分离 · 一体化</option>
@@ -402,7 +404,7 @@
    口径：
      · prefill 是算力瓶颈，decode 是「逐层显存读取 + 每层 all-reduce」；
      · 常数由 ai4090（2×RTX4090, Qwen3.8-27B-INT4）实测校准；
-     · 推荐以「SLA 达标下并发请求数最大」为唯一标准；TTFT / decode 目标为软约束 → 红字告警。
+     · 推荐目标可选「SLA 达标下并发请求数最大」或「SLA 达标下计算吞吐最大」；TTFT / decode 目标为软约束 → 红字告警。
    ===================================================================== */
 
 /* ---------------- 精度字节 ---------------- */
@@ -714,7 +716,8 @@ function readCfg(){
     g4N: Math.max(0, Math.round(num("g4N", 10))),
     nodeStoreBw: Math.max(0, num("nodeStoreBw", 80)),
     dwpd: Math.max(0.1, num("dwpd", 1)),
-    lifeYr: Math.max(1, num("lifeYr", 5))
+    lifeYr: Math.max(1, num("lifeYr", 5)),
+    objective: objectiveMode
   };
 }
 
@@ -1306,6 +1309,7 @@ function computeCore(cfg, noAlt){
 
   const tier = computeTier(g, cfg.wq);
   const wb = B_P[cfg.wq], kb = B_P[cfg.kq];
+  const objectiveThroughput = cfg.objective === "throughput";
 
   // DP attention：attention 权重在每卡全量复制，专家权重按 G 切分
   let attnW      = (m.attnParams || 0) * wb;         // 每卡复制的 attention 权重（字节）
@@ -1359,17 +1363,34 @@ function computeCore(cfg, noAlt){
     const cand = solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq,
                                  budget, m, wBytes, attnW, expertW, gpuTotal);
     if(!cand) continue;
-    const better = !bestPlain
-        || (cand.slaOk !== bestPlain.slaOk ? cand.slaOk : false)
-        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc > bestPlain.conc)
-        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
-        || (cand.slaOk === bestPlain.slaOk && cand.slaOk && cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
-            && cand.shape.PP < bestPlain.shape.PP)
-        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin > bestPlain.slaMargin)
-        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
-            && cand.conc > bestPlain.conc)
-        || (cand.slaOk === bestPlain.slaOk && !cand.slaOk && cand.slaMargin === bestPlain.slaMargin
-            && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst);
+    // 与结果卡片一致的“计算吞吐”：prefill新算 + decode；吞吐目标用它比较，并发目标保留原排序。
+    cand.tput = cand.total * (ratio.inShare * (1 - cand.effHit) + ratio.outShare);
+    let better;
+    if(!bestPlain) better = true;
+    else if(cand.slaOk !== bestPlain.slaOk) better = cand.slaOk;
+    else if(cand.slaOk){
+      if(objectiveThroughput){
+        better = (cand.tput > bestPlain.tput)
+              || (cand.tput === bestPlain.tput && cand.conc > bestPlain.conc)
+              || (cand.tput === bestPlain.tput && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
+              || (cand.tput === bestPlain.tput && cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst
+                  && cand.shape.PP < bestPlain.shape.PP);
+      } else {
+        better = (cand.conc > bestPlain.conc)
+              || (cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst)
+              || (cand.conc === bestPlain.conc && cand.nInst === bestPlain.nInst && cand.shape.PP < bestPlain.shape.PP);
+      }
+    } else {
+      if(cand.slaMargin !== bestPlain.slaMargin) better = cand.slaMargin > bestPlain.slaMargin;
+      else if(objectiveThroughput){
+        better = (cand.tput > bestPlain.tput)
+              || (cand.tput === bestPlain.tput && cand.conc > bestPlain.conc)
+              || (cand.tput === bestPlain.tput && cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst);
+      } else {
+        better = (cand.conc > bestPlain.conc)
+              || (cand.conc === bestPlain.conc && cand.nInst > bestPlain.nInst);
+      }
+    }
     if(better) bestPlain = cand;
   }
   if(!bestPlain) return Object.assign(base, {error: "装不下", needGpus: minGpus});
@@ -1495,7 +1516,8 @@ function computeCore(cfg, noAlt){
             const tot  = rate * (cfg.inLen + cfg.outLen);
             const slaOk = ps.slaOk && ds.slaOk;
             const slaMargin = Math.min(ps.slaMargin, ds.slaMargin);
-            const cand = {nP, nD, rate, conc, tot, slaOk, slaMargin,
+            const candTput = tot * (ratio.inShare * (1 - hit) + ratio.outShare);
+            const cand = {nP, nD, rate, conc, tot, tput: candTput, slaOk, slaMargin,
                           P: nP * pIn, D: nD * dOut,
                           prefillTok: tot * ratio.inShare * (1 - hit),
                           decodeTok:  tot * ratio.outShare,
@@ -1508,13 +1530,20 @@ function computeCore(cfg, noAlt){
             const sameBad = !cand.slaOk && best && !best.slaOk;
             const better = !best
               || (cand.slaOk !== best.slaOk ? cand.slaOk : false)
-              || (sameOk && cand.conc > best.conc)
-              || (sameOk && cand.conc === best.conc && cand.gpusIdle < best.gpusIdle)
-              || (sameOk && cand.conc === best.conc && cand.gpusIdle === best.gpusIdle && cand.nD > best.nD)
-              || (sameBad && cand.slaMargin > best.slaMargin)
-              || (sameBad && cand.slaMargin === best.slaMargin && cand.conc > best.conc)
-              || (sameBad && cand.slaMargin === best.slaMargin && cand.conc === best.conc && cand.gpusIdle < best.gpusIdle)
-              || (sameBad && cand.slaMargin === best.slaMargin && cand.conc === best.conc && cand.gpusIdle === best.gpusIdle && cand.nD > best.nD);
+              || (sameOk && (objectiveThroughput
+                  ? (cand.tput > best.tput
+                    || (cand.tput === best.tput && cand.conc > best.conc)
+                    || (cand.tput === best.tput && cand.conc === best.conc && cand.gpusIdle < best.gpusIdle)
+                    || (cand.tput === best.tput && cand.conc === best.conc && cand.gpusIdle === best.gpusIdle && cand.nD > best.nD))
+                  : (cand.conc > best.conc
+                    || (cand.conc === best.conc && cand.gpusIdle < best.gpusIdle)
+                    || (cand.conc === best.conc && cand.gpusIdle === best.gpusIdle && cand.nD > best.nD))))
+              || (sameBad && (cand.slaMargin > best.slaMargin
+                  || (cand.slaMargin === best.slaMargin && (objectiveThroughput
+                      ? (cand.tput > best.tput || (cand.tput === best.tput && cand.conc > best.conc))
+                      : cand.conc > best.conc))
+                  || (cand.slaMargin === best.slaMargin && cand.conc === best.conc && cand.gpusIdle < best.gpusIdle)
+                  || (cand.slaMargin === best.slaMargin && cand.conc === best.conc && cand.gpusIdle === best.gpusIdle && cand.nD > best.nD)));
             if(better){ best = cand; bestP = ps; bestD = ds; }
           }
         }
@@ -1551,7 +1580,10 @@ function computeCore(cfg, noAlt){
           const rate = Math.min(pCap, dCap);
           const meanP = pNum / Math.max(1e-9, pCap);
           const meanD = dNum / Math.max(1e-9, dCap);
-          return {pCap, dCap, pNum, dNum, used, rate, conc: rate * (meanP + meanD)};
+          const tot = rate * (cfg.inLen + cfg.outLen);
+          return {pCap, dCap, pNum, dNum, used, rate, tot,
+                  tput: tot * (ratio.inShare * (1 - hit) + ratio.outShare),
+                  conc: rate * (meanP + meanD)};
         };
         const cloneMix = (pm, dm) => ({
           p: pm.map(x => Object.assign({}, x)), d: dm.map(x => Object.assign({}, x))});
@@ -1577,9 +1609,14 @@ function computeCore(cfg, noAlt){
                 if(same) same.n++;
                 else target.push(entry);
                 const ts = stateStats(trialP, trialD);
-                if(!pick || ts.conc > pick.conc + 1e-9
-                   || (Math.abs(ts.conc - pick.conc) <= 1e-9 && side.shape.gpus > pick.gpus)){
-                  pick = {conc: ts.conc, gpus: side.shape.gpus, isP, side, p:trialP, d:trialD, st: ts};
+                const betterGreedy = objectiveThroughput
+                  ? (ts.tput > pick?.tput + 1e-9
+                     || (Math.abs(ts.tput - pick?.tput) <= 1e-9 && ts.conc > (pick?.conc || 0) + 1e-9)
+                     || (Math.abs(ts.tput - pick?.tput) <= 1e-9 && Math.abs(ts.conc - (pick?.conc || 0)) <= 1e-9 && side.shape.gpus > (pick?.gpus || 0)))
+                  : (!pick || ts.conc > pick.conc + 1e-9
+                     || (Math.abs(ts.conc - pick.conc) <= 1e-9 && side.shape.gpus > pick.gpus));
+                if(!pick || (objectiveThroughput ? betterGreedy : betterGreedy)){
+                  pick = {tput: ts.tput, conc: ts.conc, gpus: side.shape.gpus, isP, side, p:trialP, d:trialD, st: ts};
                 }
               }
             }
@@ -1609,7 +1646,14 @@ function computeCore(cfg, noAlt){
         for(const o of options){
           if(!o.st) continue;
           if(!chosen.st) { chosen = o; continue; }
-          if(o.st.used > chosen.st.used
+          if(objectiveThroughput){
+            if(o.st.tput > chosen.st.tput + 1e-9
+               || (Math.abs(o.st.tput - chosen.st.tput) <= 1e-9 && o.st.conc > chosen.st.conc + 1e-9)
+               || (Math.abs(o.st.tput - chosen.st.tput) <= 1e-9 && Math.abs(o.st.conc - chosen.st.conc) <= 1e-9 && o.st.used > chosen.st.used)
+               || (Math.abs(o.st.tput - chosen.st.tput) <= 1e-9 && Math.abs(o.st.conc - chosen.st.conc) <= 1e-9 && o.st.used === chosen.st.used && o.removed === "none")){
+              chosen = o;
+            }
+          } else if(o.st.used > chosen.st.used
              || (o.st.used === chosen.st.used && o.st.conc > chosen.st.conc + 1e-9)
              || (o.st.used === chosen.st.used && Math.abs(o.st.conc - chosen.st.conc) <= 1e-9 && o.removed === "none")){
             chosen = o;
@@ -1625,7 +1669,7 @@ function computeCore(cfg, noAlt){
         const dCapTok = finalMix.d.reduce((a,x) => a + x.n * x.cap, 0);
         const conc = finalSt.conc;
         const tot = finalSt.rate * (cfg.inLen + cfg.outLen);
-        best.rate = finalSt.rate; best.conc = conc; best.tot = tot;
+        best.rate = finalSt.rate; best.conc = conc; best.tot = tot; best.tput = finalSt.tput;
         best.P = pCapTok; best.D = dCapTok;
         best.prefillTok = tot * ratio.inShare * (1 - effP);
         best.hitTok = tot * ratio.inShare * effP;
@@ -1942,15 +1986,22 @@ function computeAuto(cfg){
   const pTok = pFeas ? p.computeTok : 0;
   const sMargin = sFeas ? modeMargin(s, cfg) : -Infinity;
   const pMargin = pFeas ? modeMargin(p, cfg) : -Infinity;
+  const objectiveThroughput = cfg.objective === "throughput";
 
   if(!sFeas && !pFeas) return s;
   let pickPD;
   if(!sFeas) pickPD = true;
   else if(!pFeas) pickPD = false;
   else if(sOk !== pOk) pickPD = pOk;
-  else if(sOk && pOk) pickPD = pConc > sConc + 1e-9;
+  else if(sOk && pOk){
+    pickPD = objectiveThroughput
+      ? (pTok > sTok + 1e-9 || (Math.abs(pTok - sTok) <= 1e-9 && pConc > sConc + 1e-9))
+      : pConc > sConc + 1e-9;
+  }
   else pickPD = pMargin > sMargin + 1e-12
-             || (Math.abs(pMargin - sMargin) <= 1e-12 && pConc > sConc);
+             || (Math.abs(pMargin - sMargin) <= 1e-12
+                 && (objectiveThroughput ? (pTok > sTok + 1e-9 || (Math.abs(pTok - sTok) <= 1e-9 && pConc > sConc))
+                                        : pConc > sConc));
 
   const chosen = pickPD ? p : s;
   const other = pickPD ? s : p;
@@ -1962,7 +2013,8 @@ function computeAuto(cfg){
     splitSlaOk: sOk, pdSlaOk: pOk,
     splitTok: sTok, pdTok: pTok,
     splitError: s.error || null, pdError: p.error || null,
-    splitMargin: sMargin, pdMargin: pMargin
+    splitMargin: sMargin, pdMargin: pMargin,
+    objective: cfg.objective || "concurrency"
   };
   chosen.altTok = other.error ? 0 : other.computeTok;
   chosen.altConc = other.error ? 0 : modeConc(other);
@@ -2097,7 +2149,7 @@ function recHeader(r){
     ? "剩余卡不足以装下最小合法 P/D 小实例，或补入后 SLA 不达标；可放宽 TTFT/decode 目标或减少单实例 GPU 数。"
     : "单形态按整实例复制，剩余卡不足以再放一个实例；如需用满 GPU，可切换到 PD 分离或放宽约束。";
   return `<div class="t"><h3>推荐配置${cfg.concOverride != null ? " · 固定并发观察" : ""}</h3>
-    <span class="pill">${cfg.concOverride != null ? "沿用未填并发时的推荐形态" : "SLA 达标下并发最大"}</span>
+    <span class="pill">${cfg.concOverride != null ? "沿用未填并发时的推荐形态" : (cfg.objective === "throughput" ? "SLA 达标下吞吐最大" : "SLA 达标下并发最大")}</span>
     <span class="pill">${mode}</span>
     ${ratio ? `<span class="pill">${ratio}</span>` : ""}
     <span class="pill ${idle > 0 ? "red" : ""}">GPU 占用 ${used}/${gpuTotalOf(cfg)}${idle > 0 ? "（空闲 " + idle + "）" : ""}</span>
@@ -2480,8 +2532,9 @@ function renderCompare(r){
   const altBad = !!r.altError || !(otherConc > 0);
   const thisMargin = modeMargin(r, r.cfg);
   const otherMargin = Number.isFinite(r.altMargin) ? r.altMargin : -Infinity;
+  const isT = r.cfg.objective === "throughput";
   const better = thisSlaOk !== otherSlaOk ? thisSlaOk
-               : thisSlaOk ? thisConc >= otherConc
+               : thisSlaOk ? (isT ? thisTok >= otherTok : thisConc >= otherConc)
                : thisMargin >= otherMargin;
   const thisName = r.usePD ? "PD 分离" : "不分离";
   const otherName = r.usePD ? "不分离" : "PD 分离";
@@ -2489,13 +2542,17 @@ function renderCompare(r){
   if(altBad){
     verdict = `另一模式 <b>${otherName}</b> 在当前配置下不可行（${r.altError || "显存/形态不满足"}），无法对比。`;
   } else if(thisSlaOk && otherSlaOk){
-    verdict = thisConc >= otherConc
-      ? `当前 <b>${thisName}</b> 在 SLA 达标下并发更高（${fmt(thisConc, 0)} vs ${fmt(otherConc, 0)}）。`
-      : `另一 <b>${otherName}</b> 在 SLA 达标下并发更高（${fmt(otherConc, 0)} vs ${fmt(thisConc, 0)}）。`;
+    verdict = isT
+      ? (thisTok >= otherTok
+        ? `当前 <b>${thisName}</b> 在 SLA 达标下计算吞吐更高（${fmt(thisTok, 0)} vs ${fmt(otherTok, 0)} tok/s）。`
+        : `另一 <b>${otherName}</b> 在 SLA 达标下计算吞吐更高（${fmt(otherTok, 0)} vs ${fmt(thisTok, 0)} tok/s）。`)
+      : (thisConc >= otherConc
+        ? `当前 <b>${thisName}</b> 在 SLA 达标下并发更高（${fmt(thisConc, 0)} vs ${fmt(otherConc, 0)}）。`
+        : `另一 <b>${otherName}</b> 在 SLA 达标下并发更高（${fmt(otherConc, 0)} vs ${fmt(thisConc, 0)}）。`);
   } else if(thisSlaOk && !otherSlaOk){
     verdict = `当前 <b>${thisName}</b> SLA 达标；另一 <b>${otherName}</b> 未达 SLA（并发 ${fmt(otherConc, 0)}）。`;
   } else if(!thisSlaOk && otherSlaOk){
-    verdict = `当前 <b>${thisName}</b> 未达 SLA；另一 <b>${otherName}</b> 在 SLA 达标下并发更高（${fmt(otherConc, 0)} vs ${fmt(thisConc, 0)}）。`;
+    verdict = `当前 <b>${thisName}</b> 未达 SLA；另一 <b>${otherName}</b> 在 SLA 达标下${isT ? "计算吞吐更高（" + fmt(otherTok, 0) + " vs " + fmt(thisTok, 0) + " tok/s）" : "并发更高（" + fmt(otherConc, 0) + " vs " + fmt(thisConc, 0) + "）"}。`;
   } else {
     verdict = `两种形态均未达 SLA，当前按 SLA 裕度选择 <b>${thisName}</b>。`;
   }
@@ -2508,7 +2565,7 @@ function renderCompare(r){
   </div>
   <div class="note" style="padding-top:10px">
     ${verdict}
-    <br>计算吞吐为 prefill 新算 + decode（不含缓存命中），仅作规模参考；本页推荐口径是「SLA 达标下并发最大」。
+    <br>计算吞吐为 prefill 新算 + decode（不含缓存命中）；本页推荐口径是「${isT ? "SLA 达标下计算吞吐最大" : "SLA 达标下并发最大"}」。
     PD 分离时 P、D 各自持有完整权重，显存是双份代价。
     ${r.autoMode ? `<br>自动模式已按该口径选择；可在输入区切换为固定形态。` : ""}
   </div>`;
@@ -2571,6 +2628,10 @@ function renderMethod(){
    ===================================================================== */
 let allFoldOpen = false;
 let kvFoldOpen = false;
+let objectiveMode = "concurrency";
+function setObjective(mode){
+  objectiveMode = mode === "throughput" ? "throughput" : "concurrency";
+}
 function fold(title, pills, body, openOverride, attrs){
   const open = openOverride === undefined ? allFoldOpen : openOverride;
   return `<details class="fold"${open ? " open" : ""}${attrs || ""}>
@@ -2647,6 +2708,8 @@ function render(){
           <select id="slaPct" style="border:none;background:transparent;font:inherit;font-weight:700;cursor:pointer">${PCT_OPTS}</select>
         </span>
         <span class="pill">${({mean:"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cfg.slaPct] || cfg.slaPct} 达标口径</span>
+        <label class="obj-opt"><input type="radio" name="objective" value="concurrency"${objectiveMode === "concurrency" ? " checked" : ""}>按并发数最高</label>
+        <label class="obj-opt"><input type="radio" name="objective" value="throughput"${objectiveMode === "throughput" ? " checked" : ""}>按吞吐Token数最高</label>
         <span class="note" style="border:none;padding:0">切换后会重算并发上限与全部派生指标</span>
         <button class="btn-mini" id="toggleAll" type="button">${allFoldOpen ? "收起全部明细" : "展开全部明细"}</button>
       </div>
@@ -2665,6 +2728,11 @@ function render(){
 
   const sp = $("slaPct");
   if(sp) sp.addEventListener("change", render);
+  if(out.querySelectorAll){
+    out.querySelectorAll('input[name="objective"]').forEach(el => {
+      el.addEventListener("change", () => { setObjective(el.value); render(); });
+    });
+  }
   const kf = out.querySelector ? out.querySelector('details[data-kv-fold]') : null;
   if(kf) kf.addEventListener("toggle", () => { kvFoldOpen = kf.open; });
   const ta = $("toggleAll");
