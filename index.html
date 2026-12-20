@@ -245,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.10 · 2026-12</span>
+    <span class="badge" id="ver">v2.11 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -1965,7 +1965,7 @@ function computeCore(cfg, noAlt){
                      : (kvInstances * residentPerInst * kvPerReq);
   const freeHbm = prefixHbm + dFreeHbm;
 
-  // 并发用户数：按当前形态的平均停留时间口径（不再是「批 × 实例」）
+  // 最大在途请求数：按当前形态的平均停留时间口径（不再是「批 × 实例」）
   const concPerInst = usePD ? (pd.best.rate ? pd.best.conc / Math.max(1, pd.best.pInstances + pd.best.dInstances) : 0)
                             : nopd.concPerInst;
   const concurrency = usePD ? pd.best.conc : nopd.concurrency;
@@ -2412,9 +2412,9 @@ function renderDeploy(r){
     ${recHeader(r)}
     ${renderRecCards(r)}
     <div class="kpis">
-      <div class="kpi"><div class="k">可支持并发用户数</div>
+      <div class="kpi"><div class="k">最大同时在途请求数</div>
         <div class="v">${fmt(n.concurrency, 0)}<span class="u">请求</span></div>
-        <div class="s">每实例平均 ${fmt(n.concPerInst, 1)} 条，受 ${n.concBind} 约束（HBM 槽位 ${fmt(n.slots, 0)}，还可放 ${fmt(Math.max(0, n.slots - n.concPerInst), 0)} 条）</div></div>
+        <div class="s">每实例平均 ${fmt(n.concPerInst, 1)} 条，受 ${n.concBind} 约束（HBM 槽位 ${fmt(n.slots, 0)}，还可放 ${fmt(Math.max(0, n.slots - n.concPerInst), 0)} 条）；含排队/预填充/解码的在途请求</div></div>
       <div class="kpi"><div class="k">计算吞吐</div>
         <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（另有 ${fmt(n.hitTok, 0)} tok/s 命中复用，不计入）</div></div>
@@ -2459,9 +2459,9 @@ function renderDeploy(r){
     ${recHeader(r)}
     ${renderRecCards(r)}
     <div class="kpis">
-      <div class="kpi"><div class="k">可支持并发用户数</div>
+      <div class="kpi"><div class="k">最大同时在途请求数</div>
         <div class="v">${fmt(best ? best.conc : 0, 0)}<span class="u">请求</span></div>
-        <div class="s">P 池 ${best ? best.pInstances : 0} 实例 / ${best ? best.pMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡｜D 池 ${best ? best.dInstances : 0} 实例 / ${best ? best.dMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡</div></div>
+        <div class="s">P 池 ${best ? best.pInstances : 0} 实例 / ${best ? best.pMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡｜D 池 ${best ? best.dInstances : 0} 实例 / ${best ? best.dMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡；在途请求非在线/订阅人数</div></div>
       <div class="kpi"><div class="k">计算吞吐</div>
         <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（命中复用不计入）</div></div>
@@ -2531,7 +2531,7 @@ function renderAllD(r){
   const pct = a.maxConc > 0 ? active / a.maxConc * 100 : 0;
   const currentDekOk = r.usePD && r.pd ? !!r.pd.dSlaOk : !!(r.sla && r.sla.tpsOk);
   const compareText = currentDekOk
-    ? `当前${label}：${fmt(active, 1)} 条（为理论 decode 上界的 ${fmt(pct, 1)}%；两侧口径不同，不能把天花板当作整集群总并发用户数）`
+    ? `当前${label}：${fmt(active, 1)} 条（为理论 decode 上界的 ${fmt(pct, 1)}%；两侧口径不同，不能把天花板当作整集群总在途请求数）`
     : `当前${label}：${fmt(active, 1)} 条（当前 decode SLA 未达标，不能与满足 SLA 的纯D天花板直接比较）`;
   return `<div class="t"><h3>D-only 理论天花板</h3>
     <span class="pill">全节点纯D · 无P池 · 无前缀 · 请求KV已就绪</span></div>
@@ -2921,7 +2921,7 @@ function render(){
         <span class="pill">${({mean:"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cfg.slaPct] || cfg.slaPct} 达标口径</span>
         <label class="obj-opt"><input type="radio" name="objective" value="concurrency"${objectiveMode === "concurrency" ? " checked" : ""}>按并发数最高</label>
         <label class="obj-opt"><input type="radio" name="objective" value="throughput"${objectiveMode === "throughput" ? " checked" : ""}>按吞吐Token数最高</label>
-        <span class="note" style="border:none;padding:0">切换后会重算并发上限与全部派生指标</span>
+        <span class="note" style="border:none;padding:0">切换后会重算并发上限与全部派生指标；仅计算最大同时在途请求数（排队/prefill/decode），不换算在线/订阅/可卖人数</span>
         <button class="btn-mini" id="toggleAll" type="button">${allFoldOpen ? "收起全部明细" : "展开全部明细"}</button>
       </div>
     </section>
@@ -3054,7 +3054,7 @@ function renderLayerCompare(r, cfg){
   const cell = (m, fn) => m == null ? `<td class="num">不可行</td>` : `<td class="num">${fn(m)}</td>`;
   const rows = [];
   rows.push(`<tr><td>推荐形态</td>${data.map((d,i) => metrics[i] ? `<td>${esc(metrics[i].shape)}</td>` : `<td>不可行</td>`).join("")}</tr>`);
-  rows.push(`<tr><td>并发用户数</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.conc, 0))).join("")}</tr>`);
+  rows.push(`<tr><td>最大在途请求数</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.conc, 0))).join("")}</tr>`);
   rows.push(`<tr><td>并发相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].conc, base && base.conc)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
   rows.push(`<tr><td>计算吞吐（tok/s）</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.tok, 0))).join("")}</tr>`);
   rows.push(`<tr><td>吞吐相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].tok, base && base.tok)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
