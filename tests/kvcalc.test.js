@@ -1537,3 +1537,54 @@ test('负载输入：仅自定义场景可编辑，切自定义保留前一场�
   api.handleLoadInput('histLen');
   assert.equal(h.document.getElementById('ttftTarget').value, '12345', '手动 TTFT 后改前缀不覆盖');
 });
+
+test('工作集/复用距离模型：profiles 单调、chat/agent自动启用、无profile回退、层命中由CDF给出', () => {
+  // 公开 Mooncake profile 基本完整性
+  for(const key of ['chat','agent']){
+    const p = api.CACHE_PROFILES[key];
+    assert.ok(p && p.points.length > 1 && p.blockTokens === 512);
+    assert.ok(p.source && p.license === 'Apache-2.0' && p.requests > 1000);
+    let lastC = -1, lastH = -1;
+    for(const [c,h] of p.points){
+      assert.ok(c >= lastC, '容量点单调递增');
+      assert.ok(h >= lastH - 1e-12 && h <= p.hitCeiling + 1e-12, '命中率单调且不超过上限');
+      lastC = c; lastH = h;
+    }
+    assert.ok(p.hitCeiling > 0 && p.hitCeiling <= 1);
+    // 查询：0容量=0；超过support保持命中上限；中间单调
+    assert.equal(api.profileHitAt(p, 0), 0);
+    assert.equal(api.profileHitAt(p, 1e9), p.hitCeiling);
+    let prev = 0;
+    for(const c of [1,100,1000,10000,50000]){
+      const h = api.profileHitAt(p, c);
+      assert.ok(h + 1e-12 >= prev && h <= p.hitCeiling + 1e-12, 'CDF查询单调');
+      prev = h;
+    }
+  }
+  // 自动：chat 用工作集，coding 无 profile 回退旧模型并标注
+  const chatCfg = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',scenario:'chat',histLen:1500,newLen:1500,outLen:350,ttftTarget:22400,tpsTarget:80,pdMode:'split',kvOn:true,g2On:false,slaPct:'95',cacheModel:'auto'};
+  const rChat = h.compute(chatCfg);
+  assert.equal(rChat.kv.cacheModel.mode, 'working');
+  assert.equal(rChat.kv.cacheModel.profile.id, 'chat');
+  assert.ok(rChat.kv.cacheModel.profile.source.includes('Mooncake'));
+  assert.ok(Math.abs(rChat.kv.cache.coverage - rChat.kv.cache.layers.reduce((a,l)=>a+l.cover,0)) < 1e-9);
+  assert.ok(Math.abs(rChat.kv.cache.effHit - rChat.kv.cache.coverage * rChat.kv.cache.histShare) < 1e-9);
+  const rCode = h.compute({...chatCfg, scenario:'coding', histLen:47600, newLen:8400, ttftTarget:22400});
+  assert.equal(rCode.kv.cacheModel.mode, 'capacity');
+  assert.equal(rCode.kv.cacheModel.fallback, true);
+  assert.equal(rCode.kv.cacheModel.profile, null);
+  // 强制旧模型/强制工作集无 profile 都走容量覆盖并明确fallback
+  const rCap = h.compute({...chatCfg, cacheModel:'capacity'});
+  assert.equal(rCap.kv.cacheModel.mode, 'capacity');
+  assert.equal(rCap.kv.cacheModel.fallback, false);
+  const rWorkFallback = h.compute({...chatCfg, scenario:'custom', cacheModel:'working'});
+  assert.equal(rWorkFallback.kv.cacheModel.mode, 'capacity');
+  assert.equal(rWorkFallback.kv.cacheModel.fallback, true);
+  // 开 G2 后工作集模型应从累计容量CDF得到非零G2命中（profile收益可见）
+  const rChatG2 = h.compute({...chatCfg, g2On:true});
+  const g2 = rChatG2.kv.cache.layers.find(l => l.name.includes('G2'));
+  const hbm = rChatG2.kv.cache.layers.find(l => l.name === 'HBM');
+  assert.ok(g2 && g2.cover > 0, 'G2在profile模型下得到hit fraction');
+  assert.ok(hbm.cover > 0 && g2.cap > 0);
+  assert.ok(rChatG2.kv.cache.coverage > rChat.kv.cache.coverage, '新增G2容量提高总命中');
+});
