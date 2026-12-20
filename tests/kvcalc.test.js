@@ -1390,3 +1390,61 @@ test('第二轮复核：零 RDMA/NV 带宽不在性能路径中被恢复为默�
   assert.ok(p0.stepUs === Infinity || p0.stepUs > p1.stepUs * 10, '零 RDMA 应使跨域通信不可用/显著变慢');
   assert.ok(Number.isFinite(p1.stepUs) || p1.stepUs === Infinity);
 });
+
+test('第三轮复核：PD混合P实际缓存反馈到pReq/perf/SLA/rate；G2每实例至少一个节点；写层writeMs', () => {
+  const r = h.compute({ pd:true, pdMode:'pd', kvOn:true, gpu:'h200', gpuPerNode:8, nodes:32, nodesPerDomain:32,
+                        nvBW:900, rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53',
+                        wq:'fp8', kq:'fp8', scenario:'custom', histLen:1048576, newLen:8400, outLen:700,
+                        ttftTarget:600000, tpsTarget:80, slaPct:'95' });
+  assert.ok(r.usePD && r.pd.pMix.length > 0);
+  for(const x of r.pd.pMix){
+    const pin = api.throughputOf(x.perf, {inShare:1, outShare:0}, x.eff);
+    assert.ok(Math.abs(x.pReq - pin / r.cfg.inLen) < 1e-6, 'pReq 必须由实际 eff/perf 重算，不是陈旧值');
+    const pcap = r.pd.best.pMix.reduce((a,y) => a + y.n * y.pReq, 0);
+    const dcap = r.pd.best.dMix.reduce((a,y) => a + y.n * y.dReq, 0);
+    assert.ok(Math.abs(r.pd.best.rate - Math.min(pcap, dcap)) < 1e-6, 'rate 应来自最终实际 P/D 供给');
+  }
+  // G2 每实例至少一个节点：4GPU实例放在4GPU节点上，每实例分到完整节点G2容量(512GB)
+  const g2r = h.compute({ gpu:'h200', gpuPerNode:4, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                          pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16',
+                          scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                          ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, g2On:true,
+                          g25On:false, g4On:false, tpForce:4, ppForce:1, slaPct:'95' });
+  assert.ok(!g2r.error);
+  const g2Layer = g2r.kv.cache.layers.find(x => x.name.includes('G2  host'));
+  assert.ok(g2Layer);
+  assert.ok(Math.abs(g2Layer.cap / 1e9 - g2r.cfg.g2GB) < 1e-6, '每4GPU实例独占一个4GPU节点，G2容量=节点G2');
+  // 写目的地层的 writeMs 应被赋值
+  const cfg = {kvOn:true, histLen:1000, inLen:2000};
+  const c = api.evalCacheCoverage(cfg, [{name:'HBM',cap:2e8,readBw:1e7,writeBw:1e7},{name:'FAST',cap:2e8,readBw:1e8,writeBw:1e9}], 1,1000,1e6,0.001,0.1);
+  assert.ok((c.layers.find(x => x.name === 'FAST').writeMs || 0) > 0, '写目的层 writeMs 已赋值');
+});
+
+test('第三轮复核：fallback 的 perf hitGuess 与 cache eff 一致；固定页面同时显示均值与SLA判定', () => {
+  const fakeCfg = { kvOn:true, histLen:100, inLen:200 };
+  const evaluate = (e, cap) => {
+    const raw = e > 0.2 ? 0.1 : 0.9;
+    const cov = Math.min(raw, cap == null ? 1 : cap);
+    return {perf:{tag:e}, cache:{histShare:0.5, coverage:cov, effHit:cov*0.5,
+      layers:[{name:'X', cover:cov, readMs:cov*100, writeBytes:(1-cov)*50}],
+      readMs:cov*100, writeBytes:(1-cov)*50, converged:false}};
+  };
+  const solved = api.convergeCacheHit(fakeCfg, 0.5, evaluate);
+  assert.ok(solved.cache.oscillated === true);
+  assert.ok(Math.abs(solved.perf.tag - solved.eff) < 1e-6, 'fallback perf 必须使用最终命中率，不能再残留更高 hitGuess');
+  assert.ok(Math.abs(solved.cache.effHit - solved.eff) < 1e-9);
+  // 固定并发页面渲染应同时出现观察均值和SLA判定值
+  const fb = h.compute({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                         pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                         scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+                         ttftTarget:1000, tpsTarget:80, pdMode:'split', kvOn:true, concView:4, slaPct:'95' });
+  assert.ok(!fb.error);
+  h.cfg({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+          pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+          scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+          ttftTarget:1000, tpsTarget:80, pdMode:'split', kvOn:true, concView:4, slaPct:'95' });
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('观察均值') && html.includes('SLA判定值'), '固定并发页面同时展示均值与SLA判定');
+});

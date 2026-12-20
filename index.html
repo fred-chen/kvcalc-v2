@@ -245,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.13 · 2026-12</span>
+    <span class="badge" id="ver">v2.14 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -938,12 +938,18 @@ function convergeCacheHit(cfg, initialEff, evaluate){
   }
   if(!converged){
     const vals = trail.flatMap(x => [x.eff, x.newEff]).filter(v => Number.isFinite(v));
-    eff = vals.length ? Math.min(...vals) : 0;
+    let target = vals.length ? Math.min(...vals) : 0;
     const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen || 1), 0, 1);
-    const cap = histShare > 0 ? eff / histShare : 0;
-    // 按保守命中率重新求同一轮 perf/cache，并把 cache 覆盖封顶到该命中率对应的历史覆盖率。
-    last = evaluate(eff, cap);
-    eff = cfg.kvOn ? clamp(last.cache.effHit, 0, eff) : 0;
+    // 按保守命中率继续向下重评，直到 perf 的 hitGuess 与 cache 的命中率一致；
+    // 每轮覆盖封顶到 target，因此 cache 命中率只会 ≤ target，形成单调保守收敛。
+    for(let ri = 0; ri < 10; ri++){
+      const cap = histShare > 0 ? target / histShare : 0;
+      last = evaluate(target, cap);
+      const newEff = cfg.kvOn ? clamp(last.cache.effHit, 0, target) : 0;
+      if(Math.abs(newEff - target) < 1e-5){ target = newEff; break; }
+      target = newEff;
+    }
+    eff = target;
     last.cache.effHit = eff;
   }
   last.cache.converged = converged;
@@ -1056,10 +1062,13 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
       while(lo <= hi){
         const mid = (lo + hi) >> 1;
         const ev = evalAt(mid);
-        if(ev.slaOk){ Bsla = Math.max(Bsla, mid); bestVal = ev; lo = mid + 1; }
-        else hi = mid - 1;
+        if(ev.slaOk){
+          if(mid > Bsla){ Bsla = mid; bestVal = ev; }
+          lo = mid + 1;
+        } else hi = mid - 1;
       }
     }
+    if(Bsla > 0) bestVal = evalAt(Bsla);
   }
   if(!Bsla){
     // B=1 已是最小排队与最高单流速度；若它也不达标，不能反推高并发达标。
@@ -1342,10 +1351,25 @@ function buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf, wBytes,
   const hbmAvailBw = Math.max(0, (g.bw * 1e9 - activeBwPerGpu) * shape.gpus);
   const tiers = [{name:"HBM", kind:"HBM", cap:hbmCap, readBw:hbmAvailBw, writeBw:hbmAvailBw,
                   shared:false, capPerInstGB:hbmCap / 1e9, aggBw:g.bw * 1e9 * shape.gpus / 1e9}];
+  const gpuPerNode = Math.max(1, cfg.gpuPerNode || 8);
+  const nodeCount = Math.max(1, cfg.nodes || 1);
+  const pcieBw = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
+  const ddrBw = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
+  const g2NodeBw = Math.min(ddrBw, pcieBw * gpuPerNode);
+  const nodesPerInst = Math.max(1, Math.ceil(shape.gpus / gpuPerNode));
+  const rawNodes = Math.max(1, nInst) * nodesPerInst;
+  const g2Scale = Math.min(1, nodeCount / rawNodes);
   for(const t of makeKVTiers(cfg, nInst, kvPerReq, readers)){
-    tiers.push({name:t.k, kind:t.k, cap:t.capPerInst * 1e9,
-                readBw:t.readBw * 1e9, writeBw:t.readBw * 1e9,
-                shared:t.shared, capPerInstGB:t.capPerInst, aggBw:t.aggBw,
+    let cap = t.capPerInst * 1e9, readBw = t.readBw * 1e9;
+    if(t.k.includes('G2  host')){
+      // G2 按节点本地容量：每实例至少占一个节点（ceil(实例GPU/节点GPU) 个）；
+      // 若实例总节点数超过集群节点，则按集群总量等比例缩放，不能超配物理 G2。
+      cap = (cfg.g2GB || 0) * nodesPerInst * g2Scale * 1e9;
+      readBw = Math.min(g2NodeBw * nodesPerInst * g2Scale, readers * pcieBw) * 1e9;
+    }
+    tiers.push({name:t.k, kind:t.k, cap,
+                readBw, writeBw:readBw,
+                shared:t.shared, capPerInstGB:cap / 1e9, aggBw:t.aggBw,
                 pathBw:t.pathBw, fairBw:t.fairBw, raw:t});
   }
   return tiers;
@@ -1378,11 +1402,11 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, c
     let remaining = demand;
     let readMs = 0;
     for(const t of layers){
-      t.cover = 0; t.readBytes = 0; t.writeBytes = 0; t.readMs = 0; t.writeMs = 0;
+      t.cover = 0; t.readBytes = 0; t.writeBytes = 0; t.readMs = 0; t.writeMs = 0; t.readBwShort = false;
       if(!(t.cap > 0) || !(t.readBw > 0) || !(remaining > 0)) continue;
       let cover = Math.min(remaining, t.cap) / demand;
       const bwPerReq = t.readBw / Math.max(1e-12, reqRate);
-      // 写回目的地取最快可用层（此轮分配中第一个有容量且写带宽>0的层）。
+      // 写回目的地取此轮可用层中有效写带宽最大的一层（见 fastestWriteLayer）。
       const wDest = fastestWriteLayer(layers);
       const writeBytesHere = (wDest === t) ? missBytes : 0;
       const maxReadBytesPerReq = Math.max(0, bwPerReq - writeBytesHere);
@@ -1439,6 +1463,7 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, c
   if(writeDest){
     writeDest.writeBytes = writeBytes;
     totalWriteMs = writeDest.writeBw > 0 ? writeBytes / writeDest.writeBw * 1000 : Infinity;
+    writeDest.writeMs = totalWriteMs;
   }
   let readMs = 0;
   for(const t of layers) readMs += t.readMs || 0;
@@ -1466,8 +1491,9 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
   const gpuPerNode = Math.max(1, cfg.gpuPerNode || 8);
   const nodes = Math.max(1, cfg.nodes || 1);
   const nP = pMix.reduce((a,x) => a + x.n, 0) || 1;
-  const pGpus = pMix.reduce((a,x) => a + x.n * x.shape.gpus, 0);
-  const pNodes = Math.min(nodes, Math.max(1, Math.ceil(pGpus / gpuPerNode)));
+  const pNodesRaw = pMix.reduce((a,x) => a + x.n * Math.max(1, Math.ceil(x.shape.gpus / gpuPerNode)), 0);
+  const pNodes = Math.min(nodes, Math.max(1, pNodesRaw));
+  const g2Scale = Math.min(1, nodes / Math.max(1, pNodesRaw));
   const pcie = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
   const ddr = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
   const rdmaInput = Math.max(0, cfg.rdmaBW != null ? cfg.rdmaBW : 320);
@@ -1475,24 +1501,35 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
   const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
   const g2NodeBw = Math.min(ddr, pcie * gpuPerNode);
   // 实际 P 节点上的 G2 容量/带宽；共享池仍按集群总容量/带宽并分给实际 P 实例。
-  const g2Cap = (cfg.g2On && cfg.g2GB > 0 && g2NodeBw > 0 && pcie > 0)
-    ? cfg.g2GB * pNodes * 1e9 : 0;
-  const g2Bw = (g2Cap > 0 ? g2NodeBw * pNodes * 1e9 : 0);
+  const g2On = cfg.g2On && cfg.g2GB > 0 && g2NodeBw > 0 && pcie > 0;
   const rdmaBw = rdmaInput * CAL.rdmaEff;
-  const g25Cap = (cfg.g25On && cfg.g25GB > 0 && rdmaBw > 0) ? cfg.g25GB * nodes * 1e9 : 0;
-  const g25Bw = g25Cap > 0 ? rdmaBw * nodes * 1e9 : 0;
-  const g4Cap = (cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0)
-    ? cfg.g4CapTB * 1000 * cfg.g4N * 1e9 : 0;
-  const g4Bw = g4Cap > 0 ? Math.min(g4DeviceBw * cfg.g4N, nodeStoreBw * nodes) * 1e9 : 0;
+  const g25On = cfg.g25On && cfg.g25GB > 0 && rdmaBw > 0;
+  const g25Cap = g25On ? cfg.g25GB * nodes * 1e9 : 0;
+  const g25BwTotal = g25On ? rdmaBw * nodes * 1e9 : 0;
+  const g4On = cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0;
+  const g4Cap = g4On ? cfg.g4CapTB * 1000 * cfg.g4N * 1e9 : 0;
+  const g4BwTotal = g4On ? Math.min(g4DeviceBw * cfg.g4N, nodeStoreBw * nodes) * 1e9 : 0;
   for(const x of pMix){
     const perf = x.perf || {prefillTps:1};
     const orig = x.cache && x.cache.layers ? x.cache.layers : [];
     const hbmSrc = orig.find(l => l.name === 'HBM');
     if(!hbmSrc) continue;
     const tiers = [Object.assign({}, hbmSrc)];
-    if(g2Cap > 0) tiers.push({name:'G2  host DRAM', cap:g2Cap / nP, readBw:g2Bw / nP, writeBw:g2Bw / nP, shared:false});
-    if(g25Cap > 0) tiers.push({name:'G2.5 RDMA 内存池', cap:g25Cap / nP, readBw:g25Bw / nP, writeBw:g25Bw / nP, shared:true});
-    if(g4Cap > 0) tiers.push({name:'G3/G3.5/G4 持久化', cap:g4Cap / nP, readBw:g4Bw / nP, writeBw:g4Bw / nP, shared:true});
+    const readers = kvReadersOf(x.shape, m);
+    const nodesPerInst = Math.max(1, Math.ceil(x.shape.gpus / gpuPerNode));
+    if(g2On){
+      const capG2 = cfg.g2GB * nodesPerInst * g2Scale * 1e9;
+      const bwG2 = Math.min(g2NodeBw * nodesPerInst * g2Scale, readers * pcie) * 1e9;
+      tiers.push({name:'G2  host DRAM', cap:capG2, readBw:bwG2, writeBw:bwG2, shared:false});
+    }
+    if(g25On){
+      const bw25 = Math.min(readers * rdmaBw * 1e9, g25BwTotal / nP);
+      tiers.push({name:'G2.5 RDMA 内存池', cap:g25Cap / nP, readBw:bw25, writeBw:bw25, shared:true});
+    }
+    if(g4On){
+      const bw4 = Math.min(readers * nodeStoreBw * 1e9, g4BwTotal / nP);
+      tiers.push({name:'G3/G3.5/G4 持久化', cap:g4Cap / nP, readBw:bw4, writeBw:bw4, shared:true});
+    }
     const c = evalCacheCoverage(cfg, tiers, x.conc, cfg.histLen || 0, kvTok,
                                 x.pReq || 0, Math.max(1, perf.prefillTps || 1));
     x.cacheActual = c;
@@ -1985,9 +2022,25 @@ function computeCore(cfg, noAlt){
           }
         }
         const finalMix = cloneMix(chosen.p, chosen.d);
-        const finalSt = stateStats(finalMix.p, finalMix.d);
-        const actualPMix = evalPMixedCache(cfg, m, finalMix.p, kvPerReq, kvTok,
-                                           wBytes, attnW, expertW, budget, g);
+        let finalSt = stateStats(finalMix.p, finalMix.d);
+        let actualPMix = null;
+        // 实际 P 池容量份额不是只用于展示：迭代更新每条 P 的 perf/pReq/SLA，再重算 stateStats。
+        for(let iter = 0; iter < 3; iter++){
+          actualPMix = evalPMixedCache(cfg, m, finalMix.p, kvPerReq, kvTok,
+                                       wBytes, attnW, expertW, budget, g);
+          for(const x of finalMix.p){
+            const cc = Object.assign({}, cfg, {_hitOverride: cfg.kvOn ? (x.eff || 0) : 0});
+            const perf = instancePerf(g, cc, tier, x.shape, kvTok, actBytes, x.conc, 0, "pd");
+            const pIn = throughputOf(perf, {inShare:1, outShare:0}, x.eff || 0);
+            x.perf = perf; x.cap = pIn;
+            x.pReq = pIn / Math.max(1, cfg.inLen);
+            const serviceMs = cfg.inLen * (1 - (x.eff || 0)) / Math.max(1, perf.prefillTps) * 1000
+                             + (x.cache ? x.cache.readMs || 0 : 0);
+            const tQ = ttftQueueMs(serviceMs, x.conc, cfg.slaPct) + perf.prefillFillMs + xferMs;
+            x.slaOk = tQ <= cfg.ttftTarget;
+          }
+        }
+        finalSt = stateStats(finalMix.p, finalMix.d);
         if(actualPMix) cacheP = actualPMix;
         const pAllSla = finalMix.p.every(x => x.slaOk);
         const dAllSla = finalMix.d.every(x => x.slaOk);
@@ -2205,12 +2258,12 @@ function computeCore(cfg, noAlt){
   /* ---------- SLA（软约束：仍给推荐，只标达标） ---------- */
   const decodePerf = usePD ? pd.dPerf : activePerf;
   const fixedMean = cfg.concOverride != null && !usePD;
-  const tpsQ      = fixedMean ? decPerStream
-                   : decPerStream + (decodePerf.tpsP99 - decPerStream) * kPct;
+  const tpsQ      = decPerStream + (decodePerf.tpsP99 - decPerStream) * kPct;
   const ttftQ     = usePD ? (pd.pTtftQ || 0) : (nopd.ttftQ || 0);
   const ttftP95   = usePD ? (pd.pTtftP95 || 0) : (nopd.ttftP95 || 0);
   // 固定并发观察页明确写“均值”：展示均值；SLA 达标判定仍按当前 SLA 分位口径。
   const ttftDisplay = fixedMean ? (nopd.ttftMean || 0) : ttftQ;
+  const tpsDisplay = fixedMean ? decPerStream : tpsQ;
   result.sla = {
     ttftOk: ttftQ <= cfg.ttftTarget && (!usePD || !!(pd && pd.pSlaOk)),
     tpsOk:  tpsQ >= cfg.tpsTarget,
@@ -2219,7 +2272,8 @@ function computeCore(cfg, noAlt){
     ttftMissVal: ttftP95,
     ttftMean: usePD ? pd.pTtftMean : nopd.ttftMean,
     ttftP95,
-    tpsVal: tpsQ,
+    tpsVal: tpsDisplay,
+    tpsCheckVal: tpsQ,
     tpsMean: decPerStream
   };
 
@@ -3158,16 +3212,46 @@ function renderLatency(r, cfg){
   const cur = cfg.slaPct || "95";
   const K = {"mean":0, "50":0.15, "75":0.35, "95":0.80, "99":1.0};
   const k = (cur in K) ? K[cur] : 0.80;
-  const ttftMean = r.ttft.ttftMean || r.ttft.ttftHit;
-  const ttftQ    = r.sla ? r.sla.ttftVal : ttftMean;   // 已经按当前口径算好
-  const tpsQ     = (r.sla && Number.isFinite(r.sla.tpsVal))
-                 ? r.sla.tpsVal
-                 : ((p ? p.decodePerStream * (1 - k) + (p.tpsP99 || p.decodePerStream) * k : 0));
-  const tpotQ    = 1000 / Math.max(1e-6, tpsQ);
-  const totalQ   = ttftQ / 1000 + cfg.outLen * tpotQ / 1000;
+  const ttftMean = r.sla && Number.isFinite(r.sla.ttftMean) ? r.sla.ttftMean : (r.ttft.ttftMean || r.ttft.ttftHit);
+  const ttftCheck = r.sla && Number.isFinite(r.sla.ttftCheckVal) ? r.sla.ttftCheckVal : r.sla.ttftVal;
+  const tpsMean = (r.sla && Number.isFinite(r.sla.tpsMean)) ? r.sla.tpsMean
+                  : (p ? p.decodePerStream : 0);
+  const tpsCheck = r.sla && Number.isFinite(r.sla.tpsCheckVal) ? r.sla.tpsCheckVal
+                  : ((p ? p.decodePerStream * (1 - k) + (p.tpsP99 || p.decodePerStream) * k : 0));
+  const tpotMean = 1000 / Math.max(1e-6, tpsMean);
+  const tpotCheck = 1000 / Math.max(1e-6, tpsCheck);
   const lbl = ({"mean":"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cur] || cur;
   const fixed = cfg.concOverride != null;
-  const viewLbl = fixed ? `每实例 B=${cfg.concOverride} · 均值` : lbl;
+  if(fixed){
+    const ttftOk = ttftCheck <= cfg.ttftTarget;
+    const tpsOk = tpsCheck >= cfg.tpsTarget;
+    return `
+    <div class="t"><h3>每请求时间</h3>
+      <span class="pill">固定 B=${cfg.concOverride} · 观察均值 / SLA按${lbl}判定</span>
+    </div>
+    <table class="grid" style="margin:0 16px 16px">
+      <thead><tr><th>阶段</th><th class="num">观察均值</th><th class="num">SLA判定值（${lbl}）</th><th class="num">SLA 目标</th></tr></thead>
+      <tbody>
+        <tr><td>TTFT</td>
+            <td class="num">${msf(ttftMean)}</td>
+            <td class="num"${ttftOk ? "" : ' style="color:#b42318"'}>${msf(ttftCheck)}</td>
+            <td class="num">${msf(cfg.ttftTarget)}</td></tr>
+        <tr><td>decode（TPOT）</td>
+            <td class="num">${fmt(tpotMean, 2)} ms/tok</td>
+            <td class="num"${tpsOk ? "" : ' style="color:#b42318"'}>${fmt(tpotCheck, 2)} ms/tok</td>
+            <td class="num">${fmt(1000/cfg.tpsTarget, 2)} ms/tok</td></tr>
+        <tr><td>总时长（TTFT + ${cfg.outLen} tok）</td>
+            <td class="num">${fmt(ttftMean / 1000 + cfg.outLen * tpotMean / 1000, 2)} s</td>
+            <td class="num"${ttftOk && tpsOk ? "" : ' style="color:#b42318"'}>${fmt(ttftCheck / 1000 + cfg.outLen * tpotCheck / 1000, 2)} s</td>
+            <td class="num">—</td></tr>
+      </tbody>
+    </table>`;
+  }
+  const ttftQ = ttftCheck;
+  const tpsQ = tpsCheck;
+  const tpotQ = tpotCheck;
+  const totalQ = ttftQ / 1000 + cfg.outLen * tpotQ / 1000;
+  const viewLbl = lbl;
   return `
   <div class="t"><h3>每请求时间</h3>
     <span class="pill">${viewLbl} 口径</span>
