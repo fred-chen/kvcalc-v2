@@ -180,14 +180,14 @@ test('HBM 在途是硬上限：b 不超过槽位，KV 只增加下层容量', ()
   assert.ok(rk.nopd.bRes <= rk.nopd.slots);
   assert.equal(rk.nopd.hbmEvict, false);
   assert.ok(rk.nopd.effHit >= r.nopd.effHit, 'KV 分层不会降低有效命中');
-  assert.ok(rk.kv && rk.kv.tiers.length > 0);
+  assert.ok(rk.kv && rk.kv.cache.layers.length > 0);
   assert.ok(rk.nopd.concurrency >= r.nopd.concurrency);
 });
 
 test('KV 读回带宽：单请求受并行读者/节点带宽/阵列公平份额约束', () => {
   const r = h.compute({
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
-    ttftTarget: 40000, tpsTarget: 80, kvOn: true
+    ttftTarget: 40000, tpsTarget: 80, kvOn: true, g4On: true
   });
   const tiers = r.kv.tiers;
   const g4 = tiers.find(t => t.k.includes('G4'));
@@ -286,7 +286,7 @@ test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前
   };
   const off = h.compute({ ...base, kvOn: false });
   const onHbm = h.compute({ ...base, kvOn: true, g25GB: 0, g2GB: 0, g4N: 0 });
-  const on  = h.compute({ ...base, kvOn: true, g25GB: 200000, g2GB: 0, g4N: 0 });
+  const on  = h.compute({ ...base, kvOn: true, g25On: true, g25GB: 200000, g2GB: 0, g4N: 0 });
   assert.ok(!off.error && !on.error);
   const share = off.cfg.histLen / off.cfg.inLen;
   assert.equal(off.effHit, 0, '关闭 KV 时不能假设历史前缀命中');
@@ -526,7 +526,7 @@ test('SSD 寿命按 DWPD × 5 年额定写入量折算（并发模型下的容�
 
 
 test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => {
-  const r = h.compute({ kvOn: true, gpu: 'h200', nodes: 128, gpuPerNode: 8,
+  const r = h.compute({ kvOn: true, g25On: true, gpu: 'h200', nodes: 128, gpuPerNode: 8,
                         nodesPerDomain: 32, nvBW: 900, wq: 'bf16' });
   assert.ok(!r.error);
   const t = r.kv.tiers.find(x => x.k.includes('G2.5'));
@@ -560,9 +560,10 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   };
   const vals = [1,2,4,8,16].map(B => h.compute(Object.assign({}, base, {concView:B})));
   for(const r of vals) assert.ok(!r.error, r.error || '');
-  const share = vals[0].effHit;
-  assert.ok(Math.abs(share - 47600 / 56000) < 1e-12, '有效命中=历史前缀占比，无缓存折减');
-  for(const r of vals) assert.ok(Math.abs(r.effHit - share) < 1e-12, '各并发命中率相同');
+  const share = 47600 / 56000;
+  assert.ok(vals.every(r => r.effHit <= share + 1e-12), '总输入命中不超过历史前缀占比');
+  assert.ok(Math.abs(vals[0].effHit - share) < 1e-12, 'B=1 时 HBM 足够覆盖全部历史前缀');
+  assert.ok(vals[4].effHit < vals[0].effHit, '并发提高会挤占 HBM 前缀余量，命中率不再恒定');
   // B=1→2→4：prefill 聚合、decode 聚合及集群总吞吐都严格上升（实测有限并发增益）。
   for(const i of [1,2]){
     assert.ok(vals[i].prefillTok > vals[i-1].prefillTok, `prefill ${i} 上升`);
@@ -605,7 +606,7 @@ test('拓扑：TP 组限制在域内，PP 可跨域；RDMA 按每节点计', () 
 });
 
 test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
-  const r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8', nvBW: 900, kvOn: true });
+  const r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8', nvBW: 900, kvOn: true, g2On: true, g25On: true, g4On: true });
   const g2 = r.kv.tiers.find(t => t.k.includes('G2  host'));
   const g25 = r.kv.tiers.find(t => t.k.includes('G2.5'));
   assert.ok(g2 && g25);
@@ -636,7 +637,7 @@ test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或
 });
 
 test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依赖下层介质', () => {
-  const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true });
+  const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true, g25On: true, g4On: true });
   assert.ok(r.usePD, '显式选择 PD 时应保留 PD 形态');
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
@@ -1146,7 +1147,7 @@ test('四层前缀缓存：HBM 容量不足时按比例覆盖，下层容量可�
     pdMode: 'split', kvOn: true, slaPct: '95'
   };
   const onlyHbm = h.compute({ ...base, g2GB: 0, g25GB: 0, g4N: 0 });
-  const withLower = h.compute({ ...base, g2GB: 512, g25GB: 1024 });
+  const withLower = h.compute({ ...base, g2On: true, g25On: true, g2GB: 512, g25GB: 1024 });
   assert.ok(!onlyHbm.error && !withLower.error);
   const hs = onlyHbm.kv.histShare;
   const cov = onlyHbm.kv.cache.coverage;
@@ -1181,7 +1182,7 @@ test('PCIe/DDR 拓扑输入参与 G2 有效带宽；G2.5/持久化受节点链�
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
                  histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
-                 pdMode:'split', kvOn:true, g2GB:512, g25GB:1024, g4N:10 };
+                 pdMode:'split', kvOn:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024, g4N:10 };
   const rBase = h.compute({ ...base, pcieBW:120, ddrBW:960 });
   const rDdr = h.compute({ ...base, pcieBW:120, ddrBW:100 });
   const rPcie = h.compute({ ...base, pcieBW:10, ddrBW:960 });
@@ -1194,4 +1195,44 @@ test('PCIe/DDR 拓扑输入参与 G2 有效带宽；G2.5/持久化受节点链�
     assert.ok(g25 && g4, 'G2.5 与持久化层存在');
     assert.ok(Number.isFinite(g25.readBw) && Number.isFinite(g4.readBw));
   }
+});
+
+test('KV 层独立开关与叠加收益对比：默认仅 HBM，按 HBM→G2→G2.5→持久化顺序累计', () => {
+  const base = {
+    gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700,
+    ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95'
+  };
+  const hbmOnly = h.compute({ ...base });
+  assert.ok(!hbmOnly.error);
+  assert.deepEqual(hbmOnly.kv.cache.layers.map(x => x.name), ['HBM'], '默认只启用 HBM 层');
+  assert.ok(hbmOnly.kv.tiers.length === 0, '默认未启用下层');
+  const withG2 = h.compute({ ...base, g2On: true, g2GB: 512 });
+  assert.ok(withG2.kv.cache.layers.some(x => x.name.includes('G2')));
+  assert.ok(withG2.kv.cache.layers.length >= 2, '打开 G2 后进入四层叠加模型');
+
+  // 只开 HBM + G2 + 持久化（G2.5 关闭）：对比必须跳过 G2.5。
+  h.cfg({ ...base, g2On:true, g4On:true, g25On:false, g2GB:512, g4N:10 });
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  let i = html.indexOf('分层叠加收益对比');
+  let seg = html.slice(i, i + 5000);
+  assert.ok(seg.includes('重算') && seg.includes('仅HBM'));
+  assert.ok(seg.includes('HBM+G2'));
+  assert.ok(seg.includes('HBM+G2+持久化'));
+  assert.ok(!seg.includes('HBM+G2.5'), '未启用的 G2.5 不应出现在叠加列');
+  assert.ok(!/undefined|NaN/.test(seg));
+
+  // 四层全开：最后列 HBM+G2+G2.5+持久化。
+  h.cfg({ ...base, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024, g4N:10 });
+  h.document.getElementById('slaPct').value = '95';
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  i = html.indexOf('分层叠加收益对比');
+  seg = html.slice(i, i + 5000);
+  assert.ok(seg.includes('HBM+G2+G2.5+持久化'));
+  assert.ok(seg.includes('历史前缀覆盖率'));
+  assert.ok(seg.includes('总输入 token 命中率'));
 });

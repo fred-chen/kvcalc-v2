@@ -245,7 +245,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.9 · 2026-12</span>
+    <span class="badge" id="ver">v2.10 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -366,6 +366,14 @@
         </label></div>
       <div class="bd">
         <div class="row two">
+          <label class="chk"><input type="checkbox" id="g2On"><span>启用 G2 主机内存层</span></label>
+          <label class="chk"><input type="checkbox" id="g25On"><span>启用 G2.5 RDMA 层</span></label>
+        </div>
+        <div class="row two">
+          <label class="chk"><input type="checkbox" id="g4On"><span>启用持久化 KV 层</span></label>
+          <span class="hint" style="align-self:center">HBM 层随总开关启用；默认只开 HBM，下层可逐层叠加</span>
+        </div>
+        <div class="row two">
           <div><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
           <div><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
         </div>
@@ -381,7 +389,7 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint" id="kvHint">关闭时不考虑前缀缓存（命中=0，全部输入重算，即使还剩 HBM）。开启后按 HBM → G2 → G2.5 → 持久化存储四层容量覆盖计算历史前缀命中，并受各层有效读写带宽、PCIe/RDMA/节点存储网络限制；读回耗时计入 TTFT，读回慢于重算按重算。</div>
+        <div class="hint" id="kvHint">关闭时不考虑前缀缓存（命中=0，全部输入重算，即使还剩 HBM）。开启后 HBM 层默认启用；G2/G2.5/持久化各有独立开关，默认关闭，可逐层叠加。算法按 HBM → 已启用的下层顺序做容量覆盖；每层受有效读写带宽、PCIe/RDMA/节点存储网络限制；读回耗时计入 TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
       </div>
     </section>
 
@@ -717,6 +725,9 @@ function readCfg(){
     idleLoad: clamp(num("idleLoad", 30), 1, 100),
     concOverride: concRaw === "" ? null : clamp(Math.round(num("concView", 0)), 1, 4096),
     kvOn: $("kvOn").checked,
+    g2On: !!($("g2On") && $("g2On").checked),
+    g25On: !!($("g25On") && $("g25On").checked),
+    g4On: !!($("g4On") && $("g4On").checked),
     g2GB: Math.max(0, num("g2GB", 512)),
     g25GB: Math.max(0, num("g25GB", 1024)),
     g4CapTB: Math.max(0, num("g4CapTB", 384)),
@@ -870,11 +881,11 @@ function makeKVTiers(cfg, nInst, kvPerReq, readers){
   const ddrBw = Math.max(0.1, cfg.ddrBW || 960);
   const g2NodeBw = Math.min(ddrBw, pcieBw * (cfg.gpuPerNode || 8));
   const raw = [
-    {k:"G2  host DRAM",    on: cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),
+    {k:"G2  host DRAM",    on: cfg.g2On && cfg.g2GB  > 0, capGB: cfg.g2GB * Math.max(0, cfg.nodes),
      bw: pcieBw, aggBw: g2NodeBw * nodes, shared: false},
-    {k:"G2.5 RDMA 内存池", on: cfg.g25GB > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
+    {k:"G2.5 RDMA 内存池", on: cfg.g25On && cfg.g25GB > 0, capGB: cfg.g25GB * Math.max(0, cfg.nodes), bw: rdmaBw,
      aggBw: rdmaBw * nodes, shared: true},
-    {k:"G3/G3.5/G4 持久化",  on: g4Total > 0, capGB: g4Total, bw: Math.max(0.1, cfg.nodeStoreBw || 80),
+    {k:"G3/G3.5/G4 持久化",  on: cfg.g4On && g4Total > 0, capGB: g4Total, bw: Math.max(0.1, cfg.nodeStoreBw || 80),
      aggBw: Math.min(cfg.g4Bw * Math.max(1, cfg.g4N), (cfg.nodeStoreBw || 80) * nodes), shared: true}
   ];
   return raw.filter(t => t.on).map(t => {
@@ -2923,7 +2934,7 @@ function render(){
     ${fold("忙闲时段产能", busyPills, renderBusyIdle(r))}
     ${fold("HBM 内的 KV 布局", hbmPills, renderHbm(r))}
     ${fold("模式对比", cmpPills, renderCompare(r))}
-    ${cfg.kvOn ? fold("KV 分层缓存", kvPills, renderKV(r, cfg), allFoldOpen || kvFoldOpen, ' data-kv-fold="1"') : ""}
+    ${cfg.kvOn ? fold("KV 分层缓存", kvPills, renderLayerCompare(r, cfg) + renderKV(r, cfg), allFoldOpen || kvFoldOpen, ' data-kv-fold="1"') : ""}
     ${fold("口径与实测校准", `<span class="pill">ai4090 标定</span>`, renderMethod())}`;
 
   const sp = $("slaPct");
@@ -2985,6 +2996,83 @@ function kvLifeInfo(k, cfg){
   const text = !isFinite(k.lifeYr) ? "无写入"
     : k.lifeYr >= 0.1 ? `${fmt(k.lifeYr, 1)} 年` : `${fmt(k.lifeYr * 365 * 24, 1)} 小时`;
   return {bad, text};
+}
+
+/* 分层叠加收益对比：对当前已启用的下层按 HBM→G2→G2.5→持久化顺序逐层叠加，每一列都重新求解推荐目标。 */
+let layerCompareMemo = {key:null, data:null};
+function layerCompareStates(cfg){
+  const base = Object.assign({}, cfg, {kvOn:false, g2On:false, g25On:false, g4On:false});
+  const states = [{label:"重算", cfg:base}];
+  if(!cfg.kvOn) return states;
+  let cur = Object.assign({}, cfg, {kvOn:true, g2On:false, g25On:false, g4On:false});
+  states.push({label:"仅HBM", cfg:cur});
+  if(cfg.g2On){
+    cur = Object.assign({}, cur, {g2On:true});
+    states.push({label:"HBM+G2", cfg:cur});
+  }
+  if(cfg.g25On){
+    cur = Object.assign({}, cur, {g25On:true});
+    states.push({label:(cfg.g2On ? "HBM+G2" : "HBM") + "+G2.5", cfg:cur});
+  }
+  if(cfg.g4On){
+    cur = Object.assign({}, cur, {g4On:true});
+    states.push({label:"HBM" + (cfg.g2On ? "+G2" : "") + (cfg.g25On ? "+G2.5" : "") + "+持久化", cfg:cur});
+  }
+  return states;
+}
+function getLayerCompare(cfg){
+  const key = JSON.stringify(cfg);
+  if(layerCompareMemo.key === key) return layerCompareMemo.data;
+  const states = layerCompareStates(cfg);
+  const data = states.map(st => {
+    let res;
+    try { res = compute(st.cfg, true); } catch(e){ res = {error: String(e && e.message || e)}; }
+    return {label:st.label, r:res};
+  });
+  layerCompareMemo = {key, data};
+  return data;
+}
+function layerMetric(r){
+  if(!r || r.error || !r.sla) return null;
+  return {
+    shape: r.usePD ? `PD P:${shapeLabel(r.pd.pShape)} / D:${shapeLabel(r.pd.dShape)}` : shapeLabel(r.shape),
+    conc: modeConc(r), tok: r.computeTok || 0,
+    ttft: r.sla.ttftVal, cov: r.kv && r.kv.cache ? r.kv.cache.coverage : 0,
+    eff: r.effHit || 0
+  };
+}
+function renderLayerCompare(r, cfg){
+  if(!cfg.kvOn) return "";
+  const data = getLayerCompare(cfg);
+  const metrics = data.map(d => layerMetric(d.r));
+  const base = metrics[0];
+  const deltaText = (cur, baseV, pct) => {
+    if(cur == null || !baseV || !isFinite(baseV)) return "—";
+    const v = (cur - baseV) / baseV * 100;
+    return `${v >= 0 ? "+" : ""}${fmt(v, 1)}%`;
+  };
+  const cell = (m, fn) => m == null ? `<td class="num">不可行</td>` : `<td class="num">${fn(m)}</td>`;
+  const rows = [];
+  rows.push(`<tr><td>推荐形态</td>${data.map((d,i) => metrics[i] ? `<td>${esc(metrics[i].shape)}</td>` : `<td>不可行</td>`).join("")}</tr>`);
+  rows.push(`<tr><td>并发用户数</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.conc, 0))).join("")}</tr>`);
+  rows.push(`<tr><td>并发相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].conc, base && base.conc)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
+  rows.push(`<tr><td>计算吞吐（tok/s）</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.tok, 0))).join("")}</tr>`);
+  rows.push(`<tr><td>吞吐相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].tok, base && base.tok)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
+  rows.push(`<tr><td>历史前缀覆盖率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.cov * 100, 1) + "%")).join("")}</tr>`);
+  rows.push(`<tr><td>总输入 token 命中率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.eff * 100, 1) + "%")).join("")}</tr>`);
+  rows.push(`<tr><td>TTFT（当前SLA口径）</td>${data.map((d,i) => cell(metrics[i], m => msf(m.ttft))).join("")}</tr>`);
+  const enabled = ["HBM", ...(cfg.g2On?["G2"]:[]), ...(cfg.g25On?["G2.5"]:[]), ...(cfg.g4On?["持久化"]:[])];
+  return `
+  <div class="sect">分层叠加收益对比</div>
+  <div class="note" style="padding-top:0">
+    <b>已启用层（顺序）：</b>${enabled.join(" → ")}　
+    推荐目标：<b>${cfg.objective === "throughput" ? "按吞吐Token数最高" : "按并发数最高"}</b>；
+    重算 = KV 总开关关闭/不命中。每列都按同一 SLA 与推荐目标重新求解，形态/实例数可能随层变化。
+  </div>
+  <table class="grid" style="margin:0 16px 16px">
+    <thead><tr><th>项目</th>${data.map(d => `<th class="num">${esc(d.label)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.join("")}</tbody>
+  </table>`;
 }
 
 function renderKV(r, cfg){
@@ -3100,6 +3188,7 @@ function init(){
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
                "wq","kq","histLen","newLen","outLen","ttftTarget","tpsTarget",
                "busyFrom","busyTo","busyLoad","idleLoad","concView",
+               "g2On","g25On","g4On",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
     const el = $(id);
