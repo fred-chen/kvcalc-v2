@@ -7,6 +7,7 @@ const DEFAULT_INPUTS = {
   memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
+  workWindow: 'hour',
   pd: false, pdMode: 'split', forceRecompute: false, g2On: false, g25On: false, g4On: false, concView: '',
   g2GB: 512, g25GB: 1024, g4CapTB: 384, g4Bw: 240, g4N: 10, nodeStoreBw: 80,
   dwpd: 1, lifeYr: 5, slaPct: '95',
@@ -63,7 +64,8 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'renderKV, renderAlerts, renderCompare, renderMethod, computeAuto, renderGPU, ' +
     'evalCacheCoverage, evalCacheForCandidate, buildCacheTiers, convergeCacheHit, activeKvBytesPerInst, ' +
     'solvePlainShape, kvReadersOf, ' +
-    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer};'
+    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer, ' +
+    'UNIFIED_NREF_HOURLY, WORK_WINDOWS, workWindowInfo, evalUnifiedPoolCoverage};'
   )();
 
   function setInputs(overrides = {}) {
