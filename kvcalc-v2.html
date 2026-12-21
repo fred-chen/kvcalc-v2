@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.38 · 2026-12</span>
+    <span class="badge" id="ver">v2.39 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3393,9 +3393,10 @@ function renderKV(r, cfg){
     </div>
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>层级</th><th class="num">可用容量<br><span style="font-weight:400">每实例份额</span></th><th class="num">总容量<br><span style="font-weight:400">集群</span></th><th class="num">命中覆盖</th>
-        <th class="num">命中读回耗时</th><th class="num">读带宽</th><th class="num">写带宽</th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
+        <th class="num">命中读回耗时</th><th class="num">读带宽<br><span style="font-weight:400">每实例有效</span></th><th class="num">写带宽<br><span style="font-weight:400">每实例有效</span></th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
+    <div class="note" style="padding-top:0">层级表的容量与带宽均为<b>每实例</b>口径；带宽是实例内参与KV读写的GPU/链路聚合有效带宽，不是单卡/单节点值；总容量列为集群总池。HBM带宽=实例内各GPU可用HBM带宽之和（例如H200单卡4.8 TB/s；128卡P实例原始614.4 TB/s，扣除解码活跃读写后剩余411.4 TB/s），G2/G2.5/G4受各自PCIe/RDMA/节点存储路径约束。</div>
     ${r.peakModel ? `
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>现实1小时工作集模型</th><th class="num">数值</th><th>说明</th></tr></thead>
