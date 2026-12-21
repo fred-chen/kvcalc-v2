@@ -190,7 +190,7 @@ test('KV 读回带宽：单请求受并行读者/节点带宽/阵列公平份额
     ttftTarget: 40000, tpsTarget: 80, kvOn: true, g4On: true
   });
   const tiers = r.kv.tiers;
-  const g4 = tiers.find(t => t.k.includes('G4'));
+  const g4 = tiers.find(t => t.k.includes('G3.5') || t.k.includes('持久化'));
   assert.ok(g4, '有全闪层');
   assert.ok(g4.readBw < 2400, `G4 单请求不能吃满阵列：${g4.readBw}`);
   assert.ok(g4.readBw <= g4.aggBw / r.nopd.nInst + 1e-6, '不超过每实例公平份额');
@@ -1139,6 +1139,8 @@ test('复核修复：零带宽不可用、生成KV写入持久化与SSD寿命、
   const g4Hbm = h.compute({ ...base, g4On:true });
   const g4Layer = g4Hbm.kv.cache.layers.find(x => x.name.includes('持久化'));
   assert.ok(g4Layer);
+  assert.ok(g4Layer.writeBytes > 0, '持久化主副本每请求写入不为空（生成KV复制写入）');
+  assert.ok(g4Layer.writeMs > 0, '持久化写入耗时计入');
   assert.ok(g4Hbm.kv.writeGBPerDay > 0, '持久化主副本承接生成写入，SSD不是无写入');
   assert.ok(Number.isFinite(g4Hbm.kv.lifeYr));
   assert.equal(g4Hbm.kv.writeThrough, true);
@@ -1521,8 +1523,8 @@ test('界面：移除固定并发/模式对比；KV输出卡片在D-only下方�
   assert.ok(iAllD >= 0 && iKV > iAllD && iLat > iKV, 'KV卡片位于D-only天花板下方、每请求时间上方');
   assert.ok(/<details class="fold" open data-kv-fold="1">/.test(html), '勾选G1时KV卡片自动展开');
   assert.ok(html.includes('总容量'), '分层表包含总容量列');
-  assert.ok(html.indexOf('可用容量') > iKV && html.indexOf('可用容量') < html.indexOf('分层叠加收益对比'),
-    '分层表位于收益对比上方，且包含可用容量/总容量列');
+  assert.ok(html.indexOf('缓存容量') > iKV && html.indexOf('缓存容量') < html.indexOf('分层叠加收益对比'),
+    '分层表位于收益对比上方，且包含缓存容量/总容量列');
 
   h.cfg({g1On:false});
   api.render();
