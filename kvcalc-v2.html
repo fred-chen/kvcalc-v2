@@ -81,6 +81,13 @@
   input:focus,select:focus{border-color:var(--brand);
     box-shadow:0 0 0 3px var(--brand-soft)}
   .hint{font-size:11.5px;color:#8b95a5;line-height:1.45}
+  .help-btn{margin-left:0;width:21px;height:21px;border-radius:50%;border:1px solid var(--line2);
+    background:#fff;color:var(--dim);font-size:12px;font-weight:750;cursor:pointer;padding:0;
+    line-height:1;flex:0 0 auto}
+  .help-btn:hover{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+  .help-body{margin-top:8px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
+    background:#f8fafc;font-size:11.5px;color:#5b6678;line-height:1.55}
+  .help-body[hidden]{display:none}
   .sw{display:inline-flex;align-items:center;gap:7px;cursor:pointer;margin-left:auto}
   .sw input{position:absolute;opacity:0;width:0;height:0}
   .sw-track{width:38px;height:21px;border-radius:11px;background:#c5d0de;position:relative;
@@ -248,14 +255,14 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.40 · 2026-12</span>
+    <span class="badge" id="ver">v2.41 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
   <aside class="panel">
     <!-- 1 计算节点 -->
     <section class="card b-gpu">
-      <div class="hd"><div class="no">1</div><h2>计算节点</h2><span class="tag" id="gpuTag">硬件</span></div>
+      <div class="hd"><div class="no">1</div><h2>计算节点</h2><span class="tag" id="gpuTag">硬件</span><button class="help-btn" type="button" data-help="nodeHint" aria-label="计算节点说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row">
           <label>GPU 型号</label>
@@ -284,13 +291,13 @@
           <div><label>DDR 内存带宽 <span class="q">GB/s / 节点</span></label>
             <input type="number" id="ddrBW" value="960" title="单节点 DDR 内存读写总带宽（G2 主机内存层）" min="1" max="20000" step="10"></div>
         </div>
-        <div class="hint" id="nodeHint">节点 × 单节点 GPU = 集群总 GPU；域大小只由本输入决定，不按 GPU 型号推断。TP 组限制在域内，PP 允许跨域。</div>
+        <div class="hint help-body" id="nodeHint" hidden>节点 × 单节点 GPU = 集群总 GPU；域大小只由本输入决定，不按 GPU 型号推断。TP 组限制在域内，PP 允许跨域。</div>
       </div>
     </section>
 
     <!-- 2 模型 -->
     <section class="card b-model">
-      <div class="hd"><div class="no">2</div><h2>模型</h2><span class="tag" id="modelTag">权重 / KV</span></div>
+      <div class="hd"><div class="no">2</div><h2>模型</h2><span class="tag" id="modelTag">权重 / KV</span><button class="help-btn" type="button" data-help="modelHint" aria-label="模型说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row"><label>模型</label><select id="model"></select></div>
         <div class="row two">
@@ -318,16 +325,16 @@
             <option value="pd">PD 分离</option>
           </select>
         </div>
-        <div class="hint" id="modelHint"></div>
+        <div class="hint help-body" id="modelHint" hidden></div>
       </div>
     </section>
 
     <!-- 3 负载 -->
     <section class="card b-load">
-      <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span></div>
+      <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span><button class="help-btn" type="button" data-help="loadHint" aria-label="负载输入说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
-        <div class="hint">非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
+        <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
         <div class="row two">
           <div><label>历史前缀 <span class="q">tok（勾选 G1 HBM 缓存后命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
@@ -354,10 +361,10 @@
     <!-- 4 KV 存储 -->
     <section class="card b-kv" id="kvCard">
       <div class="hd"><div class="no">4</div><h2>KV 存储</h2>
-        <span class="tag" style="margin-left:auto;font-size:11px;color:var(--dim)">G1 HBM 缓存默认勾选（启用）</span></div>
+        <span class="tag" style="margin-left:auto;font-size:11px;color:var(--dim)">G1 HBM 缓存默认勾选（启用）</span>
+        <button class="help-btn" type="button" data-help="kvHint" aria-label="KV缓存说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row"><label class="chk"><input type="checkbox" id="g1On" checked><span>启用 G1 HBM 缓存 <span class="q">默认勾选=启用HBM前缀命中；不勾选=完全重算</span></span></label></div>
-        <div class="hint">G1未勾选时完全重算：命中=0、全部输入重算，G2/G2.5/持久化开关及参数冻结。勾选G1后才启用HBM前缀缓存，再按需叠加G2/G2.5/持久化。</div>
         <div class="row two">
           <label class="chk"><input type="checkbox" id="g2On"><span>启用 G2 主机内存层</span></label>
           <label class="chk"><input type="checkbox" id="g25On"><span>启用 G2.5 RDMA 层</span></label>
@@ -382,7 +389,7 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint" id="kvHint">G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实1小时工作集容量模型：先求历史前缀全命中理想请求率R85；KV缓存工作集窗口固定1小时（与忙时窗口解耦）；C_full=R85×3600秒×histLen×kvTok；当前配置总池容量/C_full=容量分数r，请求历史前缀KV在总池中统一分布；实际历史命中=历史前缀占比×r，再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
+        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实1小时工作集容量模型：先求历史前缀全命中理想请求率R85；KV缓存工作集窗口固定1小时（与忙时窗口解耦）；C_full=R85×3600秒×histLen×kvTok；当前配置总池容量/C_full=容量分数r，请求历史前缀KV在总池中统一分布；实际历史命中=历史前缀占比×r，再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
       </div>
     </section>
 
@@ -3556,6 +3563,14 @@ function init(){
     const handler = () => { handleLoadInput(id); render(); };
     el.addEventListener("input", handler);
     el.addEventListener("change", handler);
+  }
+  for(const btn of document.querySelectorAll(".help-btn")){
+    btn.addEventListener("click", () => {
+      const target = $(btn.getAttribute("data-help"));
+      if(!target) return;
+      target.hidden = !target.hidden;
+      btn.setAttribute("aria-expanded", String(!target.hidden));
+    });
   }
 }
 

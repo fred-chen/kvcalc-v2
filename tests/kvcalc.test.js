@@ -1555,3 +1555,13 @@ test('KV工作集窗口固定1小时：与忙时窗口解耦；页面底部说�
   assert.ok(html.indexOf('qwen-bailian-usagetraces-anon') > html.indexOf('口径与实测校准'), 'trace说明位于页面底部');
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+test('输入区繁杂说明默认收起为问号按钮，点击才显示', () => {
+  const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(page.includes('class="help-btn"'), '存在问号按钮');
+  for(const id of ['nodeHint','modelHint','loadHint','kvHint']){
+    assert.ok(new RegExp(`id="${id}"[^>]*hidden`).test(page), `${id} 默认隐藏`);
+    assert.ok(page.includes(`data-help="${id}"`), `${id} 有对应问号按钮`);
+  }
+  assert.ok(!page.includes('G1未勾选时完全重算：命中=0、全部输入重算，G2/G2.5/持久化开关及参数冻结。'), '重复的G1长提示已移除');
+});
