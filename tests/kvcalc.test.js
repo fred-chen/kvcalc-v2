@@ -1580,3 +1580,9 @@ test('SSD寿命超过5年时展示封顶5年；KV分层摘要显示最近KV可�
   assert.ok(html.includes('SSD 寿命 5 年'));
   assert.ok(html.includes('最近KV可保留≈'));
 });
+
+test('KV读者数：DPA按TP×PP分片，TP8每个KV分片rank都参与读回', () => {
+  assert.equal(api.kvReadersOf({dpa:true, TP:8, PP:1}, api.MODELS.glm53), 8, 'TP8 DPA应有8个KV reader');
+  assert.equal(api.kvReadersOf({dpa:true, TP:8, PP:2}, api.MODELS.glm53), 16, 'TP8×PP2 DPA应有16个KV reader');
+  assert.equal(api.kvReadersOf({dpa:false, TP:8, PP:1}, api.MODELS.glm53), Math.min(8, api.MODELS.glm53.kvh || 1), 'TP attention按KV heads分片');
+});
