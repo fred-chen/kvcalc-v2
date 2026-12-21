@@ -953,8 +953,9 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('D-only 理论天花板'));
   assert.ok(html.includes('allD-ceil'), '理论天花板数值用醒目大卡片展示');
-  assert.ok(html.includes('理论 decode 活跃并发上界'));
-  assert.ok(html.includes('理论最高 decode 吞吐'), '输出区展示理论最高 decode tok/s');
+  assert.ok(html.includes('全部重算理论地板'));
+  assert.ok(html.includes('当前场景全命中理论天花板'));
+  assert.ok(html.includes('理论最高decode吞吐'), '输出区展示理论最高 decode tok/s');
   assert.ok(html.includes('不是可独立部署的方案'));
   assert.ok(!/undefined|NaN/.test(html));
 });
