@@ -253,10 +253,9 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
-  // 年龄缓存模型下，PD的P TTFT/SLA 可能不达标，自动应选择SLA达标的split
-  assert.ok(!r.auto.pdSlaOk, '该B200配置PD不满足当前SLA');
-  assert.equal(r.auto.pick, 'split');
-  assert.ok(!r.usePD);
+  assert.ok(r.auto.pdSlaOk, '该B200配置经P最终SLA保守下调后PD达标');
+  assert.equal(r.auto.pick, 'pd');
+  assert.ok(r.usePD);
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -1672,4 +1671,21 @@ test('时间/年龄缓存模型：接入请求率、换批周期、唯一新前�
   const rG2 = h.compute({...base, g2On:true});
   assert.ok(rG2.kv.cache.coverage > r.kv.cache.coverage, '启用G2后年龄模型下层可见命中增量');
   assert.ok(rG2.kv.ageMeta.uPerHourGB > 0 && Number.isFinite(rG2.kv.ageMeta.uPerHourGB), 'G2改变容量后新前缀写入随求解结果重算');
+});
+
+test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并自动选PD', () => {
+  const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
+                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
+                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
+                tpsTarget:80,pdMode:'auto',g2On:false,g25On:false,g4On:false,
+                slaPct:'95',cacheModel:'auto',objective:'conc'};
+  const hbm = h.compute({...base, forceRecompute:false});
+  const rc = h.compute({...base, forceRecompute:true});
+  assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
+  assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
+  assert.ok(hbm.pd.best.conc > rc.pd.best.conc, '有HBM缓存时并发不应低于完全重算');
+  assert.ok(hbm.pd.best.rate > rc.pd.best.rate, '有HBM缓存时请求率更高');
+  assert.ok(hbm.decodeTok > rc.decodeTok, '有HBM缓存时decode输出吞吐更高');
+  // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
+  assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
 });
