@@ -4,7 +4,7 @@
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
-**本计算器的范围：** 只计算最大同时在途请求数（已接收、排队/prefill/decode 的请求）。**不建模在线人数、订阅人数或可卖席位**；如何把请求并发转为在线/订阅人数属于商务策略选择，不在本工具范围内。缓存命中采用公开 trace 的块级复用距离/工作集统计（而不是完整用户会话模拟），用于评估历史前缀复用；场景无公开校准数据时回退容量覆盖并明确标注。
+**本计算器的范围：** 只计算最大同时在途请求数（已接收、排队/prefill/decode 的请求）。**不建模在线人数、订阅人数或可卖席位**；如何把请求并发转为在线/订阅人数属于商务策略选择，不在本工具范围内。缓存命中采用公开 trace 的块级复用距离/工作集与请求年龄统计（Qwen Bailian 2h production traces），用于评估历史前缀复用；场景无公开校准数据时回退容量覆盖并明确标注。
 
 ## 这一版算什么
 
@@ -25,7 +25,7 @@
 1. **计算节点**：GPU 型号（只影响算力与显存，不推断互联带宽）、单节点 GPU 数、节点总数、超节点域内节点数、RDMA 每节点带宽、域内互联带宽、PCIe 带宽（每 GPU）、DDR 内存带宽（每节点）、显存利用率。
 2. **模型**：模型、权重精度、KV 精度、部署形态（自动 / 不分离 / PD 分离）、TP/PP 覆盖（0 = 自动；TP 仅支持 2 的幂，PP 必须整除层数）。
 3. **负载**：场景、历史前缀 / 每轮新增 / 输出长度、TTFT 目标、decode 目标、忙闲时段；新增 **完全重算** 开关（默认关闭）。默认关闭时 HBM 前缀缓存默认参与命中，无需打开任何 KV 总开关；打开“完全重算”后忽略 HBM/G2/G2.5/持久化前缀缓存命中，命中=0、按全部输入重算，KV 下层开关/参数冻结。**只有选择“自定义”场景时才可编辑历史前缀/每轮新增/输出长度/TTFT目标/decode目标**；非自定义场景由预设锁定并灰掉。切到“自定义”会保留上一场景的当前数值。自定义下修改历史前缀/每轮新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；用户直接输入 TTFT 后以手工值为准，不再自动覆盖。另有 **固定并发观察** 数值框，默认留空关闭；填入后表示「每实例并发 B」，用于查看当前推荐形态在该 B 下的 TTFT / decode。
-4. **KV 存储**：不再保留 KV 总开关。**HBM 层默认启用并参与前缀命中**；G2 主机内存、G2.5 RDMA、持久化存储各有独立开关，默认关闭，可逐层叠加。**未勾选对应层时，该层容量/带宽等参数输入灰掉冻结，不能编辑；勾选后才解锁对应参数；负载区打开“完全重算”时所有下层开关、参数和缓存模型都被冻结。**各层容量输入：G2 每节点 GB、G2.5 每节点 GB、持久化单设备容量/带宽/台数、每节点存储带宽、DWPD/寿命。输出区新增 **KV 保存周期**：把当前已启用各层的前缀缓存总容量（每实例份额）按当前每实例请求率与每请求写入 KV 折算，展示容量按持续写入填满/轮转所需的时间；若各层容量增加，周期相应增加。该数值是容量/写入时间尺度，不是目标命中率或“一周必命中”保证。新增 **缓存命中模型**：`自动`（当前场景有公开 trace 校准 profile 时用工作集+复用距离，否则回退容量覆盖）/ `工作集+复用距离（trace校准）` / `容量覆盖（旧模型）`。当前自动可用的 profile：coding 使用 CacheWise coding-agent trace 的近似 block 重建（见下节；界面明确标注近似方法）、chat 使用 Mooncake conversation trace、agent 使用 Mooncake tool-agent trace；math/doc/sci/custom 暂无公开块级复用距离 profile，自动回退容量覆盖并明确标注。默认自动展开「KV 分层缓存」，输出各层容量覆盖/有效带宽/读回耗时、历史前缀覆盖率、总输入命中、SSD 寿命，以及**分层叠加收益对比**。
+4. **KV 存储**：不再保留 KV 总开关。**HBM 层默认启用并参与前缀命中**；G2 主机内存、G2.5 RDMA、持久化存储各有独立开关，默认关闭，可逐层叠加。**未勾选对应层时，该层容量/带宽等参数输入灰掉冻结，不能编辑；勾选后才解锁对应参数；负载区打开“完全重算”时所有下层开关、参数和缓存模型都被冻结。**各层容量输入：G2 每节点 GB、G2.5 每节点 GB、持久化单设备容量/带宽/台数、每节点存储带宽、DWPD/寿命。输出区新增 **KV 保存周期**：把当前已启用各层的前缀缓存总容量（每实例份额）按当前每实例请求率与每请求写入 KV 折算，展示容量按持续写入填满/轮转所需的时间；若各层容量增加，周期相应增加。该数值是容量/写入时间尺度，不是目标命中率或“一周必命中”保证。新增 **缓存命中模型**：`自动`（当前场景有公开 trace 校准 profile 时用工作集+复用距离，否则回退容量覆盖）/ `工作集+复用距离（trace校准）` / `容量覆盖（旧模型）`。当前自动可用的 profile：chat/agent/coding/math 已嵌入 Qwen Bailian 2小时生产trace的 prefix年龄/唯一新前缀比例（chat=traceA To-C、agent=traceB To-B、coding=Coder trace、math=Thinking trace）；doc/sci/custom 暂无对应公开时间年龄profile，自动回退容量覆盖并明确标注。旧stack-distance/working-set元数据仍保留用于口径说明；当前工作模型默认使用时间年龄口径。默认自动展开「KV 分层缓存」，输出各层容量覆盖/有效带宽/读回耗时、历史前缀覆盖率、总输入命中、SSD 寿命，以及**分层叠加收益对比**。
 
 ## 输出
 
@@ -67,7 +67,8 @@
     - `agent`：tool-agent trace，23,608 requests、409,616 block 引用；命中上限约55.3%；
   - `coding`：来自 [CacheWise coding-agent traces](https://github.com/cachewise-project/cachewise-coding-traces)。CacheWise 公开事件提供 session/timestamp、input/cache_creation/cache_read token，但**没有原始 block hash 或 prompt 内容**；因此 `coding` profile 是由真实 coding-agent 会话/token缓存统计**合成重建**的 block trace，不是原始 prompt hash 的精确曲线，界面标注为“近似profile”。当前结果：81 sessions、11,498 unique LLM calls、1,905,075 block 引用；合成曲线命中上限约93.10%，与 trace 实测 block 读命中比例约93.37%相符；50%命中工作集约214 blocks。重建方法写入 profile 元数据。
 - profile 元数据（来源/许可证/trace/block size/请求数/命中上限/工作集/近似方法）随结果输出并显示在 KV 面板；不是凭空拟合的常数。可用 `tools/build_mooncake_profiles.py` 与 `tools/build_coding_profile.py` 从公开 trace 重新计算内嵌 CDF/工作集曲线。
-- FreeInference/Copilot 等用于场景/行为 sanity check；不用其聚合命中率伪造精确 CDF。`coding` 采用 CacheWise 近似 profile，不再回退容量覆盖；`math/doc/sci/custom` 没有可直接计算的公开 profile，因此自动回退旧容量覆盖并明确标注，不静默套用 coding/chat/agent 曲线。
+- FreeInference/Copilot 等用于场景/行为 sanity check；不用其聚合命中率伪造精确 CDF。当前工作模型已改用 Qwen Bailian trace 的prefix年龄分布和唯一新前缀写入比例；`math/doc/sci/custom` 无对应公开时间年龄profile的场景回退旧容量覆盖并明确标注，不静默套用其他场景曲线。
+- `coding` 的 stack-distance工作集曲线仍来自 CacheWise 近似重建（无原始prompt hash）；时间年龄数据来自 Qwen Coder trace（2小时采样，age support≤2h），两者来源和限制分别标注。
 
 **命中计算**
 
@@ -75,6 +76,52 @@
 - 对 HBM → 本地 G2 → 共享 G2.5 → 共享持久化，按**累计容量** CDF 差值计算各层命中比例；HBM/G2本地、G2.5/持久化共享池按参与 P 实例公平分摊（第一版 partitioned-shared 近似）；当前 PD 只对 P 池应用前缀缓存模型，D 池不变。
 - 每层读写带宽、读回耗时入 TTFT、读回慢于重算按重算、活跃请求 KV 临时空间扣除等规则保持不变；命中比例不再使用“当前并发×历史长度÷容量”的需求覆盖。
 - 工作集模型下，未命中历史前缀与当前新增提示词完成后写入最快可写层（completed prompt prefix 可被未来请求复用）；输出 token 不缓存。旧容量覆盖模型仍只写入未命中历史前缀。该模型不模拟逐请求用户会话/LFU 精确淘汰；持久化层当前用 LRU 栈距离近似，非精确 LFU（后续需单独 trace/频率模型）。`coding` 的 profile 是 CacheWise token/session统计重建的近似值（无原 prompt hash）；math/doc/sci/custom 无 profile 场景回退旧模型；切换模型/场景会重新计算所有相关指标。
+
+## 时间/年龄缓存模型（v2.25 起）
+
+**为什么改成时间年龄口径**
+
+之前的工作集CDF只看LRU复用距离，不包含请求到达量、换批和旧前缀年龄。它会在HBM容量很大时把全部复用判为可命中，无法体现“每小时大量新请求把旧前缀挤出HBM、旧KV在G2/G2.5/持久化里”的场景。
+
+**Qwen Bailian实证画像**
+
+数据来自 [Qwen-Bailian Anonymous Dataset](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon)（Apache-2.0，2小时单集群采样；block=16 tokens，含timestamp/hash_ids/chat结构）：
+
+| profile | trace | requests/2h | requests/h（trace全局） | 中位到达间隔 | mean input | 新前缀比例(novel ratio) | seen block fraction |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| chat | traceA To-C | 43,058 | 21,530.6 | 0.113s | 2,331 | 40.3% | 59.8% |
+| agent | traceB To-B | 172,800 | 86,400.4 | 0.028s | 915 | 38.8% | 61.5% |
+| coding | Coder | 43,011 | 21,508.8 | 0.115s | 5,748 | 33.7% | 66.4% |
+| math | Thinking | 10,812 | 5,412.2 | 0.369s | 4,763 | 53.9% | 46.2% |
+
+年龄桶为“已见prefix block访问”的年龄占比（<1min/1–5min/5–15min/15–60min/1–2h）；profile中保存实际比例。年龄数据只覆盖trace的**2小时support**；超过此范围的长尾没有实证数据，不外推成“一周必命中”。
+
+**计算**
+
+```text
+每实例当前请求率 = 结果总请求率 / 缓存实例数（PD为P实例数）
+
+novelRatio × 当前inLen × 每token KV = 每请求唯一新前缀KV
+U_hour = 每实例当前请求率 × 每请求唯一新前缀KV
+
+当前每实例并发 B（P侧为P实例平均conc）
+batchesPerHour = 每实例当前请求率 × 3600 / B
+batchIntervalSec = B / 每实例当前请求率
+
+各层累计容量 C_cum ÷ U_hour = 该累计容量可保留的时间（秒）
+年龄CDF(保留时间) = 年龄≤该时间的已见block比例 × seenFraction
+层命中 = 年龄CDF(累计到该层) − 年龄CDF(累计到上一层)
+```
+
+命中后仍受各层读回耗时、读带宽、读回慢于重算、写带宽、活跃KV临时空间等约束；最终TTFT/SLA/并发/形态用新的分层命中反馈求解。请求换批周期、每小时批数、每请求/每小时唯一新前缀写入、各层保留时间显示在KV面板。
+
+**支持范围/限制**
+
+- Qwen trace的年龄分布能支撑分钟级/小时级缓存行为；不能支撑1天/1周精确年龄分布；
+- coding-agent长尾可参考CacheWise/FreeInference/Copilot统计，但当前模型不把请求间隔直接当作block年龄；
+- 持久化LFU仍按LRU/逐层近似；共享池按实例公平份额；
+- doc/sci无对应公开trace时回退旧容量覆盖并标注，不能伪装成经验profile；
+- 当前KV保存周期按“总容量 ÷ 每实例请求率 × 每请求唯一新前缀写入”显示（无年龄profile时退回每请求写入KV）。
 
 ## 计算口径
 

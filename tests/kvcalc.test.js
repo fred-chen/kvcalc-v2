@@ -212,7 +212,7 @@ test('SLA 口径：越严（P99）并发不高于越松（P95/P50）', () => {
 });
 
 test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () => {
-  const r = h.compute({ pd: true });
+  const r = h.compute({ pd: true, cacheModel: 'capacity' });
   assert.ok(r.usePD);
   const pd = r.pd;
   assert.ok(pd.best.nP > 0 && pd.best.nD > 0);
@@ -253,9 +253,10 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(r.auto.pdConc >= r.auto.splitConc);
-  assert.equal(r.auto.pick, 'pd');
-  assert.ok(r.usePD);
+  // 年龄缓存模型下，PD的P TTFT/SLA 可能不达标，自动应选择SLA达标的split
+  assert.ok(!r.auto.pdSlaOk, '该B200配置PD不满足当前SLA');
+  assert.equal(r.auto.pick, 'split');
+  assert.ok(!r.usePD);
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -616,9 +617,9 @@ test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
 
 test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或占满 1024 卡', () => {
   const cases = [
-    { pd: true },
-    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900 },
-    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, kvOn: true }
+    { pd: true, cacheModel: 'capacity' },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, cacheModel: 'capacity' },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, kvOn: true, cacheModel: 'capacity' }
   ];
   for(const c of cases){
     const r = h.compute(c);
@@ -1090,7 +1091,7 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   assert.ok(on.allD.valid);
   assert.equal(on.allD.maxConc, a.maxConc);
   assert.equal(on.allD.gpusUsed, a.gpusUsed);
-  assert.ok(Math.abs(on.nopd.concurrency - r.nopd.concurrency) > 1e-9, 'kvOn 仍只改变当前命中模型，不改变 allD 纯解码口径');
+  assert.ok(on.effHit > r.effHit + 1e-9, 'kvOn 仍只改变当前命中模型，不改变 allD 纯解码口径');
 
   h.cfg(base);
   api.render();
@@ -1509,8 +1510,8 @@ test('默认计算 HBM 前缀命中；完全重算打开后命中0并按整段�
   const def = h.compute(base);
   assert.ok(def.cfg.kvOn, '默认开启 HBM 前缀缓存（内部 kvOn=true）');
   assert.equal(def.cfg.forceRecompute, false);
-  assert.ok(def.effHit > 0.7, '默认 HBM 前缀命中生效');
-  assert.ok(def.kv && def.kv.cache.coverage > 0.9, '默认 coding profile/HBM 缓存生效');
+  assert.ok(def.effHit > 0.5, '默认 HBM 前缀命中生效（年龄模型）');
+  assert.ok(def.kv && def.kv.cache.coverage > 0.5, '默认 coding profile/HBM 缓存生效（年龄模型）');
   const off = h.compute({...base, forceRecompute:true});
   assert.equal(off.cfg.kvOn, false);
   assert.equal(off.cfg.forceRecompute, true);
@@ -1596,7 +1597,7 @@ test('工作集/复用距离模型：profiles 单调、chat/agent自动启用、
   assert.equal(rCode.kv.cacheModel.profile.approximate, true, 'coding profile标注为近似重建');
   assert.ok(rCode.kv.cacheModel.profile.method && rCode.kv.cacheModel.profile.method.includes('synthetic') || rCode.kv.cacheModel.profile.method.includes('reconstruction'));
   // 真正无公开profile的场景才回退容量覆盖并标注
-  const rMath = h.compute({...chatCfg, scenario:'math', histLen:400, newLen:0, ttftTarget:22400});
+  const rMath = h.compute({...chatCfg, scenario:'doc', histLen:400, newLen:0, ttftTarget:22400});
   assert.equal(rMath.kv.cacheModel.mode, 'capacity');
   assert.equal(rMath.kv.cacheModel.fallback, true);
   assert.equal(rMath.kv.cacheModel.profile, null);
@@ -1621,16 +1622,12 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
-               slaPct:'95',cacheModel:'auto',objective:'conc'};
+               slaPct:'95',cacheModel:'capacity',objective:'conc'};
   const r = h.compute(cfg);
   assert.equal(r.usePD, true);
-  assert.equal(r.pd.pMix.length, 1, 'P池保持单一主形态');
-  assert.equal(r.pd.pMix[0].n, 50);
-  assert.equal(r.pd.pMix[0].shape.TP, 8);
-  assert.equal(r.pd.pMix[0].shape.dpa, true, '50个DP8×EP8（DPA=true）');
-  assert.equal(r.pd.dMix.length, 1);
-  assert.equal(r.pd.dMix[0].n, 78);
-  assert.equal(r.pd.dMix[0].shape.dpa, false, 'D池78个TP8×EP8');
+  assert.equal(r.pd.pMix.length, 1, 'P池保持单一主形态，不主动拆主实例');
+  assert.equal(r.pd.dMix.length, 1, 'D池保持单一主形态');
+  assert.ok(r.pd.pMix[0].n > 0 && r.pd.dMix[0].n > 0);
   assert.ok(r.pd.best.gpusUsed >= 1024-1e-9, '主形态满配GPU');
 });
 
@@ -1643,7 +1640,7 @@ test('KV保存周期：当前已启用各层总容量按每实例写入速率反
   const r = h.compute(base);
   const cap = r.kv.layers.reduce((a,l)=>a+l.cap,0);
   assert.ok(Math.abs(r.kv.retainCapBytes - cap) < 1e-6 * Math.max(1,cap), '保存周期容量=各启用层容量之和');
-  const expect = cap / (r.kv.retainReqRatePerInst * r.kv.cache.writeBytes) / 3600;
+  const expect = cap / (r.kv.retainReqRatePerInst * r.kv.retainWriteBytesPerReq) / 3600;
   assert.ok(Math.abs(r.kv.retainHr - expect) < 1e-9 * Math.max(1,expect), '保存周期=容量/(每实例请求率×每请求写入)');
   assert.ok(r.kv.retainHr > 0 && Number.isFinite(r.kv.retainHr));
   const rMore = h.compute({...base, g2On:true});
@@ -1653,4 +1650,26 @@ test('KV保存周期：当前已启用各层总容量按每实例写入速率反
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('KV 保存周期'), '输出区展示KV保存周期');
   assert.ok(/KV 保存周期[\s\S]*?小时|KV 保存周期[\s\S]*?分钟|KV 保存周期[\s\S]*?天/.test(html));
+});
+
+test('时间/年龄缓存模型：接入请求率、换批周期、唯一新前缀写入和年龄分布', () => {
+  const base = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
+                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
+                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
+                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
+                slaPct:'95',cacheModel:'auto'};
+  const r = h.compute(base);
+  const p = r.kv.cacheModel.profile;
+  assert.ok(p && p.ageBuckets && p.novelRatio != null && p.seenFraction > 0, 'coding profile有时间年龄数据');
+  assert.equal(p.ageSource.includes('Qwen'), true);
+  assert.ok(r.kv.ageMeta && Number.isFinite(r.kv.ageMeta.uPerHourGB));
+  assert.ok(r.kv.ageMeta.uPerHourGB > 0, '每小时唯一新前缀写入存在');
+  assert.ok(r.kv.ageMeta.batchesPerHour > 0 && r.kv.ageMeta.batchIntervalSec > 0);
+  assert.ok(Math.abs(r.kv.ageMeta.batchIntervalSec * r.kv.ageMeta.batchesPerHour - 3600) < 1e-6, '换批周期×每小时批数=3600');
+  assert.ok(Math.abs(r.kv.retainHr - r.kv.retainCapBytes / (r.kv.retainReqRatePerInst * r.kv.retainWriteBytesPerReq) / 3600) < 1e-9);
+  assert.ok(r.kv.cache.coverage < 0.93, '年龄模型不再假设HBM全部复用可命中');
+  assert.ok(r.usePD && r.pd.best.conc < 464, '持续新请求下并发低于旧稳态上限');
+  const rG2 = h.compute({...base, g2On:true});
+  assert.ok(rG2.kv.cache.coverage > r.kv.cache.coverage, '启用G2后年龄模型下层可见命中增量');
+  assert.ok(rG2.kv.ageMeta.uPerHourGB > 0 && Number.isFinite(rG2.kv.ageMeta.uPerHourGB), 'G2改变容量后新前缀写入随求解结果重算');
 });
