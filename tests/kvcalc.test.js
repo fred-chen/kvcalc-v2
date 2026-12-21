@@ -279,7 +279,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 });
 
 
-test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前缀占比；KV A/B 与求解器一致', () => {
+test('KV 开关控制历史前缀命中：关闭命中0；开启按峰值窗口容量比例r与统一层分布计算实际命中', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80
@@ -291,17 +291,22 @@ test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前
   const share = off.cfg.histLen / off.cfg.inLen;
   assert.equal(off.effHit, 0, '关闭 KV 时不能假设历史前缀命中');
   assert.ok(Math.abs(on.effHit - share) < 1e-12, '开启 KV 后历史前缀全部命中');
-  assert.ok(Math.abs(onHbm.effHit - share) < 1e-12, '仅 HBM（无下层）也属于开启 KV 命中');
+  assert.ok(onHbm.effHit < share, '仅HBM容量远小于峰值窗口理想池，实际命中低于上限');
+  assert.ok(Math.abs(onHbm.kv.cache.coverage - onHbm.kv.cache.unifiedPeakRatio) < 1e-5,
+    '历史前缀覆盖率=当前总池容量/峰值窗口理想容量r（统一分布）');
+  assert.ok(Math.abs(onHbm.effHit - share * onHbm.kv.cache.coverage) < 1e-9,
+    '实际命中=历史前缀占比×容量比例覆盖率');
+  assert.ok(onHbm.peakModel && onHbm.peakModel.CfullCluster > 0);
   assert.ok(onHbm.kv.base.conc < onHbm.kv.withKV.conc, 'A/B 基准（关闭 KV）命中0，低于开启后命中');
   assert.ok(Math.abs(onHbm.kv.withKV.conc - onHbm.nopd.concurrency) < 1e-6, '开启后命中口径与求解一致');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
   assert.ok(on.kv.penaltyMs > 0, 'HBM 命中也有读回耗时，计入 TTFT');
   assert.equal(on.kv.recomputeMs, 0, '历史前缀全部覆盖时不需要重算');
   assert.equal(on.kv.effHit, share);
-  assert.equal(on.kv.dataStill, 1, 'dataStill 为历史前缀覆盖率');
+  assert.equal(on.kv.dataStill, on.kv.cache.coverage, 'dataStill 为历史前缀覆盖率');
   assert.equal(on.kv.cdf, 1, '覆盖率为 1');
-  assert.equal(on.kv.effHit, share);
-  assert.equal(on.kv.hbmEffHit, share, 'HBM容量足够覆盖当前批时，下层不改变命中分布');
+  assert.ok(on.kv.hbmEffHit < share, '请求前缀KV在总池统一分布，HBM只按容量份额承担命中');
+  assert.ok(onHbm.kv.recomputeMs > 0, 'HBM容量不足时必须重算未命中的历史前缀');
   assert.ok(on.kv.tiers.length > 0);
   assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
   assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
@@ -359,32 +364,31 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP16×EP16', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：现实峰值容量命中下推荐纯 TP32×PP3×EP32', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16', kvOn: true });
   assert.ok(!r.error);
-  // 历史前缀不再按缓存容量折减，DPA 的前缀容量优势消失；纯 TP16 以吞吐/内存优势获胜。
-  assert.equal(r.shape.TP, 16);
-  assert.equal(r.shape.PP, 1);
+  // 峰值窗口理想容量下HBM命中比例低，形态近似完全重算，纯TP32×PP3以吞吐/内存获胜。
+  assert.equal(r.shape.TP, 32);
+  assert.equal(r.shape.PP, 3);
   assert.equal(r.shape.dpa, false);
-  assert.equal(r.shape.epDeg, 16);
+  assert.equal(r.shape.epDeg, 32);
   assert.ok(Math.abs(r.wFootprint / 1e12 - 1.50666) < 0.01, `foot ${r.wFootprint / 1e12}`);
-  assert.ok(r.perGPUMem > 95e9 && r.perGPUMem < 112e9);
-  assert.equal(r.nopd.nInst, 64);
+  assert.ok(r.perGPUMem > 12e9 && r.perGPUMem < 25e9);
+  assert.equal(r.nopd.nInst, 10);
   // DPA 权重真复制的回归仍在 GLM 8×H200 测试中单独覆盖。
 });
 
 
-test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态/供给', () => {
+test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并发', () => {
   h.cfg({ kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('128 节点'));
-  assert.ok(html.includes('128 × 1'));
-  assert.ok(html.includes('DP8 × EP8'));
+  assert.ok(html.includes('TP4 × PP3 × EP4'));
+  assert.ok(html.includes('131 并发'));
 
   h.cfg({ pd: true, kvOn: true });
   h.document.getElementById('slaPct').value = '95';
@@ -392,8 +396,8 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('9 × 32卡'));
-  assert.ok(html.includes('122 × 6卡'));
+  assert.ok(html.includes('23 × 32卡'));
+  assert.ok(html.includes('48 × 6卡'));
   assert.ok(html.includes('DP32 × EP32'));
   assert.ok(html.includes('DP2 × PP3 × EP2'));
   assert.ok(html.includes('8.65 s/请求'));
@@ -533,7 +537,7 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   assert.equal(t.capGB, 1024 * 128);
 });
 
-test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命中；prefill/decode 总吞吐随并发上升后有界饱和', () => {
+test('KV 开关：关闭时命中0且全量重算；开启按峰值容量比例命中；prefill/decode 吞吐随并发上升后有界饱和', () => {
   const shotBase = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
@@ -547,10 +551,12 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   const shot = h.compute(Object.assign({}, shotBase, { kvOn: true }));
   assert.ok(!shot.error);
   assert.equal(shot.cfg.hitRate, 100);
-  assert.ok(shot.effHit > 0.9999, '开启 KV 且历史前缀输入 256K/新增≈0 → 全部命中');
-  assert.ok(shot.nopd.ttftMean < 1000, '开启 KV 后不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
-  assert.ok(shot.prefillTok < 5, '历史前缀全部覆盖后只剩约 1 token 级新增，预填充接近 0');
-  assert.ok(shotOff.perf.rho > shot.perf.rho + 0.2, '关闭 KV 时 decode 的 prefill 插空也按全部输入计，不能只按 newLen');
+  assert.ok(shot.effHit > 0 && shot.effHit < 0.01,
+    '单节点HBM容量远小于峰值窗口理想池，实际命中远低于85%');
+  assert.ok(Math.abs(shot.kv.cache.coverage - shot.kv.cache.unifiedPeakRatio) < 1e-6,
+    '历史覆盖率=当前容量/峰值窗口理想容量');
+  assert.ok(shot.prefillTok > 9000, 'HBM容量不足时仍要重算绝大部分历史前缀');
+  assert.ok(shotOff.perf.rho > shot.perf.rho, '关闭 KV 时 decode 的 prefill 插空按全部输入计，高于少量命中');
 
   const base = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
@@ -561,7 +567,8 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   for(const r of vals) assert.ok(!r.error, r.error || '');
   const share = 47600 / 56000;
   assert.ok(vals.every(r => r.effHit <= share + 1e-12), '总输入命中不超过历史前缀占比');
-  assert.ok(Math.abs(vals[0].effHit - share) < 1e-12, 'B=1 时 HBM 足够覆盖全部历史前缀');
+  assert.ok(vals.every(r => Math.abs(r.kv.cache.coverage - r.kv.cache.unifiedPeakRatio) < 1e-5),
+    '每档实际覆盖率=当前池/峰值窗口理想池容量比例（统一分布）');
   assert.ok(vals[4].effHit < vals[0].effHit, '并发提高会挤占 HBM 前缀余量，命中率不再恒定');
   // B=1→2→4：prefill 聚合、decode 聚合及集群总吞吐都严格上升（实测有限并发增益）。
   for(const i of [1,2]){
@@ -641,16 +648,19 @@ test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依�
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
   const share = r.cfg.histLen / r.cfg.inLen;
-  assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '默认 P 池 HBM 足够覆盖历史前缀');
-  assert.equal(r.kv.hbmEffHit, r.kv.effHit, 'HBM足够覆盖当前批时下层不承担命中');
+  assert.ok(r.kv.effHit < share, '峰值窗口容量下实际命中低于85%上限');
+  assert.ok(Math.abs(r.kv.cache.coverage - r.kv.cache.unifiedPeakRatio) < 1e-5,
+    '覆盖率=当前总池/峰值理想池容量比例');
+  assert.ok(Math.abs(r.kv.effHit - share * r.kv.cache.coverage) < 1e-9);
+  assert.ok(r.kv.hbmEffHit < r.kv.effHit, '前缀KV在总池统一分布，HBM只按容量份额承担命中');
   assert.ok(r.kv.penaltyMs > 0, '命中层读回耗时计入 TTFT');
   assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
   // 添油顺序：HBM足够时下层不参与命中；只有容量不足才由G2→G2.5→G4承接。
   const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
   assert.ok(shared, '四层模型应保留共享层容量/带宽');
   const persistent = r.pd.pCache.layers.find(l => l.name.includes('持久化'));
-  assert.equal(shared.cover || 0, 0, 'HBM已覆盖当前批时共享层不承担命中');
-  assert.equal(persistent.cover || 0, 0, 'HBM已覆盖当前批时持久化层不承担命中');
+  assert.ok(shared.cover > 0, '共享层按容量份额承担命中');
+  assert.ok(persistent.cover > 0.3, '持久化层按容量份额承担主要命中');
   assert.equal(r.kv.mode, 'PD P 前缀缓存');
 });
 
@@ -662,7 +672,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('添油缓存口径'));
+  assert.ok(html.includes('现实峰值容量口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
@@ -1122,13 +1132,13 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     assert.equal(h.cfg(base).objective, 'throughput');
     const t = h.compute(base);
     assert.ok(!t.error && t.nopd.slaOk);
-    // 同一组 SLA 达标形态下，并发优先选 TP2×PP1 两实例；吞吐优先选 TP4×PP1。
-    assert.equal(c.shape.TP, 2);
+    // 现实峰值容量下HBM命中低；两目标均选 TP4×PP1，但吞吐优先真实取得更高计算吞吐。
+    assert.equal(c.shape.TP, 4);
     assert.equal(c.shape.PP, 1);
     assert.equal(t.shape.TP, 4);
     assert.equal(t.shape.PP, 1);
     assert.ok(t.computeTok > c.computeTok, `吞吐 ${t.computeTok} > ${c.computeTok}`);
-    assert.ok(t.nopd.concurrency < c.nopd.concurrency, '吞吐优先方案的并发可低于并发优先方案');
+    assert.ok(Math.abs(t.nopd.concurrency - c.nopd.concurrency) < 0.02);
     // 输出区有单选按钮，且当前选择显示为“按吞吐Token数最高”
     h.cfg(base);
     h.document.getElementById('slaPct').value = '95';
@@ -1516,8 +1526,11 @@ test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并
   assert.ok(def.cfg.kvOn, '勾选G1开启 HBM 前缀缓存（内部 kvOn=true）');
   assert.ok(def.cfg.g1On);
   assert.equal(def.cfg.forceRecompute, false);
-  assert.ok(def.effHit > 0.5, '默认 HBM 前缀命中生效（年龄模型）');
-  assert.ok(def.kv && def.kv.cache.coverage > 0.5, '默认HBM容量覆盖缓存生效');
+  assert.ok(def.effHit > 0 && def.effHit < def.kv.histShare,
+    '现实峰值容量下HBM命中生效但低于85%上限');
+  assert.ok(def.kv && def.kv.cache.coverage > 0 && def.kv.cache.coverage < 1);
+  assert.ok(Math.abs(def.kv.cache.coverage - def.kv.cache.unifiedPeakRatio) < 1e-5);
+  assert.ok(def.peakModel && def.peakModel.CfullCluster > 0);
   const off = h.compute({...base, g1On:false});
   assert.equal(off.cfg.g1On, false);
   assert.equal(off.cfg.kvOn, false);
@@ -1525,7 +1538,8 @@ test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并
   assert.equal(off.effHit, 0, '完全重算命中=0');
   assert.equal(off.kv.tiers.length, 0, '完全重算不启用分层缓存');
   assert.equal(off.kv.cache.layers.length, 0);
-  assert.ok(off.nopd.concurrency < def.nopd.concurrency * 0.6, '完全重算后推荐并发显著下降（全输入重算）');
+  assert.ok(off.nopd.concurrency >= def.nopd.concurrency * 0.99,
+    'HBM远小于峰值理想池时实际命中低，完全重算与HBM开启的SLA并发几乎相同');
 });
 
 test('负载输入：仅自定义场景可编辑，切自定义保留前一场景数值；TTFT目标随前缀自动估算，手输覆盖', () => {
@@ -1582,7 +1596,7 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
 
 
 
-test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并自动选PD', () => {
+test('现实HBM容量命中低：与完全重算SLA并发几乎相同，但有效命中仍低于85%', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
@@ -1592,14 +1606,17 @@ test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并
   const rc = h.compute({...base, forceRecompute:true});
   assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
   assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
-  assert.ok(hbm.pd.best.conc > rc.pd.best.conc, '有HBM缓存时并发不应低于完全重算');
-  assert.ok(hbm.pd.best.rate > rc.pd.best.rate, '有HBM缓存时请求率更高');
-  assert.ok(hbm.decodeTok > rc.decodeTok, '有HBM缓存时decode输出吞吐更高');
+  assert.ok(hbm.pd.best.conc >= rc.pd.best.conc * 0.99,
+    '现实HBM命中低，并发与完全重算几乎相同（允许读回开销略低）');
+  assert.ok(Math.abs(hbm.pd.best.rate - rc.pd.best.rate) / rc.pd.best.rate < 0.01);
+  assert.ok(Math.abs(hbm.decodeTok - rc.decodeTok) / rc.decodeTok < 0.01);
+  assert.ok(hbm.effHit > 0 && hbm.effHit < hbm.kv.histShare,
+    'HBM容量远小于峰值窗口理想池，实际命中低于85%');
   // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
   assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
 });
 
-test('添油算法：缓存只存历史前缀，缓存条数=容量/历史KV，批B中命中min(B,N_cache)', () => {
+test('现实峰值容量模型：历史前缀统一分布，实际覆盖率=当前池/峰值理想池，命中=历史占比×覆盖率', () => {
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:2000000, newLen:1, outLen:700,
@@ -1610,13 +1627,16 @@ test('添油算法：缓存只存历史前缀，缓存条数=容量/历史KV，�
   const histBytes = r.cfg.histLen * r.kvTok;
   const capSum = c.layers.reduce((a,l) => a + Math.max(0,l.cap || 0), 0);
   assert.ok(Math.abs(c.cacheEntries - capSum / histBytes) < 1e-9,
-    'cacheEntries=Σ层容量/(histLen×kvTok)，只缓存历史前缀');
-  assert.ok(c.cacheEntries < r.nopd.bRes, '容量不足时缓存条目数小于批B');
-  assert.ok(Math.abs(c.cachedRequests - Math.min(r.nopd.bRes, c.cacheEntries)) < 1e-9);
-  assert.ok(Math.abs(c.coverage - Math.min(r.nopd.bRes, c.cacheEntries) / r.nopd.bRes) < 1e-5,
-    '历史覆盖率=可缓存请求条数/B（再受层带宽/慢层约束）');
-  assert.ok(Math.abs(r.effHit - c.histShare * c.coverage) < 1e-9);
+    'cacheEntries=Σ层容量/(histLen×kvTok)，只缓存完整历史前缀');
+  const pm = r.peakModel;
+  assert.ok(pm && pm.CfullCluster > 0 && pm.idealRate > 0 && pm.peakWindowHours > 0);
+  const rExpect = Math.min(1, pm.actualCpoolCluster / pm.CfullCluster);
+  assert.ok(Math.abs(c.unifiedPeakRatio - rExpect) < 1e-5,
+    '当前总池/峰值窗口理想容量=统一分布覆盖率r');
+  assert.ok(Math.abs(c.coverage - c.unifiedPeakRatio) < 1e-5, '读回可行时覆盖率=r');
+  assert.ok(Math.abs(r.effHit - c.histShare * c.coverage) < 1e-9, '实际总输入命中=历史占比×覆盖率');
   assert.ok(r.kv.cacheEntries > 0 && r.kv.cachedRequests > 0);
+  assert.ok(r.effHit < r.kv.histShare, '单节点HBM容量远低于峰值理想容量，命中<85%');
   // G1不勾选：完全重算，cacheEntries=0
   const off = h.compute({...base, kvOn:false});
   assert.equal(off.effHit, 0);
