@@ -88,6 +88,15 @@
   .help-body{margin-top:8px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
     background:#f8fafc;font-size:11.5px;color:#5b6678;line-height:1.55}
   .help-body[hidden]{display:none}
+  .kv-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;
+    margin:14px 16px 12px}
+  .kv-kpi{background:linear-gradient(180deg,#edf3ff,#f8fbff);border:1.5px solid var(--brand);
+    border-radius:12px;padding:11px 14px;display:flex;flex-direction:column;gap:4px;min-width:0}
+  .kv-kpi .cap{font-size:12px;font-weight:700;color:var(--ink);line-height:1.35}
+  .kv-kpi .num{font-family:var(--mono);font-size:28px;font-weight:800;line-height:1.05;color:var(--brand);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kv-kpi .num .u{font-size:12px;font-weight:600;margin-left:3px;color:var(--dim)}
+  .kv-kpi .sub{font-size:11px;color:var(--dim);line-height:1.4}
   .sw{display:inline-flex;align-items:center;gap:7px;cursor:pointer;margin-left:auto}
   .sw input{position:absolute;opacity:0;width:0;height:0}
   .sw-track{width:38px;height:21px;border-radius:11px;background:#c5d0de;position:relative;
@@ -255,7 +264,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.46 · 2026-12</span>
+    <span class="badge" id="ver">v2.47 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3425,6 +3434,15 @@ function renderKV(r, cfg){
       <span class="pill">本批缓存覆盖 ≈${fmt(k.cachedRequests || 0, 1)} 条</span>
       <span class="pill">最近历史保留≈${cacheTimeText}</span>
       <button class="help-btn" type="button" data-help="kvOutputHelp" aria-label="KV缓存口径说明" aria-expanded="false" title="说明">?</button>
+    </div>
+    <div class="kv-kpi-grid">
+      ${r.usePD
+        ? `<div class="kv-kpi"><div class="cap">P 前缀槽位（总）</div><div class="num">${fmt(k.hbmPrefixSlots, 0)}<span class="u">条</span></div><div class="sub">P 池共享历史前缀缓存槽位</div></div>`
+        : `<div class="kv-kpi"><div class="cap">SLA并发</div><div class="num">${fmt(k.withKV.conc, 0)}<span class="u">条</span></div><div class="sub">完全重算 ${fmt(k.base.conc, 0)} → 启用KV ${fmt(k.withKV.conc, 0)}</div></div>`}
+      <div class="kv-kpi"><div class="cap">历史前缀覆盖</div><div class="num">${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">当前总池容量 / 1小时工作集理想池</div></div>
+      <div class="kv-kpi"><div class="cap">总输入命中</div><div class="num">${fmt((k.effHit || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">历史前缀占比 × 有效覆盖率</div></div>
+      ${k.g4OnlyGB > 0 ? `<div class="kv-kpi"><div class="cap">SSD 寿命</div><div class="num">${lifeText}</div><div class="sub">${lifeBad ? "低于目标" : "满足目标"} ${cfg.lifeYr} 年 · 持久化 write-through</div></div>` : ""}
+      <div class="kv-kpi"><div class="cap">最近KV可保留</div><div class="num">${kvRetainText(r)}</div><div class="sub">按当前请求到达率折算</div></div>
     </div>
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>层级</th><th class="num">可用容量<br><span style="font-weight:400">每实例份额</span></th><th class="num">总容量<br><span style="font-weight:400">集群</span></th><th class="num">命中覆盖</th>

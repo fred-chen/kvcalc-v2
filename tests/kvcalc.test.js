@@ -1598,3 +1598,15 @@ test('输出区繁复说明默认收起为问号按钮，点击才展开', () =>
   }
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖率、命中率、SSD寿命、最近KV保留', () => {
+  h.cfg({g1On:true,g2On:true,g25On:true,g4On:true});
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('kv-kpi-grid'));
+  for(const label of ['历史前缀覆盖','总输入命中','SSD 寿命','最近KV可保留']){
+    assert.ok(html.includes(label), `卡片包含 ${label}`);
+  }
+  assert.ok(html.includes('P 前缀槽位（总）') || html.includes('SLA并发'));
+});
