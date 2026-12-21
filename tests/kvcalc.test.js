@@ -240,22 +240,22 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
 });
 
 test('自动模式：先看 SLA，再在达标形态中取并发更大者', () => {
-  // 页面默认工况：H200 / GLM-5.3 / BF16，当前统一KV池模型下 split 并发更高
+  // 页面默认工况：H200 / GLM-5.3 / BF16，PD 并发更高
   let r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8',
                       ttftTarget: 1680, nvBW: 900, pdMode: 'auto' });
   assert.ok(!r.error);
   assert.equal(r.autoMode, true);
-  assert.ok(!r.usePD, 'split 并发更高时应自动选 split');
-  assert.ok(r.nopd.concurrency > r.auto.pdConc);
-  assert.equal(r.auto.pick, 'split');
+  assert.ok(r.usePD, 'PD 并发更高时应自动选 PD');
+  assert.ok(r.pd.best.conc > r.nopd.concurrency);
+  assert.equal(r.auto.pick, 'pd');
 
   // B200 FP8、2240ms：随 chunk 流水与 DPA 权重占用修正，PD 的并发现在更高
   r = h.compute({ gpu: 'b200', wq: 'fp8', kq: 'fp8',
                   ttftTarget: 2240, nvBW: 1800, pdMode: 'auto' });
   assert.ok(!r.error);
   assert.ok(r.auto.pdSlaOk, '该B200配置经P最终SLA保守下调后PD达标');
-  assert.equal(r.auto.pick, 'split');
-  assert.ok(!r.usePD);
+  assert.equal(r.auto.pick, 'pd');
+  assert.ok(r.usePD);
 
   // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
@@ -279,7 +279,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 });
 
 
-test('KV 开关控制历史前缀命中：关闭命中0，开启按容量分数命中；KV A/B 与求解器一致', () => {
+test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前缀占比；KV A/B 与求解器一致', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
     ttftTarget: 40000, tpsTarget: 80
@@ -291,24 +291,16 @@ test('KV 开关控制历史前缀命中：关闭命中0，开启按容量分数�
   const share = off.cfg.histLen / off.cfg.inLen;
   assert.equal(off.effHit, 0, '关闭 KV 时不能假设历史前缀命中');
   assert.ok(Math.abs(on.effHit - share) < 1e-12, '开启 KV 后历史前缀全部命中');
-  assert.ok(onHbm.effHit < share, '仅 HBM 容量不足以覆盖工作集，命中低于上限');
-  const uh = onHbm.kv.unifiedPool;
-  assert.ok(Math.abs(uh.r - Math.min(1, uh.Cunique / uh.CfullInst)) < 1e-9);
-  assert.ok(Math.abs(onHbm.kv.cache.coverage - uh.r) < 1e-6,
-    '读回不慢于重算时历史前缀覆盖率=容量分数r');
-  assert.ok(Math.abs(onHbm.effHit - share * uh.r) < 1e-9, '总输入命中=历史占比×容量分数');
+  assert.ok(Math.abs(onHbm.effHit - share) < 1e-12, '仅 HBM（无下层）也属于开启 KV 命中');
   assert.ok(onHbm.kv.base.conc < onHbm.kv.withKV.conc, 'A/B 基准（关闭 KV）命中0，低于开启后命中');
   assert.ok(Math.abs(onHbm.kv.withKV.conc - onHbm.nopd.concurrency) < 1e-6, '开启后命中口径与求解一致');
   assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
   assert.ok(on.kv.penaltyMs > 0, 'HBM 命中也有读回耗时，计入 TTFT');
-  assert.ok(on.kv.recomputeMs >= 0);
-  assert.ok(onHbm.kv.recomputeMs > 0, '容量不足时必须重算未命中的历史前缀');
+  assert.equal(on.kv.recomputeMs, 0, '历史前缀全部覆盖时不需要重算');
   assert.equal(on.kv.effHit, share);
-  assert.equal(on.kv.dataStill, on.kv.cache.coverage, 'dataStill 为历史前缀覆盖率');
+  assert.equal(on.kv.dataStill, 1, 'dataStill 为历史前缀覆盖率');
   assert.equal(on.kv.cdf, 1, '覆盖率为 1');
-  assert.ok(on.kv.hbmEffHit <= share);
-  assert.ok(Math.abs(onHbm.kv.hbmEffHit -
-    share * onHbm.kv.cache.layers.find(l => l.name === 'HBM').cover) < 1e-9);
+  assert.equal(on.kv.hbmEffHit, share);
   assert.ok(on.kv.tiers.length > 0);
   assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
   assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
@@ -366,18 +358,18 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP16×PP2×EP16', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP16×EP16', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16', kvOn: true });
   assert.ok(!r.error);
-  // 统一KV池下自动推荐纯TP16×PP2；权重每卡占用随PP切分下降。
+  // 历史前缀不再按缓存容量折减，DPA 的前缀容量优势消失；纯 TP16 以吞吐/内存优势获胜。
   assert.equal(r.shape.TP, 16);
-  assert.equal(r.shape.PP, 2);
+  assert.equal(r.shape.PP, 1);
   assert.equal(r.shape.dpa, false);
   assert.equal(r.shape.epDeg, 16);
   assert.ok(Math.abs(r.wFootprint / 1e12 - 1.50666) < 0.01, `foot ${r.wFootprint / 1e12}`);
-  assert.ok(r.perGPUMem > 45e9 && r.perGPUMem < 70e9);
-  assert.equal(r.nopd.nInst, 32);
+  assert.ok(r.perGPUMem > 95e9 && r.perGPUMem < 112e9);
+  assert.equal(r.nopd.nInst, 64);
   // DPA 权重真复制的回归仍在 GLM 8×H200 测试中单独覆盖。
 });
 
@@ -540,7 +532,7 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   assert.equal(t.capGB, 1024 * 128);
 });
 
-test('KV 开关：关闭时命中0且全量重算；开启后按容量分数命中；prefill/decode 吞吐随并发上升后有界饱和', () => {
+test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命中；prefill/decode 总吞吐随并发上升后有界饱和', () => {
   const shotBase = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
@@ -554,11 +546,10 @@ test('KV 开关：关闭时命中0且全量重算；开启后按容量分数命�
   const shot = h.compute(Object.assign({}, shotBase, { kvOn: true }));
   assert.ok(!shot.error);
   assert.equal(shot.cfg.hitRate, 100);
-  assert.ok(shot.effHit > 0 && shot.effHit < 0.001, '单节点HBM容量远小于小时工作集，仅少量命中');
-  assert.ok(Math.abs(shot.kv.cache.coverage - shot.kv.unifiedPool.r) < 1e-6,
-    '历史前缀覆盖率=容量分数');
-  assert.ok(shot.prefillTok > 9000, '容量不足时仍要重算绝大部分历史前缀');
-  assert.ok(shotOff.perf.rho > shot.perf.rho, '关闭 KV 时 decode 的 prefill 插空按全部输入计，高于少量命中');
+  assert.ok(shot.effHit > 0.9999, '开启 KV 且历史前缀输入 256K/新增≈0 → 全部命中');
+  assert.ok(shot.nopd.ttftMean < 1000, '开启 KV 后不再出现 75% 缓存折减造成的 6.3s 有效 TTFT');
+  assert.ok(shot.prefillTok < 5, '历史前缀全部覆盖后只剩约 1 token 级新增，预填充接近 0');
+  assert.ok(shotOff.perf.rho > shot.perf.rho + 0.2, '关闭 KV 时 decode 的 prefill 插空也按全部输入计，不能只按 newLen');
 
   const base = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
@@ -569,8 +560,7 @@ test('KV 开关：关闭时命中0且全量重算；开启后按容量分数命�
   for(const r of vals) assert.ok(!r.error, r.error || '');
   const share = 47600 / 56000;
   assert.ok(vals.every(r => r.effHit <= share + 1e-12), '总输入命中不超过历史前缀占比');
-  assert.ok(vals.every(r => Math.abs(r.kv.cache.coverage - r.kv.unifiedPool.r) < 1e-5),
-    '每档覆盖率均等于HBM容量分数');
+  assert.ok(Math.abs(vals[0].effHit - share) < 1e-12, 'B=1 时 HBM 足够覆盖全部历史前缀');
   assert.ok(vals[4].effHit < vals[0].effHit, '并发提高会挤占 HBM 前缀余量，命中率不再恒定');
   // B=1→2→4：prefill 聚合、decode 聚合及集群总吞吐都严格上升（实测有限并发增益）。
   for(const i of [1,2]){
@@ -640,29 +630,24 @@ test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或
     assert.equal(r.hbm.deployedGpus, r.pd.best.gpusUsed);
     assert.ok(r.pd.pMix.length + r.pd.dMix.length >= 2, '至少一种池出现混合形态');
     assert.ok(r.pd.pMix.every(x => x.n > 0) && r.pd.dMix.every(x => x.n > 0));
-    assert.ok(r.pd.dSlaOk, 'D池decode SLA达标；P TTFT作为软约束告警');
+    assert.ok(r.pd.pSlaOk && r.pd.dSlaOk);
   }
 });
 
-test('手动/自动选择 PD 时 KV 开关生效，持久化主副本与内存副本共同给出命中', () => {
+test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依赖下层介质', () => {
   const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true, g25On: true, g4On: true });
   assert.ok(r.usePD, '显式选择 PD 时应保留 PD 形态');
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
   const share = r.cfg.histLen / r.cfg.inLen;
   assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '默认 P 池 HBM 足够覆盖历史前缀');
-  // 持久化开启时唯一容量=持久化主副本容量；HBM/G2.5只是副本子集，不能等于总命中
-  assert.ok(r.kv.hbmEffHit < r.kv.effHit, '持久化开启后HBM只是快速副本子集');
-  assert.ok(Math.abs(r.kv.hbmEffHit - share * r.kv.cache.layers.find(l => l.name === 'HBM').cover) < 1e-9);
-  assert.ok(Math.abs(r.kv.effHit - share * r.kv.cache.coverage) < 1e-9);
+  assert.equal(r.kv.hbmEffHit, r.kv.effHit, 'HBM 全覆盖时与总命中一致');
   assert.ok(r.kv.penaltyMs > 0, '命中层读回耗时计入 TTFT');
   assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
-  // 复制架构下持久化是主副本/超集，可承担大部分冷KV命中。
+  // 四层模型仍报告所有已启用层；P 池默认 HBM 已覆盖时，下层覆盖为 0。
   const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
   assert.ok(shared, '四层模型应保留共享层容量/带宽');
-  const persistent = r.pd.pCache.layers.find(l => l.name.includes('持久化'));
-  assert.ok(persistent && persistent.cover > 0.9, '持久化主副本承担大量命中');
-  assert.ok(r.kv.unifiedPool.persistentOn && r.kv.unifiedPool.Cunique === r.kv.unifiedPool.Cpersistent);
+  assert.equal(shared.cover || 0, 0, 'HBM 已覆盖时共享层不承担命中');
   assert.equal(r.kv.mode, 'PD P 前缀缓存');
 });
 
@@ -674,7 +659,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('统一KV池口径'));
+  assert.ok(html.includes('容量覆盖口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
@@ -1134,13 +1119,13 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     assert.equal(h.cfg(base).objective, 'throughput');
     const t = h.compute(base);
     assert.ok(!t.error && t.nopd.slaOk);
-    // 统一KV池容量有限时两种目标均选 TP4×PP1；目标切换仍必须真实重算且SLA一致。
-    assert.equal(c.shape.TP, 4);
+    // 同一组 SLA 达标形态下，并发优先选 TP2×PP1 两实例；吞吐优先选 TP4×PP1。
+    assert.equal(c.shape.TP, 2);
     assert.equal(c.shape.PP, 1);
     assert.equal(t.shape.TP, 4);
     assert.equal(t.shape.PP, 1);
-    assert.ok(Math.abs(t.computeTok - c.computeTok) < 1e-6);
-    assert.ok(Math.abs(t.nopd.concurrency - c.nopd.concurrency) < 1e-6);
+    assert.ok(t.computeTok > c.computeTok, `吞吐 ${t.computeTok} > ${c.computeTok}`);
+    assert.ok(t.nopd.concurrency < c.nopd.concurrency, '吞吐优先方案的并发可低于并发优先方案');
     // 输出区有单选按钮，且当前选择显示为“按吞吐Token数最高”
     h.cfg(base);
     h.document.getElementById('slaPct').value = '95';
@@ -1287,20 +1272,17 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   assert.ok(Number.isFinite(mix.pd.pTtftMean) && Number.isFinite(mix.pd.pTtftQ));
 });
 
-test('复核修复：零带宽不静默变可用、持久化write-through写入量、输入净化、TP/PP控件、P95非P99', () => {
+test('复核修复：零带宽不静默变可用、SSD寿命只算持久层写入、输入净化、TP/PP控件、P95非P99', () => {
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:47600, newLen:8400, outLen:700,
                  ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95' };
-  // G4 开启：持久化是主副本，write-through承接新增生成KV（含重算历史前缀）
+  // G4 开启但容量小、写入落在 HBM 时不应把总 miss 写入算成 SSD 磨损
   const g4Hbm = h.compute({ ...base, g4On:true });
   const g4Layer = g4Hbm.kv.cache.layers.find(x => x.name.includes('持久化'));
   assert.ok(g4Layer);
-  assert.ok(g4Hbm.kv.writeGBPerDay > 0, '持久化主副本承接生成写入');
-  assert.ok(Number.isFinite(g4Hbm.kv.lifeYr));
-  assert.equal(g4Hbm.kv.writeThrough, true);
-  assert.ok(g4Hbm.kv.writeGBPerDay <= g4Hbm.kv.writeGBPerDayGenerated + 1e-9);
-  assert.ok(g4Layer.writeBytes > 0, '持久层作为write-through写入目的地');
+  assert.equal(g4Hbm.kv.writeGBPerDay, 0, 'HBM 承担写入时持久层写入为0');
+  assert.equal(g4Hbm.kv.lifeYr, Infinity);
   // 零带宽必须保持 0，不做 0.1/80 默认替换
   const z = h.compute({ ...base, g4On:true, g4Bw:0, nodeStoreBw:0, g2On:true, g2GB:1 });
   const zG4 = z.kv.cache.layers.find(x => x.name.includes('持久化'));
@@ -1575,11 +1557,11 @@ test('负载输入：仅自定义场景可编辑，切自定义保留前一场�
 });
 
 
-test('PD补位策略：满配主形态后不再主动拆主实例制造混形；S2000显式PD仍满配1024卡', () => {
+test('PD补位策略：满配主形态后不再主动拆主实例制造混形；截图式S2000应为50个DP8×EP8', () => {
   const cfg = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
-               tpsTarget:80,pdMode:'pd',kvOn:true,g2On:false,g25On:false,g4On:false,
+               tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
                slaPct:'95',objective:'conc'};
   const r = h.compute(cfg);
   assert.equal(r.usePD, true);
@@ -1591,7 +1573,7 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
 
 
 
-test('HBM缓存不应比完全重算差：统一池命中让split并发/请求率/decode吞吐高于完全重算', () => {
+test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并自动选PD', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
@@ -1599,123 +1581,11 @@ test('HBM缓存不应比完全重算差：统一池命中让split并发/请求�
                 slaPct:'95',objective:'conc'};
   const hbm = h.compute({...base, forceRecompute:false});
   const rc = h.compute({...base, forceRecompute:true});
-  assert.ok(!hbm.usePD && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式split SLA达标');
+  assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
   assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
-  const hbmRate = hbm.nopd.tInst * hbm.nopd.nInst / Math.max(1, hbm.cfg.inLen + hbm.cfg.outLen);
-  assert.ok(hbm.nopd.concurrency > rc.pd.best.conc, '有HBM缓存时并发不应低于完全重算');
-  assert.ok(hbmRate > rc.pd.best.rate, '有HBM缓存时请求率更高');
+  assert.ok(hbm.pd.best.conc > rc.pd.best.conc, '有HBM缓存时并发不应低于完全重算');
+  assert.ok(hbm.pd.best.rate > rc.pd.best.rate, '有HBM缓存时请求率更高');
   assert.ok(hbm.decodeTok > rc.decodeTok, '有HBM缓存时decode输出吞吐更高');
   // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
   assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
-});
-
-test('统一KV池工作集：Qwen峰值小时N_ref、全天/一周忙闲折算与每实例C_full', () => {
-  assert.equal(api.UNIFIED_NREF_HOURLY.chat, 24800);
-  assert.equal(api.UNIFIED_NREF_HOURLY.agent, 90700);
-  assert.equal(api.UNIFIED_NREF_HOURLY.math, 5300);
-  assert.equal(api.UNIFIED_NREF_HOURLY.coding, 22900);
-  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
-                 model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding', histLen:47600,
-                 newLen:8400, outLen:700, ttftTarget:100000, tpsTarget:80, pdMode:'split', kvOn:true };
-  const hour = h.compute({...base, workWindow:'hour'});
-  const day = h.compute({...base, workWindow:'day'});
-  const week = h.compute({...base, workWindow:'week'});
-  for(const [name, r] of [['hour',hour],['day',day],['week',week]]){
-    assert.ok(!r.error, `${name}: ${r.error || ''}`);
-    assert.ok(r.kv && r.kv.unifiedPool, `${name} unifiedPool`);
-    const u = r.kv.unifiedPool;
-    assert.equal(u.window, name);
-    assert.equal(u.nRefHour, 22900);
-    assert.ok(Math.abs(u.nRefDay - 22900 * 12.1) < 1e-6, '默认忙7h/100%、闲17h/30%→12.1满负荷小时');
-    assert.ok(Math.abs(u.nRefWeek - u.nRefDay * 7) < 1e-6);
-    assert.ok(Math.abs(u.nRefInst - u.nRefWindow / r.nopd.nInst) < 1e-6);
-    assert.ok(Math.abs(u.CfullInst - u.nRefInst * r.cfg.histLen * r.kvTok) < 1e-3);
-  }
-  assert.equal(hour.kv.unifiedPool.nRefWindow, 22900);
-  assert.ok(Math.abs(day.kv.unifiedPool.nRefWindow - 22900 * 12.1) < 1e-6);
-  assert.ok(Math.abs(week.kv.unifiedPool.nRefWindow - 22900 * 12.1 * 7) < 1e-6);
-  assert.ok(day.effHit < hour.effHit && week.effHit <= day.effHit,
-    '更长工作窗口容量分数更低，命中不高于小时窗口');
-  // 忙闲输入改变全天折算
-  const changed = h.compute({...base, workWindow:'day', busyFrom:8, busyTo:16, busyLoad:80, idleLoad:20});
-  assert.ok(Math.abs(changed.kv.unifiedPool.nRefDay - 22900 * (8*0.8 + 16*0.2)) < 1e-6,
-    '全天N_ref按忙闲时段负荷比例折算');
-});
-
-test('统一KV池命中：容量分数r=min(1,C_unique/C_full)，总命中=历史占比×有效覆盖率', () => {
-  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
-                 model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding', histLen:47600,
-                 newLen:8400, outLen:700, ttftTarget:100000, tpsTarget:80, pdMode:'split',
-                 kvOn:true, workWindow:'hour' };
-  const r = h.compute(base);
-  const u = r.kv.unifiedPool;
-  assert.ok(u.r > 0 && u.r < 1, '单节点HBM容量不足，容量分数<1');
-  assert.ok(Math.abs(u.r - Math.min(1, u.Cunique / u.CfullInst)) < 1e-9);
-  assert.ok(Math.abs(r.kv.cache.coverage - u.r) < 1e-5, '读回/带宽可行时覆盖率等于容量分数');
-  assert.ok(Math.abs(r.effHit - u.histShare * r.kv.cache.coverage) < 1e-9,
-    '总输入命中=历史前缀占比×覆盖率');
-  assert.ok(r.effHit < u.histShare, '容量不足时不能达到85%上限');
-  assert.ok(Math.abs(r.kv.recomputeHistTok - r.cfg.histLen * (1 - r.kv.cache.coverage)) < 1e-6);
-  assert.ok(Math.abs(r.kv.writeTok - (r.cfg.newLen + r.cfg.outLen + r.kv.recomputeHistTok)) < 1e-6,
-    '写入量=newLen+decode outLen+重算历史前缀');
-},);
-
-test('持久化主副本/内存副本：唯一容量不叠加、持久化可存更多、层命中守恒', () => {
-  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
-                 model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding', histLen:47600,
-                 newLen:8400, outLen:700, ttftTarget:100000, tpsTarget:80, pdMode:'split',
-                 kvOn:true, workWindow:'hour', g4On:true };
-  const r = h.compute(base);
-  const u = r.kv.unifiedPool;
-  assert.ok(u.persistentOn);
-  assert.ok(Math.abs(u.Cunique - u.Cpersistent) < 1e-3, '持久化开启：唯一容量=持久化主副本');
-  assert.ok(u.Cpersistent > u.Cmemory, '持久化容量可大于内存副本');
-  assert.ok(u.Cunique < u.Cpersistent + u.Cmemory + 1, '内存副本不再叠加唯一容量');
-  const layerCov = r.kv.cache.layers.reduce((a,l) => a + (l.cover || 0), 0);
-  assert.ok(Math.abs(layerCov - r.kv.cache.coverage) < 1e-9, '内存层+持久层命中比例之和=总覆盖率');
-  const persist = r.kv.cache.layers.find(l => l.name.includes('持久化'));
-  const hbm = r.kv.cache.layers.find(l => l.name === 'HBM');
-  assert.ok(persist && persist.cover > 0, '持久化主副本承担冷KV命中');
-  assert.ok(hbm && hbm.cover < r.kv.cache.coverage, 'HBM只是内存副本子集，不等于总命中');
-  assert.ok(r.kv.hbmEffHit < r.kv.effHit);
-  assert.ok(r.kv.cache.readBwShort === false || r.kv.cache.readBwShort === true);
-});
-
-test('写入量与SSD：write-through持久化主副本、每日忙闲折算、SSD寿命', () => {
-  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
-                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
-                 scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:100000,
-                 tpsTarget:80, pdMode:'split', kvOn:true, workWindow:'hour', g4On:true };
-  const r = h.compute(base);
-  const k = r.kv;
-  const cov = k.cache.coverage;
-  assert.ok(Math.abs(k.writeTok - (r.cfg.newLen + r.cfg.outLen + r.cfg.histLen*(1-cov))) < 1e-6,
-    '写入量包含重算历史前缀');
-  assert.ok(Math.abs(k.writeBytesPerReq - k.writeTok * r.kvTok) < 1e-6);
-  assert.equal(k.writeThrough, true, '持久化主副本write-through');
-  const expectedDaily = k.reqRateTotal * 86400 * k.writeBytesPerReq * r.busyIdle.weighted / 1e9;
-  assert.ok(Math.abs(k.writeGBPerDay - expectedDaily) < 1e-3, '每日写入按忙闲加权负荷折算');
-  const persist = k.cache.layers.find(l => l.name.includes('持久化'));
-  assert.ok(persist && persist.writeBytes > 0, '持久化层是生成KV写入目的地');
-  const tbw = k.g4OnlyGB * r.cfg.dwpd * 365 * api.CAL.ssdLifeYr;
-  assert.ok(Math.abs(k.lifeYr - tbw / k.writeGBPerDay / 365) < 1e-6, 'SSD寿命=TBW/(每日写入×365)');
-  // 持久化关闭：无SSD写入、无寿命
-  const noG4 = h.compute({...base, g4On:false});
-  assert.equal(noG4.kv.writeGBPerDay, 0);
-  assert.equal(noG4.kv.lifeYr, Infinity);
-  // 全天窗口容量不足时重算历史前缀写入更多
-  const day = h.compute({...base, workWindow:'day', g4On:false});
-  assert.ok(day.kv.recomputeHistTok > 0);
-  assert.ok(day.kv.writeTok > r.cfg.newLen + r.cfg.outLen);
-});
-
-test('无公开N_ref场景回退旧容量覆盖并标注，不伪装统一池', () => {
-  const r = h.compute({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900,
-                        rdmaBW:320, model:'glm53', wq:'fp8', kq:'fp8', scenario:'doc',
-                        histLen:45000, newLen:45000, outLen:900, ttftTarget:100000,
-                        tpsTarget:80, pdMode:'split', kvOn:true });
-  assert.ok(!r.error);
-  assert.equal(r.kv.unifiedPool, null, 'doc无公开N_ref，不套用统一池模型');
-  assert.ok(r.kv.cache && r.kv.cache.coverage >= 0);
-  assert.ok(r.kv.cache.layers.length > 0);
 });
