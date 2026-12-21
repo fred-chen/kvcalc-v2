@@ -360,18 +360,18 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 });
 
 
-test('H200 1024 GPU / GLM-5.3 BF16：现实峰值容量命中下推荐纯 TP32×PP3×EP32', () => {
+test('H200 1024 GPU / GLM-5.3 BF16：1小时工作集命中下推荐纯 TP32×PP1×EP32', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
                         nvBW: 900, wq: 'bf16', kvOn: true });
   assert.ok(!r.error);
-  // 峰值窗口理想容量下HBM命中比例低，形态近似完全重算，纯TP32×PP3以吞吐/内存获胜。
+  // 1小时工作集下HBM命中提高，纯TP32×PP1以吞吐/内存获胜。
   assert.equal(r.shape.TP, 32);
-  assert.equal(r.shape.PP, 3);
+  assert.equal(r.shape.PP, 1);
   assert.equal(r.shape.dpa, false);
   assert.equal(r.shape.epDeg, 32);
   assert.ok(Math.abs(r.wFootprint / 1e12 - 1.50666) < 0.01, `foot ${r.wFootprint / 1e12}`);
-  assert.ok(r.perGPUMem > 12e9 && r.perGPUMem < 25e9);
-  assert.equal(r.nopd.nInst, 10);
+  assert.ok(r.perGPUMem > 45e9 && r.perGPUMem < 55e9);
+  assert.equal(r.nopd.nInst, 32);
   // DPA 权重真复制的回归仍在 GLM 8×H200 测试中单独覆盖。
 });
 
@@ -383,8 +383,9 @@ test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('TP4 × PP3 × EP4'));
-  assert.ok(html.includes('131 并发'));
+  assert.ok(html.includes('64 × 2'));
+  assert.ok(html.includes('DP8 × PP2 × EP8'));
+  assert.ok(html.includes('166 并发'));
 
   h.cfg({ pd: true, kvOn: true });
   h.document.getElementById('slaPct').value = '95';
@@ -392,9 +393,9 @@ test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('23 × 32卡'));
-  assert.ok(html.includes('48 × 6卡'));
-  assert.ok(html.includes('DP32 × EP32'));
+  assert.ok(html.includes('11 × 64卡'));
+  assert.ok(html.includes('53 × 6卡'));
+  assert.ok(html.includes('DP32 × PP2 × EP32'));
   assert.ok(html.includes('DP2 × PP3 × EP2'));
   assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
@@ -509,7 +510,7 @@ test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依�
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
   const share = r.cfg.histLen / r.cfg.inLen;
-  assert.ok(r.kv.effHit < share, '峰值窗口容量下实际命中低于85%上限');
+  assert.ok(r.kv.effHit <= share + 1e-12, '实际命中不超过场景历史前缀上限');
   assert.ok(Math.abs(r.kv.cache.coverage - r.kv.cache.unifiedPeakRatio) < 1e-5,
     '覆盖率=当前总池/峰值理想池容量比例');
   assert.ok(Math.abs(r.kv.effHit - share * r.kv.cache.coverage) < 1e-9);
@@ -533,7 +534,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('现实峰值容量口径'));
+  assert.ok(html.includes('现实1小时工作集口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
@@ -1365,8 +1366,8 @@ test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并
   assert.equal(off.effHit, 0, '完全重算命中=0');
   assert.equal(off.kv.tiers.length, 0, '完全重算不启用分层缓存');
   assert.equal(off.kv.cache.layers.length, 0);
-  assert.ok(off.nopd.concurrency >= def.nopd.concurrency * 0.99,
-    'HBM远小于峰值理想池时实际命中低，完全重算与HBM开启的SLA并发几乎相同');
+  assert.ok(def.nopd.concurrency > off.nopd.concurrency,
+    '1小时工作集下HBM命中带来实际并发提升');
 });
 
 test('负载输入：仅自定义场景可编辑，切自定义保留前一场景数值；TTFT目标随前缀自动估算，手输覆盖', () => {
@@ -1423,7 +1424,7 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
 
 
 
-test('现实HBM容量命中低：与完全重算SLA并发几乎相同，但有效命中仍低于85%', () => {
+test('1小时工作集下HBM命中提高：并发/请求率/decode均高于完全重算', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
@@ -1433,12 +1434,11 @@ test('现实HBM容量命中低：与完全重算SLA并发几乎相同，但有�
   const rc = h.compute({...base, forceRecompute:true});
   assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
   assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
-  assert.ok(hbm.pd.best.conc >= rc.pd.best.conc * 0.99,
-    '现实HBM命中低，并发与完全重算几乎相同（允许读回开销略低）');
-  assert.ok(Math.abs(hbm.pd.best.rate - rc.pd.best.rate) / rc.pd.best.rate < 0.01);
-  assert.ok(Math.abs(hbm.decodeTok - rc.decodeTok) / rc.decodeTok < 0.01);
+  assert.ok(hbm.pd.best.conc > rc.pd.best.conc, '1小时工作集下HBM命中提高并发');
+  assert.ok(hbm.pd.best.rate > rc.pd.best.rate, '1小时工作集下HBM命中提高请求率');
+  assert.ok(hbm.decodeTok > rc.decodeTok, 'HBM命中提高decode输出吞吐');
   assert.ok(hbm.effHit > 0 && hbm.effHit < hbm.kv.histShare,
-    'HBM容量远小于峰值窗口理想池，实际命中低于85%');
+    'HBM仍小于1小时理想工作集，实际命中低于85%');
   // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
   assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
 });
@@ -1528,4 +1528,28 @@ test('界面：移除固定并发/模式对比；KV输出卡片在D-only下方�
   api.render();
   html = h.document.getElementById('out').innerHTML;
   assert.ok(!html.includes('KV 分层缓存'), 'G1不勾选时不显示KV输出卡片');
+});
+
+test('KV工作集窗口固定1小时：与忙时窗口解耦；页面底部说明参考Qwen trace复用结论', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', kvOn:true, slaPct:'95' };
+  const a = h.compute({...base, busyFrom:10, busyTo:17});
+  const b = h.compute({...base, busyFrom:10, busyTo:11});
+  assert.ok(a.peakModel && b.peakModel);
+  assert.equal(a.peakModel.peakWindowHours, 1);
+  assert.equal(a.peakModel.TpeakSec, 3600);
+  assert.equal(a.peakModel.fixedWorkingSet, true);
+  assert.ok(Math.abs(a.peakModel.CfullCluster - a.peakModel.idealRate * 3600 * a.cfg.histLen * a.kvTok) < 1e-6 * a.peakModel.CfullCluster);
+  assert.equal(a.peakModel.CfullCluster, b.peakModel.CfullCluster, '忙时窗口改变不应改变1小时工作集理想池');
+  assert.equal(a.kv.cache.coverage, b.kv.cache.coverage);
+  h.cfg(base);
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('大部分KV在1小时内能被复用'));
+  assert.ok(html.includes('Qwen-Bailian Anonymous Dataset'));
+  assert.ok(html.indexOf('qwen-bailian-usagetraces-anon') > html.indexOf('口径与实测校准'), 'trace说明位于页面底部');
+  assert.ok(!/undefined|NaN/.test(html));
 });
