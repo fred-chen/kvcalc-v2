@@ -239,7 +239,7 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   assert.equal(pd.best.gpusUsed + pd.best.gpusIdle, 1024);
 });
 
-test('自动模式：先看 SLA，再在达标形态中取并发更大者', () => {
+test('自动模式：默认PD优先；PD可部署时即便SLA未达也保留PD，仅PD装不下才回退', () => {
   // 页面默认工况：H200 / GLM-5.3 / BF16，PD 并发更高
   let r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8',
                       ttftTarget: 1680, nvBW: 900, pdMode: 'auto' });
@@ -257,14 +257,14 @@ test('自动模式：先看 SLA，再在达标形态中取并发更大者', () =
   assert.equal(r.auto.pick, 'pd');
   assert.ok(r.usePD);
 
-  // 数学短提示 + H200：PD 并发更高，但 TTFT 未达 16ms，不能盲选
+  // 数学短提示 + H200：PD 未达 TTFT SLA，但按“默认PD优先”仍保留PD并告警
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
                   nodes: 8, gpuPerNode: 8, nodesPerDomain: 32, nvBW: 900,
                   histLen: 40, newLen: 360, outLen: 4000,
                   ttftTarget: 16, tpsTarget: 80, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(!r.usePD, 'PD 未达 SLA 时，即使并发更高也不自动选 PD');
-  assert.equal(r.auto.pick, 'split');
+  assert.ok(r.usePD, 'PD可部署时默认保留PD，即使TTFT不达标');
+  assert.equal(r.auto.pick, 'pd');
   assert.equal(r.auto.pdSlaOk, false);
   assert.ok(r.auto.pdConc > r.auto.splitConc);
 });
@@ -300,7 +300,8 @@ test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前
   assert.equal(on.kv.effHit, share);
   assert.equal(on.kv.dataStill, 1, 'dataStill 为历史前缀覆盖率');
   assert.equal(on.kv.cdf, 1, '覆盖率为 1');
-  assert.equal(on.kv.hbmEffHit, share);
+  assert.equal(on.kv.effHit, share);
+  assert.equal(on.kv.hbmEffHit, share, 'HBM容量足够覆盖当前批时，下层不改变命中分布');
   assert.ok(on.kv.tiers.length > 0);
   assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
   assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
@@ -641,25 +642,27 @@ test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依�
   assert.ok(r.kv.tiers.length > 0);
   const share = r.cfg.histLen / r.cfg.inLen;
   assert.ok(Math.abs(r.kv.effHit - share) < 1e-12, '默认 P 池 HBM 足够覆盖历史前缀');
-  assert.equal(r.kv.hbmEffHit, r.kv.effHit, 'HBM 全覆盖时与总命中一致');
+  assert.equal(r.kv.hbmEffHit, r.kv.effHit, 'HBM足够覆盖当前批时下层不承担命中');
   assert.ok(r.kv.penaltyMs > 0, '命中层读回耗时计入 TTFT');
   assert.ok(r.pd.pCache && r.pd.pCache === r.kv.cache);
-  // 四层模型仍报告所有已启用层；P 池默认 HBM 已覆盖时，下层覆盖为 0。
+  // 添油顺序：HBM足够时下层不参与命中；只有容量不足才由G2→G2.5→G4承接。
   const shared = r.pd.pCache.layers.find(l => l.name.includes('G2.5') || l.name.includes('G4'));
   assert.ok(shared, '四层模型应保留共享层容量/带宽');
-  assert.equal(shared.cover || 0, 0, 'HBM 已覆盖时共享层不承担命中');
+  const persistent = r.pd.pCache.layers.find(l => l.name.includes('持久化'));
+  assert.equal(shared.cover || 0, 0, 'HBM已覆盖当前批时共享层不承担命中');
+  assert.equal(persistent.cover || 0, 0, 'HBM已覆盖当前批时持久化层不承担命中');
   assert.equal(r.kv.mode, 'PD P 前缀缓存');
 });
 
 test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径展示', () => {
-  h.cfg({ pd: true, kvOn: true });
+  h.cfg({ pd: true, kvOn: true, g4On: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('P 前缀槽位（总）'));
-  assert.ok(html.includes('容量覆盖口径'));
+  assert.ok(html.includes('添油缓存口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
@@ -1594,4 +1597,61 @@ test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并
   assert.ok(hbm.decodeTok > rc.decodeTok, '有HBM缓存时decode输出吞吐更高');
   // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
   assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
+});
+
+test('添油算法：缓存只存历史前缀，缓存条数=容量/历史KV，批B中命中min(B,N_cache)', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:2000000, newLen:1, outLen:700,
+                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true };
+  const r = h.compute(base);
+  assert.ok(!r.error, r.error || '');
+  const c = r.kv.cache;
+  const histBytes = r.cfg.histLen * r.kvTok;
+  const capSum = c.layers.reduce((a,l) => a + Math.max(0,l.cap || 0), 0);
+  assert.ok(Math.abs(c.cacheEntries - capSum / histBytes) < 1e-9,
+    'cacheEntries=Σ层容量/(histLen×kvTok)，只缓存历史前缀');
+  assert.ok(c.cacheEntries < r.nopd.bRes, '容量不足时缓存条目数小于批B');
+  assert.ok(Math.abs(c.cachedRequests - Math.min(r.nopd.bRes, c.cacheEntries)) < 1e-9);
+  assert.ok(Math.abs(c.coverage - Math.min(r.nopd.bRes, c.cacheEntries) / r.nopd.bRes) < 1e-5,
+    '历史覆盖率=可缓存请求条数/B（再受层带宽/慢层约束）');
+  assert.ok(Math.abs(r.effHit - c.histShare * c.coverage) < 1e-9);
+  assert.ok(r.kv.cacheEntries > 0 && r.kv.cachedRequests > 0);
+  // G1不勾选：完全重算，cacheEntries=0
+  const off = h.compute({...base, kvOn:false});
+  assert.equal(off.effHit, 0);
+  assert.equal(off.kv.cacheEntries, 0);
+  assert.equal(off.kv.cachedRequests, 0);
+});
+
+test('添油算法：HBM缓存容量增加可提高批内命中，下层按容量份额分配命中', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
+                 pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+                 scenario:'coding', histLen:2000000, newLen:1, outLen:700,
+                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true };
+  const hbm = h.compute(base);
+  const g25 = h.compute({...base, g25On:true, g25GB:1024});
+  assert.ok(g25.kv.cache.cacheEntries > hbm.kv.cache.cacheEntries, '加入G2.5容量后缓存条数增加');
+  assert.ok(g25.effHit >= hbm.effHit - 1e-9, '缓存容量增加不应降低有效命中');
+  assert.ok(g25.nopd.concurrency >= hbm.nopd.concurrency - 1e-9, '缓存容量增加不应降低SLA并发');
+  const layers = g25.kv.cache.layers;
+  const sumCover = layers.reduce((a,l) => a + (l.cover || 0), 0);
+  assert.ok(Math.abs(sumCover - g25.kv.cache.coverage) < 1e-9, '各层覆盖份额之和=历史覆盖率');
+  const g25Layer = layers.find(l => l.name.includes('G2.5'));
+  assert.ok(g25Layer && g25Layer.cover > 0, 'G2.5层按容量份额承担命中');
+});
+
+test('默认PD优先：PD可部署时即使SLA未达也保留PD；仅PD装不下才回退split', () => {
+  const mathAuto = h.compute({ gpu:'h200', model:'glm53', scenario:'math',
+    nodes:8, gpuPerNode:8, nodesPerDomain:32, nvBW:900, histLen:40, newLen:360,
+    outLen:4000, ttftTarget:16, tpsTarget:80, pdMode:'auto' });
+  assert.ok(mathAuto.usePD && mathAuto.auto.pick === 'pd' && !mathAuto.auto.pdSlaOk,
+    'PD可部署但SLA不达标时仍推荐PD并告警');
+
+  const tiny = h.compute({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1,
+    model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding', ttftTarget:2240,tpsTarget:80,
+    pdMode:'auto' });
+  assert.ok(!tiny.error && !tiny.auto.pdFeasible && tiny.auto.pick === 'split',
+    'GPU不足以同时组成P和D实例时回退一体化');
+  assert.ok(!tiny.usePD);
 });
