@@ -1285,17 +1285,21 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   assert.ok(Number.isFinite(mix.pd.pTtftMean) && Number.isFinite(mix.pd.pTtftQ));
 });
 
-test('复核修复：零带宽不静默变可用、SSD寿命只算持久层写入、输入净化、TP/PP控件、P95非P99', () => {
+test('复核修复：零带宽不可用、生成KV写入持久化与SSD寿命、输入净化、TP/PP控件、P95非P99', () => {
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:47600, newLen:8400, outLen:700,
                  ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95' };
-  // G4 开启但容量小、写入落在 HBM 时不应把总 miss 写入算成 SSD 磨损
+  // G4开启：每请求新增提示词+decode+未命中历史重算都按write-through写持久化主副本
   const g4Hbm = h.compute({ ...base, g4On:true });
   const g4Layer = g4Hbm.kv.cache.layers.find(x => x.name.includes('持久化'));
   assert.ok(g4Layer);
-  assert.equal(g4Hbm.kv.writeGBPerDay, 0, 'HBM 承担写入时持久层写入为0');
-  assert.equal(g4Hbm.kv.lifeYr, Infinity);
+  assert.ok(g4Hbm.kv.writeGBPerDay > 0, '持久化主副本承接生成写入，SSD不是无写入');
+  assert.ok(Number.isFinite(g4Hbm.kv.lifeYr));
+  assert.equal(g4Hbm.kv.writeThrough, true);
+  assert.ok(Math.abs(g4Hbm.kv.writeTok - (g4Hbm.cfg.newLen + g4Hbm.cfg.outLen + g4Hbm.kv.recomputeHistTok)) < 1e-6);
+  const expectedDaily = g4Hbm.kv.reqRateTotal * 86400 * g4Hbm.kv.writeBytesPerReq * g4Hbm.busyIdle.weighted / 1e9;
+  assert.ok(Math.abs(g4Hbm.kv.writeGBPerDay - expectedDaily) < 1e-3);
   // 零带宽必须保持 0，不做 0.1/80 默认替换
   const z = h.compute({ ...base, g4On:true, g4Bw:0, nodeStoreBw:0, g2On:true, g2GB:1 });
   const zG4 = z.kv.cache.layers.find(x => x.name.includes('持久化'));
