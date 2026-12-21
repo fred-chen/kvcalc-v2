@@ -1619,3 +1619,14 @@ test('部署规格说明也默认收起为问号按钮', () => {
   assert.ok(html.includes('data-help="deployHelp"'));
   assert.ok(/id="deployHelp"[^>]*hidden/.test(html));
 });
+
+test('理论能力三视角默认折叠，横向摘要显示地板/全命中/D-only数字', () => {
+  h.cfg({});
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('全部重算'));
+  assert.ok(html.includes('当前场景全命中'));
+  assert.ok(html.includes('D-only'));
+  assert.ok(html.includes('data-help="theoryHelp"'));
+});
