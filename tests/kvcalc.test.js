@@ -1140,6 +1140,7 @@ test('复核修复：零带宽不可用、生成KV写入持久化与SSD寿命、
   const g4Layer = g4Hbm.kv.cache.layers.find(x => x.name.includes('持久化'));
   assert.ok(g4Layer);
   assert.ok(g4Layer.writeBytes > 0, '持久化主副本每请求写入不为空（生成KV复制写入）');
+  assert.ok(Math.abs(g4Layer.writeBytes - g4Hbm.kv.writeBytesPerReq) < 1, '持久化副本写入=新提示词+decode+未命中历史');
   assert.ok(g4Layer.writeMs > 0, '持久化写入耗时计入');
   assert.ok(g4Hbm.kv.writeGBPerDay > 0, '持久化主副本承接生成写入，SSD不是无写入');
   assert.ok(Number.isFinite(g4Hbm.kv.lifeYr));
@@ -1629,4 +1630,21 @@ test('理论能力三视角默认折叠，横向摘要显示地板/全命中/D-o
   assert.ok(html.includes('当前场景全命中'));
   assert.ok(html.includes('D-only'));
   assert.ok(html.includes('data-help="theoryHelp"'));
+});
+
+test('复制层唯一容量：持久化开启取G3.5主副本，关闭取最大单层；多副本不相加', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', kvOn:true, slaPct:'95' };
+  const r1 = h.compute({...base, g2On:true, g25On:true, g4On:true});
+  const histBytes = r1.cfg.histLen * r1.kvTok;
+  const pers = r1.kv.layers.find(l => l.name.includes('持久化'));
+  assert.ok(Math.abs(r1.kv.cacheEntries - pers.cap / histBytes) < 1e-6, '持久化开启时唯一容量=G3.5层');
+  const r2 = h.compute({...base, g2On:true, g25On:true, g4On:false});
+  const maxCap = Math.max(...r2.kv.layers.map(l => l.cap || 0));
+  assert.ok(Math.abs(r2.kv.cacheEntries - maxCap / histBytes) < 1e-6, '持久化关闭时唯一容量=最大单层容量');
+  const sumCap = r2.kv.layers.reduce((a,l) => a + (l.cap || 0), 0);
+  assert.ok(sumCap > maxCap * 1.1);
+  assert.ok(Math.abs(r2.kv.cacheEntries - maxCap / histBytes) < Math.abs(r2.kv.cacheEntries - sumCap / histBytes));
 });
