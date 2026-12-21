@@ -1474,7 +1474,7 @@ test('第四轮复核：PD混合P采用确定性保守保证态，不再随固�
   assert.ok(Math.abs(r1.pd.best.rate - r2.pd.best.rate) < 1e-9, 'rate 不依赖调用次数');
 });
 
-test('KV 输入区：G1 HBM缓存复选框；默认不勾选=完全重算；未勾选下层冻结参数', () => {
+test('KV 输入区：G1 HBM缓存复选框；默认勾选=启用HBM命中；不勾选=完全重算，下层冻结', () => {
   const idsOfKv = ['g1On','g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'];
   const kvCard = h.document.getElementById('kvCard');
   kvCard.querySelectorAll = () => idsOfKv.map(id => h.document.getElementById(id));
@@ -1482,7 +1482,7 @@ test('KV 输入区：G1 HBM缓存复选框；默认不勾选=完全重算；未�
   assert.ok(!page.includes('id="kvOn"'), 'KV 总开关已移除');
   assert.ok(!page.includes('id="forceRecompute"'), '完全重算复选框已移出负载区');
   assert.ok(page.includes('id="g1On"') && page.includes('启用 G1 HBM 缓存'), 'KV区有G1 HBM缓存复选框');
-  assert.ok(!/<input[^>]*id="g1On"[^>]*checked/.test(page), 'G1 HBM缓存静态默认不勾选=完全重算');
+  assert.ok(/<input[^>]*id="g1On"[^>]*checked/.test(page), 'G1 HBM缓存静态默认勾选');
   const base = { g1On:true, g2On:false, g25On:false, g4On:false };
   h.cfg(base);
   api.render();
