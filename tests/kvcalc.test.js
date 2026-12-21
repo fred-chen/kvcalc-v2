@@ -1565,3 +1565,18 @@ test('输入区繁杂说明默认收起为问号按钮，点击才显示', () =>
   }
   assert.ok(!page.includes('G1未勾选时完全重算：命中=0、全部输入重算，G2/G2.5/持久化开关及参数冻结。'), '重复的G1长提示已移除');
 });
+
+test('SSD寿命超过5年时展示封顶5年；KV分层摘要显示最近KV可保留时间', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, slaPct:'95' };
+  const r = h.compute(base);
+  assert.ok(r.kv.lifeYr > 5);
+  h.cfg(base);
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('SSD 寿命 5 年'));
+  assert.ok(html.includes('最近KV可保留≈'));
+});
