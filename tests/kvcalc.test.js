@@ -533,7 +533,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
-  assert.ok(html.includes('P 前缀槽位（总）'));
+  assert.ok(html.includes('KV缓存池可存历史前缀请求（总）'));
   assert.ok(html.includes('现实1小时工作集口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
@@ -1608,5 +1608,5 @@ test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖�
   for(const label of ['历史前缀覆盖','总输入命中','SSD 寿命','最近KV可保留']){
     assert.ok(html.includes(label), `卡片包含 ${label}`);
   }
-  assert.ok(html.includes('P 前缀槽位（总）') || html.includes('SLA并发'));
+  assert.ok(html.includes('KV缓存池可存历史前缀请求（总）') || html.includes('KV缓存池可存'));
 });
