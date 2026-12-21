@@ -1586,3 +1586,15 @@ test('KV读者数：DPA按TP×PP分片，TP8每个KV分片rank都参与读回', 
   assert.equal(api.kvReadersOf({dpa:true, TP:8, PP:2}, api.MODELS.glm53), 16, 'TP8×PP2 DPA应有16个KV reader');
   assert.equal(api.kvReadersOf({dpa:false, TP:8, PP:1}, api.MODELS.glm53), Math.min(8, api.MODELS.glm53.kvh || 1), 'TP attention按KV heads分片');
 });
+
+test('输出区繁复说明默认收起为问号按钮，点击才展开', () => {
+  h.cfg({g1On:true,g2On:true,g25On:true,g4On:true});
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  for(const id of ['theoryHelp','hbmHelp','kvOutputHelp','traceHelp']){
+    assert.ok(html.includes(`data-help="${id}"`), `${id} 有问号按钮`);
+    assert.ok(new RegExp(`id="${id}"[^>]*hidden`).test(html), `${id} 默认隐藏`);
+  }
+  assert.ok(!/undefined|NaN/.test(html));
+});

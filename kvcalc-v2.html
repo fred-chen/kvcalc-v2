@@ -255,7 +255,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.45 · 2026-12</span>
+    <span class="badge" id="ver">v2.46 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -864,7 +864,7 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
 /* 读回带宽口径：
    · G2 host：每 GPU PCIe Gen6 x16 ≈ 120 GB/s（本机内存）
    · G2.5 RDMA 池：每节点 4×CX8 = 320 GB/s × 0.70 多网卡聚合效率 = 224 GB/s
-   · G3.5 持久化存储存储：单请求受「每计算节点存储带宽」限制（默认 80 GB/s）；
+   · G3.5 持久化存储：单请求受「每计算节点存储带宽」限制（默认 80 GB/s）；
      集群聚合带宽 = min(阵列带宽, 节点数 × 每节点存储带宽)                    */
 function kvReadersOf(shape, m){
   // 一条请求的 KV 落在多少个 rank 上：DPA 的KV按TP×PP分片；TP attention 按 KV heads 切
@@ -2854,7 +2854,8 @@ function renderAllD(r){
     ? `当前${label}：${fmt(active, 1)} 条（为理论 decode 上界的 ${fmt(pct, 1)}%；两侧口径不同，不能把天花板当作整集群总在途请求数）`
     : `当前${label}：${fmt(active, 1)} 条（当前 decode SLA 未达标，不能与满足 SLA 的纯D天花板直接比较）`;
   return `<div class="t"><h3>理论能力三视角</h3>
-    <span class="pill">全部重算地板 · 当前场景全命中天花板 · D-only理论天花板</span></div>
+    <span class="pill">全部重算地板 · 当前场景全命中天花板 · D-only理论天花板</span>
+    <button class="help-btn" type="button" data-help="theoryHelp" aria-label="理论能力说明" aria-expanded="false" title="说明">?</button></div>
     <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 16px 8px">
       <div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
         <div class="cap">全部重算理论地板</div>
@@ -2875,7 +2876,7 @@ function renderAllD(r){
         <div class="sub">理论最高decode吞吐 ${fmt(a.maxDecodeTps || 0, 0)} tok/s</div>
       </div>
     </div>
-    <div class="note">
+    <div class="help-body" id="theoryHelp" hidden>
       <b>全部重算地板：</b>无前缀缓存、所有前缀重算，在默认PD优先部署中求满足SLA的最大并发；
       <b>当前场景全命中天花板：</b>假设历史前缀全部命中（仅新增提示词重算）的理想并发，不含KV容量折扣。<br>
       <b>D-only详情：</b>纯D组合（最大并发）：${mix}　
@@ -3019,6 +3020,7 @@ function renderHbm(r){
     : `${b.kvInstances} 实例 × ${b.residentPerInst} 在途 × ${bytes(r.kvPerReq)}`;
   return `
   <div class="t"><h3>已部署实例的 HBM 布局</h3>
+    <button class="help-btn" type="button" data-help="hbmHelp" aria-label="HBM布局说明" aria-expanded="false" title="说明">?</button>
     <span class="pill">${cfg.kvOn ? "G1 HBM 缓存已启用/分层" : "完全重算（G1未勾选，无前缀命中）"}</span>
     <span class="pill">${b.insts} 个实例</span>
     <span class="pill ${b.freeHbm > 0 ? "" : "red"}">
@@ -3056,15 +3058,15 @@ function renderHbm(r){
           <td class="num">${fmt(b.coverHours, 2)} 小时</td><td class="num">—</td></tr>
     </tbody>
   </table>
-  <div class="note">
+  <div class="help-body" id="hbmHelp" hidden>
     ${b.freeHbm > 0
       ? `${r.usePD ? "P 前缀缓存余量（总）" : "HBM 前缀缓存余量（总）"} ${bytes(Math.max(0, b.prefixHbm))}，可缓存 ${fmt(Math.max(0, b.prefixSlots), 0)} 个请求的历史前缀KV，
          按到达速率可覆盖 ${fmt(b.coverHours, 2)} 小时。${r.usePD ? `D 池另有 ${bytes(Math.max(0, b.dFreeHbm))} HBM 余量，仅用于 D 自身在途 KV。` : ""}`
       : `<span style="color:var(--warn);font-weight:700">
          HBM 已无余量可做前缀缓存：权重 ${bytes(b.wCluster)} + 在途 KV ${bytes(b.kvInFlight)} 已占满。</span>
          <br>${cfg.kvOn
-           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g25GB * cfg.nodes, 0)} GB / G3.5 持久化存储存储 ${cfg.g4CapTB * cfg.g4N} TB，提供历史前缀容量用于现实1小时工作集命中比例r，可按层读回替代重算。`
-           : `如需下层承接历史 KV，打开第 4 节「KV 存储」开关（G2 主机内存 / G2.5 RDMA 池 / G3.5 持久化存储存储）。`}
+           ? `已启用 KV 分层：G2 ${cfg.g2GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g2GB * cfg.nodes, 0)} GB / G2.5 ${cfg.g25GB} GB/节点 × ${cfg.nodes} = ${fmt(cfg.g25GB * cfg.nodes, 0)} GB / G3.5 持久化存储 ${cfg.g4CapTB * cfg.g4N} TB，提供历史前缀容量用于现实1小时工作集命中比例r，可按层读回替代重算。`
+           : `如需下层承接历史 KV，打开第 4 节「KV 存储」开关（G2 主机内存 / G2.5 RDMA 池 / G3.5 持久化存储）。`}
          眼下也可先调：加节点、提高 KV 量化档位，或减少在途请求数。`}
   </div>`;
 }
@@ -3113,7 +3115,7 @@ function renderMethod(){
     参考 logical 口径只算1个 Prompt-End checkpoint，本工具按 runtime 5 槽；stateShard 独立于 kvShard。
     GPU 算力取厂商公开稠密值；海光 S2000 为未发布参考值（FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s）。
     <br><br>
-    <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层（G2 主机内存 / G2.5 RDMA 内存池 / G3.5 持久化存储存储）。
+    <b>本版范围：</b>计算节点 + HBM + 可选 KV 分层（G2 主机内存 / G2.5 RDMA 内存池 / G3.5 持久化存储）。
     G1默认勾选（启用HBM命中）；不勾选G1时为完全重算（命中=0）。输出区给出每层容量/有效带宽/命中覆盖/读回耗时、缓存请求条数、写入量、SSD寿命，并把缓存命中反馈进TTFT、并发和推荐形态。
   </div>`;
 }
@@ -3221,12 +3223,12 @@ function render(){
     ${fold("忙闲时段产能", busyPills, renderBusyIdle(r))}
     ${fold("HBM 内的 KV 布局", hbmPills, renderHbm(r))}
     ${fold("口径与实测校准", `<span class="pill">ai4090 标定</span>`, renderMethod())}
-    <div class="note" style="margin-top:12px">
-      <b>关于1小时工作集窗口的依据：</b>本计算器参考了 Qwen-Bailian 匿名 KVCache trace 的观测结论：
-      <b>大部分KV在1小时内能被复用</b>，因此KV缓存工作集窗口固定取1小时。trace仅用于支持工作集窗口时长这一建模选择；
-      本工具不导入trace的绝对请求量/QPS，不按trace做逐请求校准；工作集容量仍由当前硬件的理想请求率R85、固定3600秒和当前场景的histLen×每token KV计算。
-      忙时窗口（默认7小时）仍只用于忙闲负荷加权和SSD日写入，不参与KV工作集容量。
-      <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener">Qwen-Bailian Anonymous Dataset</a>
+    <div style="margin-top:12px;display:flex;align-items:center;gap:8px">
+      <b>关于1小时工作集窗口的依据</b>
+      <button class="help-btn" type="button" data-help="traceHelp" aria-label="1小时工作集trace依据" aria-expanded="false" title="说明">?</button>
+    </div>
+    <div class="help-body" id="traceHelp" hidden>
+      本计算器参考了 Qwen-Bailian 匿名 KVCache trace 的观测结论：<b>大部分KV在1小时内能被复用</b>，因此KV缓存工作集窗口固定取1小时。trace仅用于支持工作集窗口时长这一建模选择；本工具不导入trace的绝对请求量/QPS，不按trace做逐请求校准；工作集容量仍由当前硬件的理想请求率R85、固定3600秒和当前场景的histLen×每token KV计算。忙时窗口（默认7小时）仍只用于忙闲负荷加权和SSD日写入，不参与KV工作集容量。<a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener">Qwen-Bailian Anonymous Dataset</a>
     </div>`;
 
 
@@ -3422,13 +3424,13 @@ function renderKV(r, cfg){
       <span class="pill">可存历史前缀请求 ≈${fmt(k.cacheEntries || 0, 1)} 条/实例</span>
       <span class="pill">本批缓存覆盖 ≈${fmt(k.cachedRequests || 0, 1)} 条</span>
       <span class="pill">最近历史保留≈${cacheTimeText}</span>
+      <button class="help-btn" type="button" data-help="kvOutputHelp" aria-label="KV缓存口径说明" aria-expanded="false" title="说明">?</button>
     </div>
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>层级</th><th class="num">可用容量<br><span style="font-weight:400">每实例份额</span></th><th class="num">总容量<br><span style="font-weight:400">集群</span></th><th class="num">命中覆盖</th>
         <th class="num">命中读回耗时</th><th class="num">读带宽</th><th class="num">写带宽</th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
-    <div class="note" style="padding-top:0"><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。<b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
     ${r.peakModel ? `
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>现实1小时工作集模型</th><th class="num">数值</th><th>说明</th></tr></thead>
@@ -3442,21 +3444,6 @@ function renderKV(r, cfg){
         <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>历史前缀占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
       </tbody>
     </table>` : ""}
-    <div class="note">
-      <b>现实1小时工作集口径：</b>场景历史前缀占比（如coding 85%）是最终命中上限，写入不再反馈降低命中率。
-      先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；
-      KV缓存工作集固定取1小时（与忙时窗口解耦），该小时内不重复请求的历史前缀KV构成理想工作集：
-      <b>C_full = R85 × 3600秒 × histLen × 每token KV</b>。
-      当前配置的各启用层容量合计为 C_pool；请求历史前缀KV在总池容量中<b>统一分布</b>，即容量比例
-      <b>r = min(1, C_pool / C_full)</b>；历史前缀有效覆盖率=r（再受层读回/带宽/慢层重算约束）；
-      实际总输入命中=历史前缀占比×覆盖率。各层按容量份额承担命中。
-      缓存池只保存完整历史前缀KV（每请求占 histLen×每token KV）；新提示词与decode输出写入，
-      未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，
-      HBM容量是扣除活跃请求后的独立前缀池。
-      ${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}
-      ${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}
-    </div>
-
     ${k.g4OnlyGB > 0 ? `
     <div class="sect">全闪持久化层</div>
     <table class="grid" style="margin:0 16px 16px">
@@ -3471,7 +3458,12 @@ function renderKV(r, cfg){
         <tr><td>SSD 额定写入量</td><td class="num">${fmt(k.g4OnlyGB, 0)} GB</td><td class="num">—</td></tr>
       </tbody>
     </table>` : ""}
-    ${k.g4OnlyGB > 0 ? `<div class="note" style="padding-top:0">SSD 寿命按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode+未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实1小时工作集命中约束。</div>` : ""}
+    <div class="help-body" id="kvOutputHelp" hidden>
+      <div><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。</div>
+      <div><b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
+      <div><b>现实1小时工作集口径：</b>场景历史前缀占比（如coding 85%）是最终命中上限，写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；KV缓存工作集固定取1小时（与忙时窗口解耦），该小时内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 3600秒 × histLen × 每token KV</b>。当前配置的各启用层容量合计为 C_pool；请求历史前缀KV在总池容量中<b>统一分布</b>，即容量比例 <b>r = min(1, C_pool / C_full)</b>；历史前缀有效覆盖率=r（再受层读回/带宽/慢层重算约束）；实际总输入命中=历史前缀占比×覆盖率。各层按容量份额承担命中。缓存池只保存完整历史前缀KV（每请求占 histLen×每token KV）；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
+      ${k.g4OnlyGB > 0 ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实1小时工作集命中约束。</div>` : ""}
+    </div>
   </div>`;
 }
 
@@ -3575,6 +3567,18 @@ function init(){
     btn.addEventListener("click", () => {
       const target = $(btn.getAttribute("data-help"));
       if(!target) return;
+      target.hidden = !target.hidden;
+      btn.setAttribute("aria-expanded", String(!target.hidden));
+    });
+  }
+  const outEl = $("out");
+  if(outEl && outEl.addEventListener){
+    outEl.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest(".help-btn") : null;
+      if(!btn) return;
+      const target = document.getElementById(btn.getAttribute("data-help"));
+      if(!target) return;
+      ev.preventDefault();
       target.hidden = !target.hidden;
       btn.setAttribute("aria-expanded", String(!target.hidden));
     });
