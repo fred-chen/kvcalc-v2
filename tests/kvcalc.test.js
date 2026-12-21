@@ -1471,20 +1471,24 @@ test('第四轮复核：PD混合P采用确定性保守保证态，不再随固�
   assert.ok(Math.abs(r1.pd.best.rate - r2.pd.best.rate) < 1e-9, 'rate 不依赖调用次数');
 });
 
-test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全重算冻结全部下层', () => {
-  const idsOfKv = ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'];
+test('KV 输入区：G1 HBM缓存复选框；默认不勾选=完全重算；未勾选下层冻结参数', () => {
+  const idsOfKv = ['g1On','g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'];
   const kvCard = h.document.getElementById('kvCard');
   kvCard.querySelectorAll = () => idsOfKv.map(id => h.document.getElementById(id));
   const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(!page.includes('id="kvOn"'), 'KV 总开关已移除');
-  const base = { forceRecompute:false, g2On:false, g25On:false, g4On:false };
+  assert.ok(!page.includes('id="forceRecompute"'), '完全重算复选框已移出负载区');
+  assert.ok(page.includes('id="g1On"') && page.includes('启用 G1 HBM 缓存'), 'KV区有G1 HBM缓存复选框');
+  assert.ok(!/<input[^>]*id="g1On"[^>]*checked/.test(page), 'G1 HBM缓存静态默认不勾选=完全重算');
+  const base = { g1On:true, g2On:false, g25On:false, g4On:false };
   h.cfg(base);
   api.render();
   assert.equal(h.document.getElementById('g2GB').disabled, true, 'G2 未勾选，G2 容量冻结');
   assert.equal(h.document.getElementById('g25GB').disabled, true, 'G2.5 未勾选，G2.5 容量冻结');
   for(const id of ['g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
     assert.equal(h.document.getElementById(id).disabled, true, `持久层未勾选，${id} 冻结`);
-  assert.equal(h.document.getElementById('g2On').disabled, false, '未完全重算时层开关可操作');
+  assert.equal(h.document.getElementById('g1On').disabled, false, 'G1复选框可操作');
+  assert.equal(h.document.getElementById('g2On').disabled, false, 'G1开启时层开关可操作');
   h.cfg({...base, g2On:true});
   api.render();
   assert.equal(h.document.getElementById('g2GB').disabled, false, '勾选 G2 后 G2 参数可编辑');
@@ -1493,24 +1497,26 @@ test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全�
   api.render();
   for(const id of ['g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
     assert.equal(h.document.getElementById(id).disabled, false, `勾选持久层后 ${id} 可编辑`);
-  // 完全重算：下层开关/参数/缓存模型全部冻结；完全重算开关本身仍可操作
-  h.cfg({...base, forceRecompute:true, g2On:true, g25On:true, g4On:true});
+  // G1不勾选=完全重算：下层开关/参数冻结；G1复选框本身仍可操作
+  h.cfg({...base, g1On:false, g2On:true, g25On:true, g4On:true});
   api.render();
   for(const id of ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
     assert.equal(h.document.getElementById(id).disabled, true, `完全重算时 ${id} 冻结`);
-  assert.equal(h.document.getElementById('forceRecompute').disabled, false);
+  assert.equal(h.document.getElementById('g1On').disabled, false);
 });
 
-test('默认计算 HBM 前缀命中；完全重算打开后命中0并按整段输入重算', () => {
+test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并按整段输入重算', () => {
   const base = {scenario:'coding',gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,
                 model:'glm53',wq:'fp8',kq:'fp8',histLen:47600,newLen:8400,outLen:700,
                 ttftTarget:2240,tpsTarget:80,pdMode:'split',slaPct:'95'};
-  const def = h.compute(base);
-  assert.ok(def.cfg.kvOn, '默认开启 HBM 前缀缓存（内部 kvOn=true）');
+  const def = h.compute({...base, g1On:true});
+  assert.ok(def.cfg.kvOn, '勾选G1开启 HBM 前缀缓存（内部 kvOn=true）');
+  assert.ok(def.cfg.g1On);
   assert.equal(def.cfg.forceRecompute, false);
   assert.ok(def.effHit > 0.5, '默认 HBM 前缀命中生效（年龄模型）');
   assert.ok(def.kv && def.kv.cache.coverage > 0.5, '默认HBM容量覆盖缓存生效');
-  const off = h.compute({...base, forceRecompute:true});
+  const off = h.compute({...base, g1On:false});
+  assert.equal(off.cfg.g1On, false);
   assert.equal(off.cfg.kvOn, false);
   assert.equal(off.cfg.forceRecompute, true);
   assert.equal(off.effHit, 0, '完全重算命中=0');
