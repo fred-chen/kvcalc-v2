@@ -212,7 +212,7 @@ test('SLA 口径：越严（P99）并发不高于越松（P95/P50）', () => {
 });
 
 test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () => {
-  const r = h.compute({ pd: true, cacheModel: 'capacity' });
+  const r = h.compute({ pd: true });
   assert.ok(r.usePD);
   const pd = r.pd;
   assert.ok(pd.best.nP > 0 && pd.best.nD > 0);
@@ -282,7 +282,7 @@ test('部署形态可手动固定，自动模式不会覆盖手动选择', () =>
 test('KV 开关控制历史前缀命中：关闭命中0，开启命中=历史前缀占比；KV A/B 与求解器一致', () => {
   const base = {
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
-    ttftTarget: 40000, tpsTarget: 80, cacheModel: 'capacity'
+    ttftTarget: 40000, tpsTarget: 80
   };
   const off = h.compute({ ...base, kvOn: false });
   const onHbm = h.compute({ ...base, kvOn: true, g25GB: 0, g2GB: 0, g4N: 0 });
@@ -360,7 +360,7 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 
 test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP16×EP16', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
-                        nvBW: 900, wq: 'bf16', kvOn: true, cacheModel: 'capacity' });
+                        nvBW: 900, wq: 'bf16', kvOn: true });
   assert.ok(!r.error);
   // 历史前缀不再按缓存容量折减，DPA 的前缀容量优势消失；纯 TP16 以吞吐/内存优势获胜。
   assert.equal(r.shape.TP, 16);
@@ -375,7 +375,7 @@ test('H200 1024 GPU / GLM-5.3 BF16：开启 KV 前缀缓存后自动推荐纯 TP
 
 
 test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态/供给', () => {
-  h.cfg({ kvOn: true, cacheModel: 'capacity' });
+  h.cfg({ kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
@@ -385,7 +385,7 @@ test('推荐配置卡片：P/D 两卡或一体化一卡，展示节点数/形态
   assert.ok(html.includes('128 × 1'));
   assert.ok(html.includes('DP8 × EP8'));
 
-  h.cfg({ pd: true, kvOn: true, cacheModel: 'capacity' });
+  h.cfg({ pd: true, kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   html = h.document.getElementById('out').innerHTML;
@@ -536,7 +536,7 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   const shotBase = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
-    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split', cacheModel: 'capacity'
+    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split'
   };
   const shotOff = h.compute(Object.assign({}, shotBase, { kvOn: false }));
   assert.ok(!shotOff.error);
@@ -554,7 +554,7 @@ test('KV 开关：关闭时命中0且全量重算；开启后历史前缀全命�
   const base = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 47600, newLen: 8400,
-    outLen: 700, ttftTarget: 100000, tpsTarget: 80, pdMode: 'split', kvOn: true, cacheModel: 'capacity'
+    outLen: 700, ttftTarget: 100000, tpsTarget: 80, pdMode: 'split', kvOn: true
   };
   const vals = [1,2,4,8,16].map(B => h.compute(Object.assign({}, base, {concView:B})));
   for(const r of vals) assert.ok(!r.error, r.error || '');
@@ -616,9 +616,9 @@ test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
 
 test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或占满 1024 卡', () => {
   const cases = [
-    { pd: true, cacheModel: 'capacity' },
-    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, cacheModel: 'capacity' },
-    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, kvOn: true, cacheModel: 'capacity' }
+    { pd: true },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900 },
+    { pd: true, gpu: 'h200', wq: 'bf16', kq: 'fp8', ttftTarget: 1680, nvBW: 900, kvOn: true }
   ];
   for(const c of cases){
     const r = h.compute(c);
@@ -635,7 +635,7 @@ test('混合形态尽量补满 GPU：默认 PD 与 H200 两种工况都接近或
 });
 
 test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依赖下层介质', () => {
-  const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true, g25On: true, g4On: true, cacheModel: 'capacity' });
+  const r = h.compute({ pdMode: 'pd', pd: true, kvOn: true, g25On: true, g4On: true });
   assert.ok(r.usePD, '显式选择 PD 时应保留 PD 形态');
   assert.ok(r.kv && r.kv.cache, 'PD 模式下必须输出 P 缓存');
   assert.ok(r.kv.tiers.length > 0);
@@ -652,7 +652,7 @@ test('手动/自动选择 PD 时 KV 开关生效，历史前缀命中不再依�
 });
 
 test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径展示', () => {
-  h.cfg({ pd: true, kvOn: true, cacheModel: 'capacity' });
+  h.cfg({ pd: true, kvOn: true });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   const html = h.document.getElementById('out').innerHTML;
@@ -1147,7 +1147,7 @@ test('四层前缀缓存：HBM 容量不足时按比例覆盖，下层容量可�
     gpu: 'h200', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'qwen27b', wq: 'bf16', kq: 'bf16',
     histLen: 1000000, newLen: 8400, outLen: 700, ttftTarget: 1000000, tpsTarget: 1,
-    pdMode: 'split', kvOn: true, slaPct: '95', cacheModel: 'capacity'
+    pdMode: 'split', kvOn: true, slaPct: '95'
   };
   const onlyHbm = h.compute({ ...base, g2GB: 0, g25GB: 0, g4N: 0 });
   const withLower = h.compute({ ...base, g2On: true, g25On: true, g2GB: 512, g25GB: 1024 });
@@ -1244,7 +1244,7 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:47600, newLen:8400, outLen:700,
-                 ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95', cacheModel:'capacity' };
+                 ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95', };
   // 共享层按集群总量/实例数计算，不再每实例拿全集群容量
   const shared = h.compute({ ...base, g25On:true, g2On:true, g4On:true });
   const g25 = shared.kv.tiers.find(t => t.k.includes('G2.5'));
@@ -1265,7 +1265,7 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   let seg = html.slice(i, i + 5000);
   assert.ok(seg.includes('PD P:'), 'auto 对比列应使用 computeAuto 并展示 PD 推荐');
   // 混合 P 实例输出加权缓存与最坏 TTFT
-  const mix = h.compute({ pd:true, pdMode:'pd', kvOn:true, g2On:true, g25On:true, g4On:true, gpu:'h200', cacheModel:'capacity' });
+  const mix = h.compute({ pd:true, pdMode:'pd', kvOn:true, g2On:true, g25On:true, g4On:true, gpu:'h200', });
   assert.equal(mix.pd.pMix.length, 1, '满配主形态后不再主动拆实例制造混合');
   assert.equal(mix.pd.pCache.mixed, true);
   assert.ok(mix.pd.pTtftWorstQ >= mix.pd.pTtftQ - 1e-9, '混合 P 输出最坏实例 TTFT 不低于加权值');
@@ -1472,7 +1472,7 @@ test('第四轮复核：PD混合P采用确定性保守保证态，不再随固�
 });
 
 test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全重算冻结全部下层', () => {
-  const idsOfKv = ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr','cacheModel'];
+  const idsOfKv = ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'];
   const kvCard = h.document.getElementById('kvCard');
   kvCard.querySelectorAll = () => idsOfKv.map(id => h.document.getElementById(id));
   const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -1485,7 +1485,6 @@ test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全�
   for(const id of ['g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
     assert.equal(h.document.getElementById(id).disabled, true, `持久层未勾选，${id} 冻结`);
   assert.equal(h.document.getElementById('g2On').disabled, false, '未完全重算时层开关可操作');
-  assert.equal(h.document.getElementById('cacheModel').disabled, false, '未完全重算时缓存模型可选择');
   h.cfg({...base, g2On:true});
   api.render();
   assert.equal(h.document.getElementById('g2GB').disabled, false, '勾选 G2 后 G2 参数可编辑');
@@ -1497,7 +1496,7 @@ test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全�
   // 完全重算：下层开关/参数/缓存模型全部冻结；完全重算开关本身仍可操作
   h.cfg({...base, forceRecompute:true, g2On:true, g25On:true, g4On:true});
   api.render();
-  for(const id of ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr','cacheModel'])
+  for(const id of ['g2On','g25On','g4On','g2GB','g25GB','g4CapTB','g4Bw','g4N','nodeStoreBw','dwpd','lifeYr'])
     assert.equal(h.document.getElementById(id).disabled, true, `完全重算时 ${id} 冻结`);
   assert.equal(h.document.getElementById('forceRecompute').disabled, false);
 });
@@ -1505,12 +1504,12 @@ test('KV 输入区：HBM默认无总开关；未勾选层冻结参数；完全�
 test('默认计算 HBM 前缀命中；完全重算打开后命中0并按整段输入重算', () => {
   const base = {scenario:'coding',gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,
                 model:'glm53',wq:'fp8',kq:'fp8',histLen:47600,newLen:8400,outLen:700,
-                ttftTarget:2240,tpsTarget:80,pdMode:'split',cacheModel:'auto',slaPct:'95'};
+                ttftTarget:2240,tpsTarget:80,pdMode:'split',slaPct:'95'};
   const def = h.compute(base);
   assert.ok(def.cfg.kvOn, '默认开启 HBM 前缀缓存（内部 kvOn=true）');
   assert.equal(def.cfg.forceRecompute, false);
   assert.ok(def.effHit > 0.5, '默认 HBM 前缀命中生效（年龄模型）');
-  assert.ok(def.kv && def.kv.cache.coverage > 0.5, '默认 coding profile/HBM 缓存生效（年龄模型）');
+  assert.ok(def.kv && def.kv.cache.coverage > 0.5, '默认HBM容量覆盖缓存生效');
   const off = h.compute({...base, forceRecompute:true});
   assert.equal(off.cfg.kvOn, false);
   assert.equal(off.cfg.forceRecompute, true);
@@ -1557,57 +1556,13 @@ test('负载输入：仅自定义场景可编辑，切自定义保留前一场�
   assert.equal(h.document.getElementById('ttftTarget').value, '12345', '手动 TTFT 后改前缀不覆盖');
 });
 
-test('时间年龄缓存模型：profiles年龄桶完整、chat/coding自动启用、无profile回退', () => {
-  for(const key of ['chat','agent','coding','math']){
-    const p = api.CACHE_PROFILES[key];
-    assert.ok(p && p.ageBuckets && p.ageBuckets.length >= 2 && p.novelRatio != null);
-    assert.ok(p.seenFraction >= 0 && p.seenFraction <= 1);
-    assert.ok(p.ageSupportSec > 0 && p.ageSource && p.ageSource.includes('Qwen'));
-    let lastB = 0, sum = 0;
-    for(const [b,f] of p.ageBuckets){
-      assert.ok(Number(b) > lastB, '年龄桶单调');
-      lastB = Number(b); sum += Number(f);
-    }
-    assert.ok(Math.abs(sum - 1) < 0.02, '年龄桶占比约等于1');
-    assert.equal(api.ageProfileCdfAt(p, 0), 0);
-    assert.ok(Math.abs(api.ageProfileCdfAt(p, p.ageSupportSec) - p.seenFraction) < 1e-6);
-  }
-  const chatCfg = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',scenario:'chat',histLen:1500,newLen:1500,outLen:350,ttftTarget:22400,tpsTarget:80,pdMode:'split',kvOn:true,g2On:false,slaPct:'95',cacheModel:'auto'};
-  const rChat = h.compute(chatCfg);
-  assert.equal(rChat.kv.cacheModel.mode, 'age');
-  assert.equal(rChat.kv.cacheModel.profile.id, 'chat');
-  assert.ok(rChat.kv.cacheModel.profile.ageSource.includes('Qwen'));
-  assert.ok(Math.abs(rChat.kv.cache.coverage - rChat.kv.cache.layers.reduce((a,l)=>a+l.cover,0)) < 1e-9);
-  assert.ok(Math.abs(rChat.kv.cache.effHit - rChat.kv.cache.coverage * rChat.kv.cache.histShare) < 1e-9);
-  const rCode = h.compute({...chatCfg, scenario:'coding', histLen:47600, newLen:8400, ttftTarget:22400});
-  assert.equal(rCode.kv.cacheModel.mode, 'age');
-  assert.equal(rCode.kv.cacheModel.profile.id, 'coding');
-  assert.equal(rCode.kv.cacheModel.fallback, false);
-  // 真正无公开profile的场景才回退容量覆盖并标注
-  const rNo = h.compute({...chatCfg, scenario:'doc', histLen:400, newLen:0, ttftTarget:22400});
-  assert.equal(rNo.kv.cacheModel.mode, 'capacity');
-  assert.equal(rNo.kv.cacheModel.fallback, true);
-  assert.equal(rNo.kv.cacheModel.profile, null);
-  const rCap = h.compute({...chatCfg, cacheModel:'capacity'});
-  assert.equal(rCap.kv.cacheModel.mode, 'capacity');
-  assert.equal(rCap.kv.cacheModel.fallback, false);
-  const rAgeFallback = h.compute({...chatCfg, scenario:'custom', cacheModel:'age'});
-  assert.equal(rAgeFallback.kv.cacheModel.mode, 'capacity');
-  assert.equal(rAgeFallback.kv.cacheModel.fallback, true);
-  const rChatG2 = h.compute({...chatCfg, g2On:true});
-  const g2 = rChatG2.kv.cache.layers.find(l => l.name.includes('G2'));
-  const hbm = rChatG2.kv.cache.layers.find(l => l.name === 'HBM');
-  assert.ok(g2 && g2.cover > 0, 'G2在时间年龄模型下得到hit fraction');
-  assert.ok(hbm.cover > 0 && g2.cap > 0);
-  assert.ok(rChatG2.kv.cache.coverage > rChat.kv.cache.coverage, '新增G2容量提高总命中');
-});
 
 test('PD补位策略：满配主形态后不再主动拆主实例制造混形；截图式S2000应为50个DP8×EP8', () => {
   const cfg = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
-               slaPct:'95',cacheModel:'capacity',objective:'conc'};
+               slaPct:'95',objective:'conc'};
   const r = h.compute(cfg);
   assert.equal(r.usePD, true);
   assert.equal(r.pd.pMix.length, 1, 'P池保持单一主形态，不主动拆主实例');
@@ -1616,55 +1571,14 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
   assert.ok(r.pd.best.gpusUsed >= 1024-1e-9, '主形态满配GPU');
 });
 
-test('KV保存周期：当前已启用各层总容量按每实例写入速率反推并展示', () => {
-  const base = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
-                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
-                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
-                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
-                slaPct:'95',cacheModel:'auto'};
-  const r = h.compute(base);
-  const cap = r.kv.layers.reduce((a,l)=>a+l.cap,0);
-  assert.ok(Math.abs(r.kv.retainCapBytes - cap) < 1e-6 * Math.max(1,cap), '保存周期容量=各启用层容量之和');
-  const expect = cap / (r.kv.retainReqRatePerInst * r.kv.retainWriteBytesPerReq) / 3600;
-  assert.ok(Math.abs(r.kv.retainHr - expect) < 1e-9 * Math.max(1,expect), '保存周期=容量/(每实例请求率×每请求写入)');
-  assert.ok(r.kv.retainHr > 0 && Number.isFinite(r.kv.retainHr));
-  const rMore = h.compute({...base, g2On:true});
-  assert.ok(rMore.kv.retainCapBytes > r.kv.retainCapBytes, '启用G2后总容量增加');
-  assert.ok(rMore.kv.retainHr > r.kv.retainHr, '总容量增加时保存周期提高');
-  h.cfg(base); api.render();
-  const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('KV 保存周期'), '输出区展示KV保存周期');
-  assert.ok(/KV 保存周期[\s\S]*?小时|KV 保存周期[\s\S]*?分钟|KV 保存周期[\s\S]*?天/.test(html));
-});
 
-test('时间/年龄缓存模型：接入请求率、换批周期、唯一新前缀写入和年龄分布', () => {
-  const base = {gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,rdmaBW:320,
-                pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
-                scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
-                tpsTarget:80,pdMode:'auto',kvOn:true,g2On:false,g25On:false,g4On:false,
-                slaPct:'95',cacheModel:'auto'};
-  const r = h.compute(base);
-  const p = r.kv.cacheModel.profile;
-  assert.ok(p && p.ageBuckets && p.novelRatio != null && p.seenFraction > 0, 'coding profile有时间年龄数据');
-  assert.equal(p.ageSource.includes('Qwen'), true);
-  assert.ok(r.kv.ageMeta && Number.isFinite(r.kv.ageMeta.uPerHourGB));
-  assert.ok(r.kv.ageMeta.uPerHourGB > 0, '每小时唯一新前缀写入存在');
-  assert.ok(r.kv.ageMeta.batchesPerHour > 0 && r.kv.ageMeta.batchIntervalSec > 0);
-  assert.ok(Math.abs(r.kv.ageMeta.batchIntervalSec * r.kv.ageMeta.batchesPerHour - 3600) < 1e-6, '换批周期×每小时批数=3600');
-  assert.ok(Math.abs(r.kv.retainHr - r.kv.retainCapBytes / (r.kv.retainReqRatePerInst * r.kv.retainWriteBytesPerReq) / 3600) < 1e-9);
-  assert.ok(r.kv.cache.coverage < 0.93, '年龄模型不再假设HBM全部复用可命中');
-  assert.ok(r.usePD && r.pd.best.conc < 464, '持续新请求下并发低于旧稳态上限');
-  const rG2 = h.compute({...base, g2On:true});
-  assert.ok(rG2.kv.cache.coverage > r.kv.cache.coverage, '启用G2后年龄模型下层可见命中增量');
-  assert.ok(rG2.kv.ageMeta.uPerHourGB > 0 && Number.isFinite(rG2.kv.ageMeta.uPerHourGB), 'G2改变容量后新前缀写入随求解结果重算');
-});
 
 test('HBM缓存不应比完全重算差：最终P实际SLA保护下调P并发并自动选PD', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
                 tpsTarget:80,pdMode:'auto',g2On:false,g25On:false,g4On:false,
-                slaPct:'95',cacheModel:'auto',objective:'conc'};
+                slaPct:'95',objective:'conc'};
   const hbm = h.compute({...base, forceRecompute:false});
   const rc = h.compute({...base, forceRecompute:true});
   assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');

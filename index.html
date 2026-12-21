@@ -248,7 +248,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.27 · 2026-12</span>
+    <span class="badge" id="ver">v2.28 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -373,14 +373,6 @@
         <div class="row two">
           <label class="chk"><input type="checkbox" id="g4On"><span>启用持久化 KV 层</span></label>
           <span class="hint" style="align-self:center">HBM 层随总开关启用；默认只开 HBM，下层可逐层叠加</span>
-        </div>
-        <div class="row">
-          <label>缓存命中模型 <span class="q">时间年龄/换批需要场景 trace 校准</span></label>
-          <select id="cacheModel">
-            <option value="auto" selected>自动（有年龄profile用时间年龄/换批模型，否则回退容量覆盖）</option>
-            <option value="age">时间年龄 / 换批缓存模型（trace 校准）</option>
-            <option value="capacity">容量覆盖（旧模型）</option>
-          </select>
         </div>
         <div class="row two">
           <div><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
@@ -562,7 +554,6 @@ const SCENARIOS = {
 // 目标口径：1M token prefill 40s 内完成 → 25,000 tok/s；TTFT 目标 = inLen × 0.04 ms
 const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 40);   // 0.04 ms/token（1M前缀冷算40s）
 const TARGET_DECODE_TPS = 80;
-const CACHE_PROFILES = {"chat":{"id":"chat","title":"Qwen-Bailian To-C chat workload (2h production age profile)","source":"Qwen-Bailian production trace (2h sample)","url":"https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon","license":"Apache-2.0","trace":"qwen_traceA_blksz_16.jsonl","requests":43058,"blockTokens":16,"ageSource":"Qwen-Bailian production trace (2h sample)","ageTrace":"qwen_traceA_blksz_16.jsonl","ageRequests":43058,"ageDurationSec":7199.5,"ageRequestsPerHour":21530.6,"ageMedianInterarrivalSec":0.113,"ageMeanInputTokens":2331.3,"ageMeanOutputTokens":430.5,"ageBlockTokens":16,"seenFraction":0.597975,"novelRatio":0.40331,"ageBuckets":[["60",0.426151],["300",0.375236],["900",0.140419],["3600",0.056401],["7200",0.001793]],"ageSupportSec":7200,"newTokensPerReq":940.3},"agent":{"id":"agent","title":"Qwen-Bailian To-B agent workload (2h production age profile)","source":"Qwen-Bailian production trace (2h sample)","url":"https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon","license":"Apache-2.0","trace":"qwen_traceB_blksz_16.jsonl","requests":172800,"blockTokens":16,"ageSource":"Qwen-Bailian production trace (2h sample)","ageTrace":"qwen_traceB_blksz_16.jsonl","ageRequests":172800,"ageDurationSec":7200.0,"ageRequestsPerHour":86400.4,"ageMedianInterarrivalSec":0.028,"ageMeanInputTokens":914.5,"ageMeanOutputTokens":91.6,"ageBlockTokens":16,"seenFraction":0.615273,"novelRatio":0.387816,"ageBuckets":[["60",0.836216],["300",0.092469],["900",0.040859],["3600",0.026896],["7200",0.003561]],"ageSupportSec":7200,"newTokensPerReq":354.7},"coding":{"id":"coding","title":"Qwen-Bailian Coder workload (2h production age profile)","source":"Qwen-Bailian production trace (2h sample)","url":"https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon","license":"Apache-2.0","trace":"qwen_coder_blksz_16.jsonl","requests":43011,"blockTokens":16,"ageSource":"Qwen-Bailian production trace (2h sample)","ageTrace":"qwen_coder_blksz_16.jsonl","ageRequests":43011,"ageDurationSec":7198.9,"ageRequestsPerHour":21508.8,"ageMedianInterarrivalSec":0.115,"ageMeanInputTokens":5747.7,"ageMeanOutputTokens":808.3,"ageBlockTokens":16,"seenFraction":0.663723,"novelRatio":0.336716,"ageBuckets":[["60",0.663083],["300",0.199839],["900",0.084523],["3600",0.048373],["7200",0.004183]],"ageSupportSec":7200,"newTokensPerReq":1935.3},"math":{"id":"thinking","title":"Qwen-Bailian Thinking reasoning workload (2h production age profile)","source":"Qwen-Bailian production trace (2h sample)","url":"https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon","license":"Apache-2.0","trace":"qwen_thinking_blksz_16.jsonl","requests":10812,"blockTokens":16,"ageSource":"Qwen-Bailian production trace (2h sample)","ageTrace":"qwen_thinking_blksz_16.jsonl","ageRequests":10812,"ageDurationSec":7191.7,"ageRequestsPerHour":5412.2,"ageMedianInterarrivalSec":0.369,"ageMeanInputTokens":4762.9,"ageMeanOutputTokens":3650.8,"ageBlockTokens":16,"seenFraction":0.461842,"novelRatio":0.539072,"ageBuckets":[["60",0.818157],["300",0.114274],["900",0.043259],["3600",0.020835],["7200",0.003475]],"ageSupportSec":7200,"newTokensPerReq":2567.5}};
 
 let ttftManual = false; // 用户直接输入 TTFT 后，自动公式不再覆盖
 
@@ -657,14 +648,6 @@ function fmt(v, d = 1){
   if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
   return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
 }
-function fmtRetention(hr){
-  if(hr == null || !isFinite(hr) || hr <= 0) return "—";
-  if(hr < 1/60) return fmt(hr * 3600, 1) + " 秒";
-  if(hr < 1) return fmt(hr * 60, 1) + " 分钟";
-  if(hr < 24) return fmt(hr, 1) + " 小时";
-  return fmt(hr / 24, 1) + " 天";
-}
-
 function fmtBw(v, d = 1){
   if(v == null || !isFinite(v)) return "–";
   const a = Math.abs(v);
@@ -747,7 +730,6 @@ function readCfg(){
     concOverride: concRaw === "" ? null : clamp(Math.round(num("concView", 0)), 1, 4096),
     forceRecompute: !!($("forceRecompute") && $("forceRecompute").checked),
     kvOn: !($("forceRecompute") && $("forceRecompute").checked),
-    cacheModel: ($("cacheModel") && $("cacheModel").value) || "auto",
     g2On: !!($("g2On") && $("g2On").checked),
     g25On: !!($("g25On") && $("g25On").checked),
     g4On: !!($("g4On") && $("g4On").checked),
@@ -1384,21 +1366,6 @@ function buildHbmCacheTier(cfg, m, shape, B, kvTok, perf, wBytes, attnW, expertW
           shared:false, capPerInstGB:hbmCap / 1e9, aggBw:g.bw * 1e9 * shape.gpus / 1e9};
 }
 
-/* 缓存命中模型选择：auto 在场景有公开时间年龄 profile 时用时间年龄/换批模型，否则回退容量覆盖。
-   capacity 强制旧容量覆盖；age（兼容旧working值）强制时间年龄模型，无 profile 时回退并说明原因。 */
-function resolveCacheModel(cfg){
-  const mode = cfg && cfg.cacheModel ? cfg.cacheModel : "auto";
-  if(cfg && !cfg.kvOn) return {mode:"off", profile:null, label:"完全重算：前缀缓存命中=0", fallback:false};
-  const profile = cfg ? CACHE_PROFILES[cfg.scenario] || null : null;
-  if(mode === "capacity") return {mode:"capacity", profile:null, label:"容量覆盖（旧）", fallback:false};
-  if(mode === "age" || mode === "working"){
-    if(profile) return {mode:"age", profile, label:"时间年龄/换批缓存模型（trace校准）", fallback:false};
-    return {mode:"capacity", profile:null, label:"容量覆盖（回退：当前场景无公开时间年龄 profile）", fallback:true};
-  }
-  if(profile) return {mode:"age", profile, label:"时间年龄/换批缓存模型（trace校准）", fallback:false};
-  return {mode:"capacity", profile:null, label:"容量覆盖（回退：当前场景无公开时间年龄 profile）", fallback:true};
-}
-
 function buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf, wBytes, attnW, expertW, budget, g, readers){
   if(!cfg.kvOn) return [];
   const hbmTier = buildHbmCacheTier(cfg, m, shape, B, kvTok, perf, wBytes, attnW, expertW, budget, g);
@@ -1437,114 +1404,11 @@ function fastestWriteLayer(layers){
   return best;
 }
 
-function ageProfileCdfAt(profile, sec){
-  if(!profile || !profile.ageBuckets || !profile.ageBuckets.length || !(sec > 0)) return 0;
-  let prev = 0, cum = 0;
-  for(const [boundRaw, fracRaw] of profile.ageBuckets){
-    const bound = Number(boundRaw), frac = Number(fracRaw) || 0;
-    if(sec >= bound){ cum += frac; prev = bound; continue; }
-    if(sec > prev) cum += frac * (sec - prev) / Math.max(1e-9, bound - prev);
-    break;
-  }
-  return Math.max(0, Math.min(1, cum)) * (profile.seenFraction || 0);
-}
-
-function evalTimeProfileCoverage(cfg, layers, B, histLen, kvTok, reqRate, prefillTps, coverageCap, profile){
-  const histBytes = Math.max(0, histLen) * kvTok;
-  const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen), 0, 1);
-  const inLen = cfg.inLen || (histLen + (cfg.newLen || 0));
-  const perReqUniqueBytes = Math.max(0, profile.novelRatio || 0) * Math.max(0, inLen) * kvTok;
-  const uRate = Math.max(1e-12, reqRate * perReqUniqueBytes);
-  let cumCap = 0, prevHit = 0;
-  const fracs = [];
-  for(const t of layers){
-    cumCap += Math.max(0, t.cap || 0);
-    const h = ageProfileCdfAt(profile, cumCap / uRate);
-    fracs.push(Math.max(0, Math.min(1, h - prevHit)));
-    prevHit = Math.max(prevHit, h);
-  }
-  let coverage = fracs.reduce((a,b) => a + b, 0);
-  if(coverageCap != null && isFinite(coverageCap)){
-    const capCov = clamp(coverageCap, 0, 1);
-    if(coverage > 0 && capCov < coverage){
-      const scale = capCov / coverage;
-      for(let i = 0; i < fracs.length; i++) fracs[i] *= scale;
-      coverage = capCov;
-    }
-  }
-  const writeDest = fastestWriteLayer(layers);
-  const extraWriteBytes = Math.max(0, cfg.newLen || 0) * kvTok;
-  const layerCut = layers.map(() => false);
-  let converged = false;
-  for(let it = 0; it < 80; it++){
-    let total = fracs.reduce((a,b) => a + b, 0);
-    const missBytes = (1 - total) * histBytes + extraWriteBytes;
-    let changed = false;
-    for(let i = 0; i < layers.length; i++){
-      const t = layers[i];
-      let f = fracs[i];
-      t.cover = 0; t.readBytes = 0; t.readMs = 0; t.readBwShort = false;
-      if(!(f > 0) || !(t.cap > 0)) { if(f > 0) changed = true; fracs[i] = 0; continue; }
-      if(!(t.readBw > 0)) { fracs[i] = 0; changed = true; layerCut[i] = true; continue; }
-      const rb = f * histBytes;
-      const readMs = rb / t.readBw * 1000;
-      const recomputeMs = (f * histLen) / Math.max(1, prefillTps) * 1000;
-      if(readMs >= recomputeMs){
-        fracs[i] = 0; changed = true; layerCut[i] = true; continue;
-      }
-      const bwPerReq = t.readBw / Math.max(1e-12, reqRate);
-      const writeHere = (writeDest === t) ? missBytes : 0;
-      const maxRead = Math.max(0, bwPerReq - writeHere);
-      const fBw = maxRead / Math.max(1e-12, histBytes);
-      if(f > fBw){ f = fBw; changed = true; }
-      fracs[i] = f;
-      t.cover = f;
-      t.readBytes = f * histBytes;
-      t.readMs = t.readBytes / t.readBw * 1000;
-    }
-    const newTotal = fracs.reduce((a,b) => a + b, 0);
-    if(!changed || Math.abs(newTotal - total) < 1e-9){ converged = true; break; }
-  }
-  if(!converged){
-    for(let i = 0; i < layers.length; i++){
-      fracs[i] = 0; layers[i].cover = 0; layers[i].readBytes = 0; layers[i].readMs = 0;
-    }
-  }
-  coverage = fracs.reduce((a,b) => a + b, 0);
-  let readMs = 0;
-  for(let i = 0; i < layers.length; i++){
-    const t = layers[i];
-    t.cover = fracs[i] || 0;
-    t.readBytes = (fracs[i] || 0) * histBytes;
-    t.readMs = t.cover > 0 ? t.readBytes / t.readBw * 1000 : 0;
-    t.readBwShort = !!layerCut[i];
-    t.writeBytes = 0; t.writeMs = 0;
-    readMs += t.readMs;
-  }
-  const historyMissBytes = (1 - coverage) * histBytes;
-  const writeBytes = historyMissBytes + extraWriteBytes;
-  let totalWriteMs = 0;
-  if(writeDest){
-    writeDest.writeBytes = writeBytes;
-    totalWriteMs = writeDest.writeBw > 0 ? writeBytes / writeDest.writeBw * 1000 : Infinity;
-    writeDest.writeMs = totalWriteMs;
-  }
-  const writeBwShort = !!(writeDest && writeDest.writeBw > 0 && reqRate * writeBytes > writeDest.writeBw + 1e-9);
-  return {coverage, histShare, effHit: coverage * histShare, layers, readMs,
-          writeMs: totalWriteMs, writeBytes, missBytes: historyMissBytes,
-          readBwShort: layerCut.some(Boolean), writeBwShort, converged, oscillated:false, profile,
-          ageModel:true, retentionTotalSec: cumCap / uRate, uRateBytesPerSec: uRate,
-          uniqueNewBytesPerReq: perReqUniqueBytes};
-}
-
-function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, coverageCap, profile){
+function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, coverageCap){
   const histBytes = Math.max(0, histLen) * kvTok;
   const demand = Math.max(0, B) * histBytes;
   const histShare = clamp((cfg.histLen || 0) / Math.max(1, cfg.inLen), 0, 1);
   let layers = tiers.map(t => Object.assign({}, t, {cover:0, readBytes:0, writeBytes:0, readMs:0, writeMs:0}));
-  if(profile && profile.ageBuckets && profile.novelRatio != null && cfg.kvOn && histBytes > 0){
-    return evalTimeProfileCoverage(cfg, layers, B, histLen, kvTok, reqRate, prefillTps, coverageCap, profile);
-  }
   if(!cfg.kvOn || !(demand > 0) || !(histBytes > 0)){
     return {coverage:0, histShare, effHit:0, layers, readMs:0, writeMs:0,
             writeBytes:0, missBytes:histBytes, readBwShort:false, writeBwShort:false,
@@ -1634,9 +1498,7 @@ function evalCacheForCandidate(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
                                wBytes, attnW, expertW, budget, g, reqRate, prefillTps, coverageCap){
   const tiers = buildCacheTiers(cfg, m, shape, nInst, B, kvTok, kvPerReq, perf,
                                 wBytes, attnW, expertW, budget, g, kvReadersOf(shape, m));
-  const resolved = resolveCacheModel(cfg);
-  return evalCacheCoverage(cfg, tiers, B, cfg.histLen || 0, kvTok, reqRate, prefillTps,
-                           coverageCap, resolved.profile);
+  return evalCacheCoverage(cfg, tiers, B, cfg.histLen || 0, kvTok, reqRate, prefillTps, coverageCap);
 }
 
 /* 最终 PD 混合 P 池的实际容量守恒缓存：本地 G2 只按 P 实例实际占用的节点容量；
@@ -1696,7 +1558,7 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
       const hbm = buildHbmCacheTier(cfg, m, x.shape, x.conc, kvTok, perf, wBytes, attnW, expertW, budget, g);
       if(!hbm) return null;
       const cache = evalCacheCoverage(cfg, [hbm, ...lowerTiers], x.conc, cfg.histLen || 0,
-                                      kvTok, pReq, perf.prefillTps, covCap, resolveCacheModel(cfg).profile);
+                                      kvTok, pReq, perf.prefillTps, covCap);
       return {perf, pIn, pReq, cache};
     };
     let e = histShare;
@@ -2247,7 +2109,7 @@ function computeCore(cfg, noAlt){
         let finalSt = stateStats(finalMix.p, finalMix.d);
         let pAllSla = finalMix.p.every(x => x.slaOk);
         const dAllSla = finalMix.d.every(x => x.slaOk);
-        // 最终P实际份额/年龄缓存可能让侧候选的B略超TTFT；只在SLA失败时保守下调P并发，
+        // 最终P实际份额缓存可能让侧候选的B略超TTFT；只在SLA失败时保守下调P并发，
         // 重新求实际P缓存和stateStats，避免缓存命中反而令PD被误判SLA失败。
         let pAdjust = 0;
         while(!pAllSla && pAdjust++ < 64){
@@ -2552,29 +2414,6 @@ function computeCore(cfg, noAlt){
     const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
     const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
     const g4OnlyGB = (cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0) ? cfg.g4CapTB * 1000 * cfg.g4N : 0;
-    const resolvedCacheModel = resolveCacheModel(cfg);
-    const cacheModelInfo = {mode:resolvedCacheModel.mode, label:resolvedCacheModel.label,
-      fallback:resolvedCacheModel.fallback,
-      profile:resolvedCacheModel.profile ? {
-        id:resolvedCacheModel.profile.id, title:resolvedCacheModel.profile.title,
-        source:resolvedCacheModel.profile.source, url:resolvedCacheModel.profile.url,
-        license:resolvedCacheModel.profile.license, trace:resolvedCacheModel.profile.trace,
-        requests:resolvedCacheModel.profile.requests,
-        blockTokens:resolvedCacheModel.profile.blockTokens,
-        ageSource:resolvedCacheModel.profile.ageSource || "",
-        ageTrace:resolvedCacheModel.profile.ageTrace || "",
-        ageRequests:resolvedCacheModel.profile.ageRequests,
-        ageRequestsPerHour:resolvedCacheModel.profile.ageRequestsPerHour,
-        ageMedianInterarrivalSec:resolvedCacheModel.profile.ageMedianInterarrivalSec,
-        ageMeanInputTokens:resolvedCacheModel.profile.ageMeanInputTokens,
-        ageMeanOutputTokens:resolvedCacheModel.profile.ageMeanOutputTokens,
-        ageBlockTokens:resolvedCacheModel.profile.ageBlockTokens,
-        seenFraction:resolvedCacheModel.profile.seenFraction,
-        novelRatio:resolvedCacheModel.profile.novelRatio,
-        ageBuckets:resolvedCacheModel.profile.ageBuckets,
-        ageSupportSec:resolvedCacheModel.profile.ageSupportSec,
-        newTokensPerReq:resolvedCacheModel.profile.newTokensPerReq
-      } : null};
     const g4Layer = layers.find(x => x.name.includes('G3') || x.name.includes('G4'));
     const g4WriteBytesPerReq = g4Layer ? (g4Layer.writeBytes || 0) : 0;
     const writeTok = g4WriteBytesPerReq / Math.max(1, kvTok);
@@ -2582,39 +2421,7 @@ function computeCore(cfg, noAlt){
       ? reqRateTotal * 86400 * g4WriteBytesPerReq / 1e9 : 0;
     const tbwGB = g4OnlyGB * cfg.dwpd * 365 * CAL.ssdLifeYr;
     const lifeYr = writeGBPerDay > 0 && g4OnlyGB > 0 ? tbwGB / writeGBPerDay / 365 : Infinity;
-    // KV保存周期：当前已启用各层的前缀缓存总容量，按每实例当前写入速率折算。
-    // 带时间年龄profile时，用每请求唯一新前缀写入量（不是全部miss流量），避免重复写入高估。
-    const retainCapBytes = layers.reduce((a,x) => a + (x.cap || 0), 0);
-    const retainInstances = usePD ? Math.max(1, pd.best.pInstances) : Math.max(1, nopd.nInst);
-    const retainReqRatePerInst = reqRateTotal / retainInstances;
-    const ageProfile = resolvedCacheModel.profile && resolvedCacheModel.profile.ageBuckets
-      && resolvedCacheModel.profile.novelRatio != null ? resolvedCacheModel.profile : null;
-    const agePerReqUniqueBytes = ageProfile
-      ? Math.max(0, ageProfile.novelRatio || 0) * Math.max(0, cfg.inLen) * kvTok : 0;
-    const retainWriteBytesPerReq = ageProfile ? agePerReqUniqueBytes : (cache ? (cache.writeBytes || 0) : 0);
-    const retainWriteGBsPerInst = retainReqRatePerInst * retainWriteBytesPerReq / 1e9;
-    const retainHr = retainCapBytes > 0 && retainWriteBytesPerReq > 0 && retainReqRatePerInst > 0
-      ? retainCapBytes / (retainReqRatePerInst * retainWriteBytesPerReq) / 3600 : 0;
-    const perInstBatch = usePD ? Math.max(1, pd.pConc || 1) : Math.max(1, nopd.bRes || 1);
-    const batchesPerHour = ageProfile ? retainReqRatePerInst * 3600 / perInstBatch : 0;
-    const batchIntervalSec = ageProfile ? perInstBatch / Math.max(1e-12, retainReqRatePerInst) : 0;
-    const ageMeta = ageProfile ? {
-      source: ageProfile.ageSource || ageProfile.source || "",
-      trace: ageProfile.ageTrace || ageProfile.trace || "",
-      requests: ageProfile.ageRequests != null ? ageProfile.ageRequests : ageProfile.requests,
-      requestsPerHour: ageProfile.ageRequestsPerHour,
-      medianInterarrivalSec: ageProfile.ageMedianInterarrivalSec,
-      novelRatio: ageProfile.novelRatio,
-      seenFraction: ageProfile.seenFraction,
-      ageBuckets: ageProfile.ageBuckets,
-      ageSupportSec: ageProfile.ageSupportSec,
-      perInstBatch,
-      batchIntervalSec,
-      batchesPerHour,
-      uniqueNewBytesPerReq: agePerReqUniqueBytes,
-      uPerHourGB: retainReqRatePerInst * agePerReqUniqueBytes * 3600 / 1e9,
-      writeGBsPerInst: retainWriteGBsPerInst
-    } : null;
+    const retainHr = 0;
     const slotsHBM = usePD ? pd.pSlots : nopd.slots;
     const hbmPrefixSlots = Math.max(0, hbm.prefixSlots);
     const hbmPrefixHbm = Math.max(0, hbm.prefixHbm);
@@ -2631,7 +2438,6 @@ function computeCore(cfg, noAlt){
     result.kv = {
       mode: usePD ? "PD P 前缀缓存" : "一体化",
       cache, layers, tiers, slotsHBM, slotsSpill, slotsAll, extraSlots: slotsSpill,
-      cacheModel: cacheModelInfo,
       hbmEffHit,
       base, withKV,
       penaltyNoKV: cache ? cache.recomputeHistMs || 0 : 0,
@@ -2640,8 +2446,6 @@ function computeCore(cfg, noAlt){
       readSupplyGBs: layers.reduce((a,x) => a + (x.readBw || 0) / 1e9, 0),
       bwShort: !!(cache && (cache.readBwShort || cache.writeBwShort)),
       lifeYr, writeGBPerDay, retainHr, g4OnlyGB,
-      retainCapBytes, retainReqRatePerInst, retainWriteBytesPerReq, retainWriteGBsPerInst,
-      ageMeta,
       covered: coverage * cfg.histLen,
       uncovered: (1 - coverage) * cfg.histLen,
       effHit: cache ? cache.effHit : 0,
@@ -3428,10 +3232,6 @@ function render(){
       return null;
     };
     for(const el of kvCard.querySelectorAll("input, select")){
-      if(el.id === "cacheModel"){
-        el.disabled = layersDisabled;
-        continue;
-      }
       if(["g2On", "g25On", "g4On"].includes(el.id)){
         el.disabled = layersDisabled;
         continue;
@@ -3673,7 +3473,6 @@ function renderKV(r, cfg){
   const lifeBad = life.bad;
   const lifeText = life.text;
   const rows = [];
-  const cm = k.cacheModel || {mode:"capacity", label:"容量覆盖（旧）", fallback:false, profile:null};
   const layers = (k.layers || []);
   for(const t of layers){
     rows.push(`<tr><td>${esc(t.name)}</td>
@@ -3688,7 +3487,6 @@ function renderKV(r, cfg){
   return `
   <div class="kv-inner">
     <div class="t"><h3>KV 分层缓存 · ${k.mode}</h3>
-      <span class="pill ${cm.mode === "age" ? "on" : ""}">命中模型：${esc(cm.label)}</span>
       <span class="pill">历史前缀占比 ${fmt((k.histShare || 0) * 100, 1)}%</span>
       <span class="pill ok">总输入 token 命中 ${fmt((k.effHit || 0) * 100, 1)}%</span>
       <span class="pill">历史前缀覆盖率 ${fmt((k.cdf || 0) * 100, 1)}%</span>
@@ -3698,32 +3496,12 @@ function renderKV(r, cfg){
         <th class="num">命中读回耗时</th><th class="num">读带宽</th><th class="num">写带宽</th><th class="num">每请求读取</th><th class="num">每请求写入</th></tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
-    <table class="grid" style="margin:0 16px 12px">
-      <tbody><tr>
-        <td>KV 保存周期（当前各层总容量按写入速率折算）</td>
-        <td class="num"><b>${fmtRetention(k.retainHr)}</b></td>
-        <td class="num">总容量 ${bytes(k.retainCapBytes || 0)} ／ 每实例写入 ${fmtBw(k.retainWriteGBsPerInst || 0)}</td>
-      </tr></tbody>
-    </table>
-    ${k.ageMeta ? `<table class="grid" style="margin:0 16px 12px"><tbody>
-      <tr><td>请求换批周期 / 每小时换几批</td><td class="num">${fmt(k.ageMeta.batchIntervalSec || 0, 2)} 秒 / ${fmt(k.ageMeta.batchesPerHour || 0, 1)} 批</td><td class="num">当前每实例 B=${fmt(k.ageMeta.perInstBatch || 1, 0)}；请求率 ${fmt(k.retainReqRatePerInst || 0, 2)} req/s</td></tr>
-      <tr><td>唯一新前缀写入</td><td class="num">${fmt(k.ageMeta.uPerHourGB || 0, 2)} GB/小时（每实例）</td><td class="num">每请求 ${bytes(k.ageMeta.uniqueNewBytesPerReq || 0)}；novel ratio ${fmt((k.ageMeta.novelRatio || 0) * 100, 1)}%</td></tr>
-    </tbody></table>` : ""}
     <div class="note">
-      ${cm.mode === "age" && cm.profile && cm.profile.ageBuckets ? `
-      <b>时间/年龄缓存口径：</b>请求换批 + 唯一新前缀写入 + prefix年龄分布；年龄数据来自 ${esc(cm.profile.ageSource || "")}（${esc(cm.profile.ageTrace || "")}，${fmt(cm.profile.ageRequests || 0,0)} 请求，约 ${fmt(cm.profile.ageRequestsPerHour || 0,0)} 请求/小时，中位到达间隔 ${fmt(cm.profile.ageMedianInterarrivalSec || 0,3)}s，support≤${fmt((cm.profile.ageSupportSec || 0)/3600,1)}h）。
-      novel ratio ${fmt((cm.profile.novelRatio || 0)*100,1)}%；seen block fraction ${fmt((cm.profile.seenFraction || 0)*100,1)}%；年龄桶：${ (cm.profile.ageBuckets || []).map(([b,f])=>`<${fmt(Number(b)/60,1)}min ${fmt(f*100,1)}%`).join("、") }（占已见block访问）。
-      命中计算：每实例请求率 × 当前输入长度 × novel ratio × 每token KV → 每小时唯一新前缀写入；各层累计容量 ÷ 该写入速率 → 各层保留时间；按 prefix年龄CDF计算各层命中比例。HBM/G2本地、G2.5/持久化共享按实例份额；读写带宽、读回慢于重算按重算、活跃KV扣除等规则仍保留。年龄分布只支持到trace观测上限，超过 support 的长尾没有实证数据；不当作“一周必命中”。
-      ` : cm.fallback ? `
-      <b>容量覆盖口径：</b>当前场景无公开时间年龄 profile，回退容量覆盖模型（不是时间年龄/换批模型）。并发请求所需历史前缀 KV = 并发数 × 历史长度 × 每 token KV；按 HBM→G2→G2.5→持久化逐层容量覆盖并受读写带宽限制。
-      ` : `
       <b>容量覆盖口径：</b>并发请求所需历史前缀 KV 总容量 = 并发数 × 历史前缀 token × 每 token KV；按
       HBM → G2 → G2.5 → 持久化的顺序逐层用容量覆盖需求，并用各层有效读写带宽限制覆盖比例。
-      `}
       每层命中按 token 比例计入；读回耗时计入 TTFT；读回时间不短于重算时间的层按重算处理，不计命中。
-      ${cm.mode === "age" ? "时间年龄模型下：未命中历史 KV 与当前新增提示词完成后写入最快可用层（completed prompt prefix 可被未来请求复用），消耗该层写带宽；输出 token 不缓存。" : "容量覆盖模型下：未命中历史 KV 写入最快可用层；当前新增提示词不写入缓存。"}
+      未命中历史 KV 会写入最快可用层，消耗该层写带宽；只缓存历史前缀，不缓存新提示词/输出。
       活跃请求 KV 仍按完整上下文占用 HBM，且不作为下一批缓存；HBM 容量是扣除活跃请求后的独立前缀池。
-      <b>KV 保存周期</b>按“当前已启用各层前缀缓存总容量 ÷（每实例请求率 × 每请求唯一新前缀写入）”估算；没有年龄profile时退回每请求写入KV，是容量按当前写入速率填满/轮转的时间尺度，不是命中目标、SLA 或“一周必命中”的保证。
       ${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}
       ${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}
     </div>
@@ -3825,7 +3603,7 @@ function init(){
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
                "wq","kq",
                "busyFrom","busyTo","busyLoad","idleLoad","concView","forceRecompute",
-               "g2On","g25On","g4On","cacheModel","tpForce","ppForce",
+               "g2On","g25On","g4On","tpForce","ppForce",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
     const el = $(id);
