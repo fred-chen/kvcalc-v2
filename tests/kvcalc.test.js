@@ -1610,3 +1610,12 @@ test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖�
   }
   assert.ok(html.includes('KV缓存池可存历史前缀请求（总）') || html.includes('KV缓存池可存'));
 });
+
+test('部署规格说明也默认收起为问号按钮', () => {
+  h.cfg({pd:true,pdMode:'pd',kvOn:true,g1On:true});
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('data-help="deployHelp"'));
+  assert.ok(/id="deployHelp"[^>]*hidden/.test(html));
+});
