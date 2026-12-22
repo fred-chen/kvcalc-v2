@@ -1786,3 +1786,268 @@ test('正态分布开启HBM缓存不得回退为零缓存（默认S2000 coding�
   assert.ok(on.pd && off.pd);
   assert.ok(on.pd.best.rate >= off.pd.best.rate - 1e-9, '服务率不得低于完全重算');
 });
+
+/* Pairwise 覆盖矩阵：模型×GPU×精度×场景×部署×缓存栈×分布×工作集时间×拓扑×memUtil×目标×SLA×带宽/容量/SSD/TP/PP。 */
+const PAIR_FACTORS = {
+  model: ['glm53','qwen38','glm53flash','dsv41','qwen27b','kimi31'],
+  gpu: ['h200','b200','b300','h100','a100','s2000','custom','bw1100','rt4090'],
+  wq: ['bf16','fp8','fp4','int4'], kq: ['bf16','fp8','fp4'],
+  scenario: ['agent','coding','chat','math','doc','sci','custom'],
+  pdMode: ['auto','split','pd'], cache: ['off','hbm','g2','g25','g35'],
+  dist: ['uniform','normal','lognormal','trace'], wsHours: [0.5,1,24],
+  topology: [[32,16],[64,8],[128,4],[256,2]], memUtil: [60,90,99],
+  objective: ['concurrency','throughput'], slaPct: ['mean','95','99'],
+  nvBW: [300,900,1800], rdmaBW: [80,320,800], pcieBW: [60,120,240], ddrBW: [480,960,1920],
+  busyWindow: [[8,16],[10,17],[0,24]], loadMix: [[100,30],[80,50]],
+  g2GB: [256,512,1024], g25GB: [512,1024,2048], g4CapTB: [96,384,768],
+  g4Bw: [120,240,480], g4N: [4,10,20], nodeStoreBw: [40,80,160],
+  dwpd: [1,3,5], lifeYr: [3,5,7], tpForce: [0,2,4,8], ppForce: [0,1],
+  tpsTarget: [40,80,120], ttftScale: [0.7,1,1.4], nodesPerDomain: [8,16,32]
+};
+
+function collectBadNumbers(value, path='', bad=[]){
+  if(typeof value === 'number'){
+    if(Number.isNaN(value)) bad.push(`${path}=NaN`);
+    else if(!Number.isFinite(value) && !/(^|\.)(lifeYr|pdMargin)$/.test(path)) bad.push(`${path}=${value}`);
+  } else if(value && typeof value === 'object'){
+    for(const [k,v] of Object.entries(value)) collectBadNumbers(v, path ? `${path}.${k}` : k, bad);
+  }
+  return bad;
+}
+function collectUndefined(value, path='', bad=[]){
+  if(value === undefined){ bad.push(path); return bad; }
+  if(value && typeof value === 'object'){
+    for(const [k,v] of Object.entries(value)) collectUndefined(v, path ? `${path}.${k}` : k, bad);
+  }
+  return bad;
+}
+
+test('Pairwise用例集：每个模型/每个参数水平均出现，且覆盖所有两两参数水平组合', () => {
+  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'pairwise_cases.json'), 'utf8'));
+  assert.ok(rows.length >= 60, 'pairwise行数应远少于全组合');
+  const keys = Object.keys(PAIR_FACTORS);
+  for(const k of keys){
+    for(const v of PAIR_FACTORS[k]){
+      assert.ok(rows.some(r => JSON.stringify(r[k]) === JSON.stringify(v)), `${k}=${JSON.stringify(v)} 未出现`);
+    }
+  }
+  const factorPairs = [];
+  for(let i=0;i<keys.length;i++) for(let j=i+1;j<keys.length;j++) factorPairs.push([keys[i],keys[j]]);
+  for(const [a,b] of factorPairs){
+    for(const va of PAIR_FACTORS[a]) for(const vb of PAIR_FACTORS[b]){
+      assert.ok(rows.some(r => JSON.stringify(r[a]) === JSON.stringify(va) && JSON.stringify(r[b]) === JSON.stringify(vb)),
+        `pairwise 缺少 ${a}=${JSON.stringify(va)} × ${b}=${JSON.stringify(vb)}`);
+    }
+  }
+});
+
+test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/undefined，成功结果满足不变量', () => {
+  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'pairwise_cases.json'), 'utf8'));
+  const cacheMap = { off:[false,false,false,false], hbm:[true,false,false,false],
+    g2:[true,true,false,false], g25:[true,true,true,false], g35:[true,true,true,true] };
+  let ok = 0, cleanErrors = 0;
+  const errsActual = [];
+  const seenLevels = Object.fromEntries(Object.keys(PAIR_FACTORS).map(k => [k, new Set()]));
+  const byModel = {}, byCache = {};
+  const EXPECTED_ERRORS = new Set([
+    'qwen38|b200|fp8|fp8|coding|split|hbm|2|1|90|64x8|16',
+    'qwen38|h100|fp8|fp8|coding|split|hbm|2|1|90|64x8|8',
+    'glm53|a100|bf16|bf16|math|auto|g25|0|1|60|256x2|8',
+    'qwen38|bw1100|fp4|bf16|sci|pd|g2|4|1|99|128x4|8',
+    'glm53|b200|fp8|fp8|doc|split|hbm|2|1|90|64x8|32',
+    'kimi31|s2000|int4|bf16|agent|auto|g35|8|1|60|32x16|8',
+    'glm53|rt4090|bf16|bf16|agent|auto|off|0|1|60|32x16|8'
+  ]);
+  try {
+  for(const row of rows){
+    const S = api.SCENARIOS[row.scenario];
+    const hist = row.scenario === 'custom' ? 0 : Math.round(S.inLen * S.hist / 100);
+    const newLen = row.scenario === 'custom' ? 8192 : S.inLen - hist;
+    const outLen = row.scenario === 'custom' ? 512 : S.outLen;
+    const baseIn = row.scenario === 'custom' ? 8192 : S.inLen;
+    const ttftTarget = Math.max(1, Math.round(baseIn * 0.04 * row.ttftScale));
+    const [g1,g2,g25,g4] = cacheMap[row.cache];
+    api.setObjective(row.objective);
+    const r = h.compute({
+      gpu:row.gpu, gpuPerNode:row.topology[1], nodes:row.topology[0],
+      nodesPerDomain:Math.min(row.nodesPerDomain, row.topology[0]),
+      nvBW:row.nvBW, rdmaBW:row.rdmaBW, pcieBW:row.pcieBW, ddrBW:row.ddrBW,
+      memUtil:row.memUtil, model:row.model, wq:row.wq, kq:row.kq, scenario:row.scenario,
+      histLen:hist, newLen, outLen, ttftTarget, tpsTarget:row.tpsTarget,
+      pdMode:row.pdMode, g1On:g1, g2On:g2, g25On:g25, g4On:g4,
+      wsHours:row.wsHours, kvHitDist:row.dist, slaPct:row.slaPct,
+      busyFrom:row.busyWindow[0], busyTo:row.busyWindow[1],
+      busyLoad:row.loadMix[0], idleLoad:row.loadMix[1],
+      g2GB:row.g2GB, g25GB:row.g25GB, g4CapTB:row.g4CapTB, g4Bw:row.g4Bw, g4N:row.g4N,
+      nodeStoreBw:row.nodeStoreBw, dwpd:row.dwpd, lifeYr:row.lifeYr,
+      tpForce:row.tpForce, ppForce:row.ppForce
+    });
+    if(r.error){
+      assert.equal(r.error, '装不下');
+      assert.ok(Number.isFinite(r.needGpus ?? r.minGpus), `装不下时应给出有限GPU需求 ${row.model}/${row.gpu}`);
+      errsActual.push([row.model,row.gpu,row.wq,row.kq,row.scenario,row.pdMode,row.cache,row.tpForce,row.ppForce,row.memUtil,row.topology.join('x'),Math.min(row.nodesPerDomain,row.topology[0])].join('|'));
+      cleanErrors++;
+      continue;
+    }
+    assert.deepEqual(collectBadNumbers(r), [], `${row.model}/${row.gpu}/${row.wq}/${row.kq}/${row.scenario}/${row.pdMode}/${row.cache} 出现NaN/Infinity`);
+    assert.deepEqual(collectUndefined(r), [], `${row.model}/${row.gpu}/${row.wq}/${row.kq}/${row.scenario}/${row.pdMode}/${row.cache} 出现undefined字段`);
+    assert.ok(r.kv && r.sla, '成功结果应有kv/sla结构');
+    if(g1 && !r.kvFallback && row.scenario !== 'custom') assert.ok(r.peakModel, '启用G1且未回退应有工作集peakModel');
+    if(r.kv){
+      assert.ok(r.effHit >= 0 && r.effHit <= r.kv.histShare + 1e-9, 'effHit应在[0,histShare]');
+      if(r.kv.cache){
+        assert.ok(r.kv.cache.coverage >= 0 && r.kv.cache.coverage <= 1 + 1e-9);
+        if(r.kv.cache.capacityFraction != null) assert.ok(r.kv.cache.capacityFraction >= 0 && r.kv.cache.capacityFraction <= 1 + 1e-9);
+        assert.ok(r.kv.cacheEntries >= 0 && Number.isFinite(r.kv.cacheEntries));
+        if(r.kv.cache.coverage > 0) assert.ok(r.kv.cacheEntries > 0, '有覆盖率时缓存条数必须为正');
+        const sumCover = r.kv.cache.layers.reduce((a,l) => a + (l.cover || 0), 0);
+        assert.ok(Math.abs(sumCover - r.kv.cache.coverage) < 1e-5, '各层覆盖之和应等于总覆盖率');
+      }
+    }
+    if(row.cache === 'g35' && r.kv && r.kv.cache && !r.kvFallback){
+      const pers = r.kv.cache.layers.find(l => /G3\.5/.test(l.name));
+      assert.ok(pers && pers.writeBytes > 0, 'G3.5持久化层每请求写入应>0');
+      assert.ok(pers.writeMs > 0 && Number.isFinite(pers.writeMs), '持久化writeMs应有限>0');
+      assert.ok(Math.abs(pers.writeBytes - r.kv.writeBytesPerReq) < 1, '持久化层写入应等于新增+decode+重算总量');
+      assert.ok(r.kv.writeGBPerDay > 0 && Number.isFinite(r.kv.writeGBPerDay), 'SSD日写入应有限>0');
+      assert.ok(r.kv.lifeYr > 0 && Number.isFinite(r.kv.lifeYr), 'SSD寿命应有限>0');
+    }
+    if(r.kvFallback){
+      assert.ok(g1 === true, 'kvFallback不应在G1关闭时出现');
+      if(r.kv && r.kv.cache) assert.ok(r.kv.cache.coverage > 0, '缓存回退基线必须仍为缓存启用且有正覆盖');
+    }
+    if(r.usePD && r.pd && r.pd.best && r.pd.best.pMix && r.pd.best.dMix){
+      const pCap = r.pd.best.pMix.reduce((a,x) => a + x.n * x.pReq, 0);
+      const dCap = r.pd.best.dMix.reduce((a,x) => a + x.n * x.dReq, 0);
+      const pNum = r.pd.best.pMix.reduce((a,x) => a + x.n * (x.conc + 1) / 2, 0);
+      const dNum = r.pd.best.dMix.reduce((a,x) => a + x.n * x.conc, 0);
+      const rate = Math.min(pCap, dCap);
+      const conc = rate * (pNum / Math.max(1e-9,pCap) + dNum / Math.max(1e-9,dCap));
+      assert.ok(Math.abs(r.pd.best.rate - rate) < 1e-6, 'PD rate应由最终P/D混合供给计算');
+      assert.ok(Math.abs(r.pd.best.conc - conc) < 1e-4, 'PD并发应由Little law重算');
+    }
+    for(const k of Object.keys(PAIR_FACTORS)) seenLevels[k].add(JSON.stringify(row[k]));
+    byModel[row.model] = (byModel[row.model] || 0) + 1;
+    byCache[row.cache] = (byCache[row.cache] || 0) + 1;
+    ok++;
+  }
+  } finally {
+    api.setObjective('concurrency');
+  }
+  assert.deepEqual([...errsActual].sort(), [...EXPECTED_ERRORS].sort(), '不可行组合集合必须与快照一致');
+  assert.equal(ok, 222, '其余行都应成功');
+  assert.equal(cleanErrors, 7, '仅允许7个快照不可行组合');
+  for(const [k,vals] of Object.entries(PAIR_FACTORS)){
+    for(const v of vals) assert.ok(seenLevels[k].has(JSON.stringify(v)), `成功结果未覆盖 ${k}=${JSON.stringify(v)}`);
+  }
+  for(const model of PAIR_FACTORS.model) assert.ok((byModel[model] || 0) > 0, `模型 ${model} 没有成功用例`);
+  for(const cache of PAIR_FACTORS.cache) assert.ok((byCache[cache] || 0) > 0, `缓存栈 ${cache} 没有成功用例`);
+});
+
+test('分布函数边界与单调性：uniform/normal/lognormal/trace，F(0)=0,F(1)=1', () => {
+  const dists = ['uniform','normal','lognormal','trace'];
+  for(const d of dists){
+    assert.ok(Math.abs(api.kvHitFraction(0,d)) < 1e-9, `${d} F(0)=0`);
+    assert.ok(Math.abs(api.kvHitFraction(1,d) - 1) < 1e-9, `${d} F(1)=1`);
+    let prev = -Infinity;
+    for(let i=0;i<=100;i++){
+      const v = api.kvHitFraction(i/100, d);
+      assert.ok(v >= prev - 1e-12, `${d} 应单调非递减`);
+      prev = v;
+    }
+  }
+  assert.ok(Math.abs(api.kvHitFraction(0.5,'lognormal') - 0.5) > 1e-3, '对数正态应不同于统一分布');
+});
+
+test('histShare边界：0%/50%/85%/接近100%且newLen=1，不崩溃且命中不越界', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', newLen:35000, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'auto', g1On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95' };
+  for(const [hist,newLen,label] of [[0,35000,'0%'],[17500,17500,'50%'],[29750,5250,'85%'],[34999,1,'~100%']]){
+    const r = h.compute({...base, histLen:hist, newLen});
+    assert.ok(!r.error, `${label} 应可计算`);
+    const hs = hist / (hist + newLen);
+    assert.ok(Math.abs(r.kv.histShare - hs) < 1e-9, `${label} histShare`);
+    assert.ok(r.effHit >= 0 && r.effHit <= hs + 1e-9, `${label} effHit边界`);
+    assert.ok(!/undefined|NaN/.test(JSON.stringify(r)), `${label} 无NaN`);
+  }
+});
+
+test('全量工作集参考时间上下限：0.1与72小时，C_full按秒数线性缩放', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', g1On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95' };
+  const a = h.compute(base);
+  for(const ws of [0.1,72]){
+    const r = h.compute({...base, wsHours:ws});
+    assert.ok(r.peakModel && !r.error);
+    assert.ok(Math.abs(r.peakModel.peakWindowHours - ws) < 1e-9);
+    assert.ok(Math.abs(r.peakModel.TpeakSec - ws*3600) < 1e-6);
+    assert.ok(Math.abs(r.peakModel.CfullCluster / a.peakModel.CfullCluster - ws) < 1e-6);
+    assert.ok(!/undefined|NaN/.test(JSON.stringify(r)));
+  }
+});
+
+test('零带宽/零容量不静默恢复默认：对应层关闭或失效，无NaN', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', g1On:true, g2On:true, g25On:true, g4On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95' };
+  const cases = [
+    ['g2GB',0,'G2'], ['pcieBW',0,'G2'], ['ddrBW',0,'G2'], ['rdmaBW',0,'G2.5'],
+    ['g4Bw',0,'G3.5'], ['nodeStoreBw',0,'G3.5'], ['g4N',0,'G3.5'], ['g4CapTB',0,'G3.5']
+  ];
+  for(const [key,val,name] of cases){
+    const r = h.compute({...base, [key]:val});
+    assert.ok(!r.error);
+    assert.deepEqual(collectBadNumbers(r), []);
+    if(r.kv && r.kv.cache){
+      const layer = r.kv.cache.layers.find(l => l.name.startsWith(name === 'G2' ? 'G2  host' : name));
+      if(name === 'G2' && key === 'g2GB') assert.ok(!layer || layer.cap === 0 || layer.readBw === 0);
+      else if(name === 'G2' || name === 'G2.5') assert.ok(!layer || layer.readBw === 0 || layer.writeBw === 0);
+      else assert.ok(!layer || layer.cap === 0 || layer.readBw === 0 || layer.writeBw === 0);
+    }
+  }
+});
+
+test('缓存栈服务率单调性：默认S2000 agent下6个模型逐级启用缓存不回退', () => {
+  const S = api.SCENARIOS.agent;
+  const hist = Math.round(S.inLen*S.hist/100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, wq:'fp8', kq:'fp8', scenario:'agent',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+    ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+    pdMode:'auto', slaPct:'95', objective:'concurrency', wsHours:1, kvHitDist:'uniform' };
+  const states = [
+    ['off',{g1On:false}],
+    ['hbm',{g1On:true}],
+    ['hbm+g2',{g1On:true,g2On:true}],
+    ['hbm+g2+g25',{g1On:true,g2On:true,g25On:true}],
+    ['hbm+g2+g25+g35',{g1On:true,g2On:true,g25On:true,g4On:true}]
+  ];
+  for(const model of PAIR_FACTORS.model){
+    let prev = -Infinity, prevLabel = 'none';
+    for(const [label,ov] of states){
+      const r = h.compute({...base, model, ...ov});
+      if(r.error) continue;
+      const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+      assert.ok(rate >= prev - 1e-6, `${model}: ${label} 服务率 ${rate} < ${prevLabel} ${prev}`);
+      prev = rate; prevLabel = label;
+    }
+  }
+});
+
+test('同一输入重复计算确定性：关键结果一致', () => {
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'agent', histLen:24500, newLen:10500, outLen:1000, ttftTarget:1400, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, wsHours:1, kvHitDist:'normal', slaPct:'95' };
+  const a = h.compute(base), b = h.compute(base);
+  assert.equal(a.pd.best.rate, b.pd.best.rate);
+  assert.equal(a.pd.best.conc, b.pd.best.conc);
+  assert.equal(a.effHit, b.effHit);
+  assert.equal(a.kv.cache.coverage, b.kv.cache.coverage);
+  assert.equal(a.kv.cacheEntries, b.kv.cacheEntries);
+});
