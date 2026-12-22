@@ -1521,7 +1521,7 @@ test('界面：移除固定并发/模式对比；KV输出卡片在D-only下方�
   const iAllD = html.indexOf('D-only 理论天花板');
   const iKV = html.indexOf('KV 分层缓存');
   const iLat = html.indexOf('每请求时间');
-  assert.ok(iAllD >= 0 && iKV > iAllD && iLat > iKV, 'KV卡片位于D-only天花板下方、每请求时间上方');
+  assert.ok(iAllD >= 0 && iKV >= 0 && iAllD > iKV && iLat > iAllD, 'KV卡片位于理论能力三视角上方、每请求时间上方');
   assert.ok(/<details class="fold" open data-kv-fold="1">/.test(html), '勾选G1时KV卡片自动展开');
   assert.ok(html.includes('总容量'), '分层表包含总容量列');
   assert.ok(html.indexOf('可用容量') > iKV && html.indexOf('可用容量') < html.indexOf('分层叠加收益对比'),
