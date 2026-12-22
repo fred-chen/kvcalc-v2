@@ -1648,3 +1648,10 @@ test('复制层唯一容量：持久化开启取G3.5主副本，关闭取最大�
   assert.ok(sumCap > maxCap * 1.1);
   assert.ok(Math.abs(r2.kv.cacheEntries - maxCap / histBytes) < Math.abs(r2.kv.cacheEntries - sumCap / histBytes));
 });
+
+test('页面默认工况：海光S2000、4 GPU/节点、256节点', () => {
+  const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(page.includes('id="gpuPerNode" value="4"'));
+  assert.ok(page.includes('id="nodes" value="256"'));
+  assert.ok(page.includes('$("gpu").value = "s2000";'));
+});
