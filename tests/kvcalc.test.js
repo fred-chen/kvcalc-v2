@@ -2209,7 +2209,7 @@ test('新会话比例写入连锁：每请求写入含fresh全量、日写入与
     histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80, pdMode:'auto',
     g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
     wsHours:2, kvHitDist:'uniform', slaPct:'95', busyFrom:10, busyTo:17, busyLoad:100, idleLoad:30 };
-  for(const p of [0,5,10,20,50]){
+  for(const p of [0,5,10,20,50,90,100]){
     const r = h.compute({...base, freshSessionPct:p});
     assert.ok(!r.error);
     // 写入=平均新增(续会话N+fresh全量I)+decode输出+平均历史未命中(1-p)H*(1-coverage)
@@ -2222,7 +2222,7 @@ test('新会话比例写入连锁：每请求写入含fresh全量、日写入与
   }
   // 持久化开启：层写入、日写入、SSD寿命必须跟随同一写入量
   const base4 = {...base, g4On:true, g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5};
-  for(const p of [0,5,20]){
+  for(const p of [0,5,20,90,100]){
     const r = h.compute({...base4, freshSessionPct:p});
     assert.ok(!r.error);
     const k = r.kv;
@@ -2235,6 +2235,12 @@ test('新会话比例写入连锁：每请求写入含fresh全量、日写入与
     assert.ok(Math.abs(k.writeGBPerDay - expectedDaily) < 1e-6, `p=${p} daily ${k.writeGBPerDay} vs ${expectedDaily}`);
     const expectedLife = k.g4OnlyGB * r.cfg.dwpd * 5 / k.writeGBPerDay;
     assert.ok(Math.abs(k.lifeYr - expectedLife) < 1e-9, `p=${p} life ${k.lifeYr} vs ${expectedLife}`);
+    if(p===90){
+      assert.ok(Math.abs(k.writeTok - 116816) < 1e-6, 'p90每请求写入=平均新增+out');
+      assert.ok(Math.abs(k.cache.coverage - 1) < 1e-9, '截图配置p90 coverage=1');
+      assert.ok(Math.abs(r.effHit - 0.096) < 1e-9, 'p90有效历史=0.1*96%=9.6%');
+      assert.ok(Math.abs(k.writeGBPerDay / 1000 - 837.72) < 0.02, `p90日写入 ${k.writeGBPerDay/1000} TB/天`);
+    }
   }
 });
 
