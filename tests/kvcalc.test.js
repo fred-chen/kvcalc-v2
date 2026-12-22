@@ -1272,8 +1272,11 @@ test('第三轮复核：PD混合P实际缓存反馈到pReq/perf/SLA/rate；G2每
                           g25On:false, g4On:false, tpForce:4, ppForce:1, slaPct:'95' });
   assert.ok(!g2r.error);
   const g2Layer = g2r.kv.cache.layers.find(x => x.name.includes('G2  host'));
-  assert.ok(g2Layer);
-  assert.ok(Math.abs(g2Layer.cap / 1e9 - g2r.cfg.g2GB) < 1e-6, '每4GPU实例独占一个4GPU节点，G2容量=节点G2');
+  if(g2Layer){
+    assert.ok(Math.abs(g2Layer.cap / 1e9 - g2r.cfg.g2GB) < 1e-6, '每4GPU实例独占一个4GPU节点，G2容量=节点G2');
+  } else {
+    assert.ok(g2r.kvFallback, 'G2候选若比HBM/完全重算差，应回退到更优基线');
+  }
   // 写目的地层的 writeMs 应被赋值
   const cfg = {kvOn:true, histLen:1000, inLen:2000};
   const c = api.evalCacheCoverage(cfg, [{name:'HBM',cap:2e8,readBw:1e7,writeBw:1e7},{name:'FAST',cap:2e8,readBw:1e8,writeBw:1e9}], 1,1000,1e6,0.001,0.1);
@@ -1660,4 +1663,83 @@ test('默认S2000智能体场景：启用G1的SLA并发不低于完全重算', (
   const on = h.compute({...base, g1On:true});
   assert.ok(off.pd && on.pd);
   assert.ok(on.pd.best.conc >= off.pd.best.conc - 1e-9, `on ${on.pd.best.conc} < off ${off.pd.best.conc}`);
+});
+
+test('缓存单调性看护：多GPU×多场景逐级启用G1/G2/G2.5/G3.5，SLA并发不回退', () => {
+  const gpuCfgs = [
+    ['s2000', 4, 128, 900],
+    ['h200', 8, 128, 900],
+    ['b200', 8, 128, 1800]
+  ];
+  const scenarios = ['agent','coding','chat','doc','math'];
+  for(const [gpu,gpuPerNode,nodes,nvBW] of gpuCfgs){
+    for(const sc of scenarios){
+      const S = api.SCENARIOS[sc];
+      const hist = Math.round(S.inLen * S.hist / 100);
+      const base = {
+        gpu, gpuPerNode, nodes, nodesPerDomain:32, nvBW, rdmaBW:320, pcieBW:120, ddrBW:960,
+        memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:sc,
+        histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+        ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+        pdMode:'auto', slaPct:'95', objective:'conc'
+      };
+      const states = [
+        ['off',{g1On:false}],
+        ['hbm',{g1On:true}],
+        ['hbm+g2',{g1On:true,g2On:true}],
+        ['hbm+g2+g25',{g1On:true,g2On:true,g25On:true}],
+        ['hbm+g2+g25+g35',{g1On:true,g2On:true,g25On:true,g4On:true}]
+      ];
+      let prevQ = -Infinity, prevLabel = 'none';
+      for(const [label,ov] of states){
+        const r = h.compute({...base,...ov});
+        if(r.error) continue;
+        const q = r.usePD ? r.pd.best.conc : r.nopd.concurrency;
+        assert.ok(q >= prevQ - 1e-6, `${gpu}/${sc}: ${label} 并发 ${q} < ${prevLabel} ${prevQ}`);
+        prevQ = q; prevLabel = label;
+      }
+    }
+  }
+});
+
+test('并发/速率/缓存不变量看护：PD总并发与P/D停留时间一致，命中/覆盖率不越界', () => {
+  const S = api.SCENARIOS.agent;
+  const hist = Math.round(S.inLen*S.hist/100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'agent',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+    ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+    pdMode:'auto', slaPct:'95', objective:'conc', g1On:true };
+  const r = h.compute(base);
+  assert.ok(!r.error && r.usePD);
+  const pd = r.pd;
+  const pCap = pd.best.pMix.reduce((a,x) => a + x.n * x.pReq, 0);
+  const dCap = pd.best.dMix.reduce((a,x) => a + x.n * x.dReq, 0);
+  const pNum = pd.best.pMix.reduce((a,x) => a + x.n * (x.conc + 1) / 2, 0);
+  const dNum = pd.best.dMix.reduce((a,x) => a + x.n * x.conc, 0);
+  const sRate = Math.min(pCap, dCap);
+  const sConc = sRate * (pNum / Math.max(1e-9,pCap) + dNum / Math.max(1e-9,dCap));
+  assert.ok(Math.abs(pd.best.rate - sRate) < 1e-6);
+  assert.ok(Math.abs(pd.best.conc - sConc) < 1e-4, `Q ${pd.best.conc} vs ${sConc}`);
+  assert.ok(r.effHit >= 0 && r.effHit <= r.kv.histShare + 1e-9);
+  assert.ok(r.kv.cache.coverage >= 0 && r.kv.cache.coverage <= 1 + 1e-9);
+  const sumCover = r.kv.cache.layers.reduce((a,l) => a + (l.cover || 0), 0);
+  assert.ok(sumCover <= r.kv.cache.coverage + 1e-5);
+});
+
+test('资源单调性看护：默认S2000 agent场景增加节点，SLA并发不下降', () => {
+  const S = api.SCENARIOS.agent;
+  const hist = Math.round(S.inLen*S.hist/100);
+  let prev = -Infinity;
+  for(const nodes of [64,128,256]){
+    const r = h.compute({ gpu:'s2000', gpuPerNode:4, nodes, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+      pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'agent',
+      histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+      ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+      pdMode:'auto', slaPct:'95', objective:'conc', g1On:true });
+    if(r.error) continue;
+    const q = r.usePD ? r.pd.best.conc : r.nopd.concurrency;
+    assert.ok(q >= prev - 1e-6, `nodes ${nodes}: ${q} < previous ${prev}`);
+    prev = q;
+  }
 });
