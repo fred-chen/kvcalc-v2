@@ -264,7 +264,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.59 · 2026-12</span>
+    <span class="badge" id="ver">v2.60 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -280,7 +280,7 @@
         <div class="gpuSpec" id="gpuSpec"></div>
         <div class="row two">
           <div><label>单节点 GPU 数</label><input type="number" id="gpuPerNode" value="4" min="1" max="32"></div>
-          <div><label>计算节点总数</label><input type="number" id="nodes" value="256" min="1" max="4096"></div>
+          <div><label>计算节点总数</label><input type="number" id="nodes" value="128" min="1" max="4096"></div>
         </div>
         <div class="row two">
           <div><label>超节点域内节点数 <span class="q">（域内高速互联）</span></label>
@@ -712,7 +712,7 @@ function readCfg(){
   return {
     gpu: $("gpu").value,
     gpuPerNode: Math.max(1, Math.round(num("gpuPerNode", 4))),
-    nodes: Math.max(1, Math.round(num("nodes", 256))),
+    nodes: Math.max(1, Math.round(num("nodes", 128))),
     nodesPerDomain: Math.max(1, Math.round(num("nodesPerDomain", 32))),
     rdmaBW: Math.max(0, num("rdmaBW", 320)),
     nvBW: Math.max(0, num("nvBW", 900)),
