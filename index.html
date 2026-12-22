@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.87 · 2026-12</span>
+    <span class="badge" id="ver">v2.88 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -587,6 +587,43 @@ const MODELS = {
   }
 };
 
+/* 模型 config.json 关键维度固化（参考/自查；完整文件见 model_configs/*.json） */
+const MODEL_CONFIGS = {
+  qwen38: { hfRepo:"Qwen/Qwen3.8-2.4T-A95B", architectures:["Qwen3_5MoeForCausalLM"], modelType:"qwen3_5_moe_text",
+    numHiddenLayers:92, numAttentionHeads:64, numKeyValueHeads:4, hiddenSize:8192, intermediateSize:null, moeIntermediateSize:2048,
+    sharedIntermediateSize:2048, numExperts:512, numExpertsPerTok:10, linearNumKeyHeads:16, linearNumValueHeads:128,
+    linearKeyHeadDim:128, linearValueHeadDim:128, headDim:256, kvLoraRank:null },
+  glm53: { hfRepo:"zai-org/GLM-5.3", architectures:["GlmMoeDsaForCausalLM"], modelType:"glm_moe_dsa",
+    numHiddenLayers:78, numAttentionHeads:64, numKeyValueHeads:64, hiddenSize:6144, intermediateSize:12288, moeIntermediateSize:2048,
+    sharedIntermediateSize:null, numExperts:256, numExpertsPerTok:8, kvLoraRank:512, qkNopeHeadDim:192, qkRopeHeadDim:64, vHeadDim:256 },
+  glm53flash: { hfRepo:"zai-org/GLM-5.3-Flash", architectures:["Glm5NextForConditionalGeneration"], modelType:"glm5_next_text",
+    numHiddenLayers:45, numAttentionHeads:64, numKeyValueHeads:64, hiddenSize:4096, intermediateSize:12288, moeIntermediateSize:2048,
+    sharedIntermediateSize:null, numExperts:288, numExpertsPerTok:8, kvLoraRank:512, qkNopeHeadDim:256, qkRopeHeadDim:0, vHeadDim:256,
+    linearNumHeads:64, linearHeadDim:128 },
+  dsv41: { hfRepo:"deepseek-ai/DeepSeek-V4.1-Flash-1017", architectures:["DeepseekV41ForCausalLM"], modelType:"deepseek_v41_text",
+    numHiddenLayers:40, numAttentionHeads:64, numKeyValueHeads:1, hiddenSize:5120, intermediateSize:null, moeIntermediateSize:2304,
+    sharedIntermediateSize:null, numExperts:384, numExpertsPerTok:6, qkRopeHeadDim:64, headDim:512, indexTopk:512 },
+  qwen27b: { hfRepo:"Qwen/Qwen3.8-27B", architectures:["Qwen3_5ForConditionalGeneration"], modelType:"qwen3_5_text",
+    numHiddenLayers:64, numAttentionHeads:24, numKeyValueHeads:4, hiddenSize:5120, intermediateSize:17408, moeIntermediateSize:null,
+    sharedIntermediateSize:null, linearNumKeyHeads:16, linearNumValueHeads:48, linearKeyHeadDim:128, linearValueHeadDim:128, headDim:256 },
+  kimi31: { hfRepo:"moonshotai/Kimi-K3.1-Pro", architectures:["KimiK31ForConditionalGeneration"], modelType:"kimi_linear",
+    numHiddenLayers:93, numAttentionHeads:96, numKeyValueHeads:96, hiddenSize:7168, intermediateSize:33792, moeIntermediateSize:3072,
+    sharedIntermediateSize:null, numExperts:896, numExpertsPerTok:16, kvLoraRank:512, qkNopeHeadDim:128, qkRopeHeadDim:64, vHeadDim:128,
+    linearNumHeads:96, linearHeadDim:128 }
+};
+/* SGLang 当前版本硬约束：DeepSeek-V4.1 不接受 pp_size>1；其余模型允许不等层 PP；
+   attention DP：仅 DeepSeek-V4.1 要求 full attn_dp_size==tp_size，其余允许 divisor（部分D）
+*/
+const MODEL_PARALLEL = {
+  qwen38: {ppSupported:true, attnDp:"any"},
+  glm53: {ppSupported:true, attnDp:"any"},
+  glm53flash: {ppSupported:true, attnDp:"any"},
+  dsv41: {ppSupported:false, attnDp:"full"},
+  qwen27b: {ppSupported:true, attnDp:"any"},
+  kimi31: {ppSupported:true, attnDp:"any"}
+};
+for(const key of Object.keys(MODEL_CONFIGS)){ if(MODELS[key]){ MODELS[key].config=MODEL_CONFIGS[key]; MODELS[key].parallel=MODEL_PARALLEL[key]; } }
+
 /* ---------------- 负载场景（与 e2e tier_hit_gain.SCENARIO_TABLE 同源） ---------------- */
 // 复用间隔表：条件于「历史前缀确实会被再次使用」时，这次复用发生在多大间隔内。
 // 7 档：≤1min / 1–5min / 5–15min / 15–60min / 1–6h / 6–24h / >24h，每行和 100。
@@ -816,13 +853,82 @@ function epDegreeFor(TP, experts){
   return e;
 }
 
-/* 一次实例的权重总量（跨全部 GPU）。DPA：attention 在每个 TP rank 上复制；
-   EP：专家按 EP 组切分，若 EP < TP，专家权重会在多个 EP 组间复制。 */
+/* attention DP width：shape.dpDeg 显式保存 --attn-dp-size；旧shape.dpa仅兼容full DP(==TP) */
+function shapeAttnDp(shape){
+  if(!shape) return 1;
+  if(Number.isFinite(shape.dpDeg) && shape.dpDeg > 0) return shape.dpDeg;
+  return shape.dpa ? shape.TP : 1;
+}
+function shapeAttnTp(shape){
+  if(!shape) return 1;
+  const dp = shapeAttnDp(shape);
+  return Math.max(1, Math.round(shape.TP / Math.max(1, dp)));
+}
+
+/* 一次实例的权重总量（跨全部 GPU）。attention 在 attn_dp_size 个DP组间复制，
+   其余(含attention TP shard、EP/MoE TP、PP分片)的权重总量跨实例守恒为wBytes；
+   EP<TP时 moe_tp_size=TP/EP，专家权重不是复制而是继续分片。 */
 function weightFootprint(shape, wBytes, attnW, expertW){
   const other = Math.max(0, wBytes - attnW - expertW);
-  const epRepl = shape.epDeg > 0 ? Math.max(1, shape.TP / shape.epDeg) : 1;
-  const attnTotal = shape.dpa ? shape.TP * attnW : attnW;
-  return attnTotal + expertW * epRepl + other;
+  const dp = shapeAttnDp(shape);
+  return attnW * dp + expertW + other;
+}
+
+/* 模型 config.json 固化值 vs MODELS 汇总字段自查 */
+function modelConfigIssues(m){
+  const c = m && m.config || {}; const errs = [];
+  if(!m || !c || !Object.keys(c).length) return ["缺少config.json固化参数"];
+  if(c.numHiddenLayers != null && m.layers !== c.numHiddenLayers) errs.push(`layers config=${c.numHiddenLayers} model=${m.layers}`);
+  if(c.numAttentionHeads != null && m.qheads !== c.numAttentionHeads) errs.push(`qheads config=${c.numAttentionHeads} model=${m.qheads}`);
+  if(c.hiddenSize != null && m.hidden !== c.hiddenSize) errs.push(`hidden config=${c.hiddenSize} model=${m.hidden}`);
+  if(c.numKeyValueHeads != null && !c.kvLoraRank && m.kvh !== c.numKeyValueHeads) errs.push(`kvheads config=${c.numKeyValueHeads} model=${m.kvh}`);
+  const experts = c.numExperts || 0;
+  if(experts && (m.experts || 0) !== experts) errs.push(`experts config=${experts} model=${m.experts}`);
+  const linearV = c.linearNumHeads || c.linearNumValueHeads;
+  if(linearV && (m.stateHeads || 0) !== linearV) errs.push(`linear value heads config=${linearV} model=${m.stateHeads}`);
+  return errs;
+}
+
+/* SGLang 并行部署硬约束（与 server_args/parallel_hook、模型 attention/GDN/MoE线性层断言对齐） */
+function shapeDeployErrors(m, shape){
+  const c = m && m.config || {}; const par = m && m.parallel || {}; const errs = [];
+  if(!m || !shape) return ["缺少模型/形态"];
+  const TP = shape.TP | 0, PP = shape.PP | 0, dp = shapeAttnDp(shape), at = shapeAttnTp(shape);
+  const ep = shape.epDeg || 0;
+  if(!(TP >= 1 && PP >= 1)) errs.push(`非法TP/PP ${TP}/${PP}`);
+  if(!(Number.isInteger(dp) && dp >= 1 && TP % dp === 0)) errs.push(`DP ${dp}必须整除TP ${TP}`);
+  if(dp > 1 && par.attnDp === "none") errs.push(`模型${m.n}不支持DP attention`);
+  if(dp > 1 && par.attnDp === "full" && dp !== TP) errs.push(`模型${m.n}只支持full DP(attn_dp_size=TP)`);
+  if(PP > 1 && par.ppSupported === false) errs.push(`模型${m.n}不支持PP`);
+  if(m.layers && PP > m.layers) errs.push(`PP ${PP}超过模型层数${m.layers}`);
+  const q = c.numAttentionHeads ?? m.qheads ?? 0;
+  if(q && q % at !== 0) errs.push(`attention heads ${q}不能被attention TP ${at}整除`);
+  const kv = c.numKeyValueHeads ?? m.kvh;
+  if(kv > 0){
+    if(kv >= at){ if(kv % at !== 0) errs.push(`KV heads ${kv}不能被attention TP ${at}整除`); }
+    else { if(at % kv !== 0) errs.push(`attention TP ${at}不能被KV heads ${kv}整除`); }
+  }
+  const hidden = c.hiddenSize ?? m.hidden ?? 0;
+  if(hidden && hidden % TP !== 0) errs.push(`hidden_size ${hidden}不能被TP ${TP}整除`);
+  if(c.intermediateSize && c.intermediateSize % TP !== 0) errs.push(`intermediate_size ${c.intermediateSize}不能被TP ${TP}整除`);
+  if(c.sharedIntermediateSize && c.sharedIntermediateSize % TP !== 0) errs.push(`shared expert intermediate ${c.sharedIntermediateSize}不能被TP ${TP}整除`);
+  const experts = m.experts || c.numExperts || 0;
+  if(experts > 0){
+    if(!(ep >= 1 && ep <= TP && TP % ep === 0 && experts % ep === 0)) errs.push(`EP ${ep}需满足EP|TP|experts(${TP}/${experts})`);
+    const moeTp = Math.floor(TP / Math.max(1, ep));
+    if(c.moeIntermediateSize && c.moeIntermediateSize % moeTp !== 0) errs.push(`moe_intermediate ${c.moeIntermediateSize}不能被moe TP ${moeTp}整除`);
+  } else if(ep) errs.push(`dense模型不应设置EP ${ep}`);
+  const lk = c.linearNumKeyHeads ?? c.linearNumHeads;
+  const lv = c.linearNumValueHeads ?? c.linearNumHeads ?? m.stateHeads;
+  if(lk && lk % at !== 0) errs.push(`linear key heads ${lk}不能被attention TP ${at}整除`);
+  if(lv && lv % at !== 0) errs.push(`linear value heads ${lv}不能被attention TP ${at}整除`);
+  return errs;
+}
+function pdParallelCompatible(pShape, dShape){
+  // SGLang PD rank mapping: decode pp_size必须等于prefill pp_size或1；attention TP需一侧整除另一侧
+  if(dShape.PP !== pShape.PP && dShape.PP !== 1) return false;
+  const pt = shapeAttnTp(pShape), dt = shapeAttnTp(dShape);
+  return pt === dt || pt % dt === 0 || dt % pt === 0;
 }
 
 /* 模型 KV/indexer 的每-token 字节：元素数 × 精度，或模型原生的 packed/scale 口径。
@@ -848,12 +954,13 @@ function fixedStateBytesOf(m){
 }
 function hasLinearState(m){ return fixedStateBytesOf(m) > 0; }
 function kvShardOf(m, shape){
-  return shape.dpa ? shape.PP * shape.TP : shape.PP * Math.min(shape.TP, (m.kvh || 1));
+  // 一条请求的KV在其attention TP组上按KV heads分片；DP组的其他rank不持有该请求KV。
+  return shape.PP * Math.max(1, Math.min(shapeAttnTp(shape), (m.kvh || 1)));
 }
 function stateShardOf(m, shape){
   if(!hasLinearState(m)) return 1;
   const heads = Math.max(1, m.stateHeads || m.kvh || 1);
-  return shape.PP * Math.max(1, Math.min(shape.TP, heads));
+  return shape.PP * Math.max(1, Math.min(shapeAttnTp(shape), heads));
 }
 /* 每实例 HBM 槽位：每卡 free = slotFree/gpus；KV 按 kvShard、线性 state 按 stateShard。
    kvReqOnly 明确只含 KV（ctx×kvTok），stateReq 是含运行时槽位的固定状态，不能混在同一个除数里。 */
@@ -873,14 +980,20 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   const out = [];
   if(cfg.tpForce && cfg.tpForce > tpMax) return out;   // 跨域 TP 直接判不可行
   const mQ = MODELS[cfg.model] || {};
-  // PP 只要求整除层数；层数 78 等模型需要 13/26/39 这类阶段数
-  const ppSet = new Set([1,2,3,4,6,8,12,16]);
-  if(mQ.layers){
-    for(let d = 1; d <= Math.min(mQ.layers, 128); d++){
-      if(mQ.layers % d === 0) ppSet.add(d);
-    }
+  // SGLang PP支持不等层分布（get_pp_indices），只要求1<=PP<=num_hidden_layers；不要求PP整除层数。
+  // 常用PP等价类先用1..16；只有当固定PP组无法提供足够GPU阶段满足minG（或用户显式强制PP）时，
+  // 才扩展24/32/48/64及层数因子，避免组合爆炸同时保留大权重/小显存可行性。
+  const ppBase = [1,2,3,4,6,8,12,16];
+  const allowedTp = [1,2,4,8,16,32,64].filter(tp => tp <= tpMax && (!cfg.tpForce || tp === cfg.tpForce));
+  const maxAllowedTp = allowedTp.length ? allowedTp[allowedTp.length-1] : 1;
+  let ppSet = new Set(ppBase.filter(p => !mQ.layers || p <= mQ.layers));
+  if(cfg.ppForce) ppSet.add(cfg.ppForce);
+  const maxFixedG = maxAllowedTp * Math.max(...Array.from(ppSet));
+  if(maxFixedG < minG){
+    for(const p of [24,32,48,64]) if(!mQ.layers || p <= mQ.layers) ppSet.add(p);
+    if(mQ.layers) for(let d=1; d<=Math.min(mQ.layers,128); d++) if(mQ.layers % d === 0) ppSet.add(d);
   }
-  const pps = Array.from(ppSet).sort((a,b) => a - b);
+  const pps = Array.from(ppSet).filter(p => p >= 1 && (!mQ.layers || p <= mQ.layers)).sort((a,b) => a - b);
   const wb = (mQ.total > 0) ? wBytes / (mQ.total * 1e9) : 0;
   const attnW = (mQ.attnParams || 0) * wb;
   const expertW = (mQ.expertParams || 0) * wb;
@@ -888,24 +1001,19 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
   for(const TP of [1, 2, 4, 8, 16, 32, 64]){
     if(TP > tpMax) break;
     if(cfg.tpForce && TP !== cfg.tpForce) continue;
-    const qHeadsOk = !mQ.qheads || (mQ.qheads % TP === 0);
     const epDeg = moeModel ? epDegreeFor(TP, mQ.experts) : 0;
+    // attention DP等价类代表：非DP(1)、full DP(TP)、partial DP(TP/4，文档常见attn-dp4@TP16)；
+    // 其他divisor宽度在全量等价类测试中校验引擎约束。候选仍逐个过shapeDeployErrors。
+    const dps = [];
+    for(const dp of [1, TP, TP >= 4 ? TP / 4 : 0]) if(dp >= 1 && Number.isInteger(dp) && TP % dp === 0 && !dps.includes(dp)) dps.push(dp);
     for(const PP of pps){
       if(cfg.ppForce && PP !== cfg.ppForce) continue;
-      // 引擎硬约束：PP 必须整除总层数（每 stage 层数相等）
-      if(mQ.layers && (mQ.layers % PP !== 0)) continue;
+      if(mQ.parallel && mQ.parallel.ppSupported === false && PP > 1) continue;
       const G = TP * PP;
       if(G < minG || G > gpuTotal) continue;
-      // TP 已在上面限制在一个域内；PP 可以跨域，因此 G 不必小于域大小
-      const base = {TP, PP, gpus: G, epDeg};
-      // TP attention：attention 按 head 切分，需要 qheads % TP == 0
-      if(qHeadsOk){
-        const cand = Object.assign({dpa:false}, base);
-        if(budget * G >= weightFootprint(cand, wBytes, attnW, expertW)) out.push(cand);
-      }
-      // DP attention：attention 不做 TP 切分（每卡不同请求、全量 attention 权重）
-      if((moeModel || (mQ.kvh || 1) === 1) && TP > 1){
-        const cand = Object.assign({dpa:true}, base);
+      for(const dp of dps){
+        const cand = {TP, PP, gpus: G, epDeg, dpDeg: dp, dpa: dp > 1};
+        if(shapeDeployErrors(mQ, cand).length) continue;
         if(budget * G >= weightFootprint(cand, wBytes, attnW, expertW)) out.push(cand);
       }
     }
@@ -922,9 +1030,9 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
    · G3.5 持久化存储：单请求受「每计算节点存储带宽」限制（默认 80 GB/s）；
      集群聚合带宽 = min(阵列带宽, 节点数 × 每节点存储带宽)                    */
 function kvReadersOf(shape, m){
-  // 一条请求的 KV 落在多少个 rank 上：DPA 的KV按TP×PP分片；TP attention 按 KV heads 切
+  // 一条请求的KV落在多少个rank上：attention TP按KV heads切，DP组不拆同一条请求的KV。
   if(!shape) return 1;
-  return shape.dpa ? Math.max(1, shape.PP * shape.TP) : Math.max(1, shape.PP * Math.min(shape.TP, (m.kvh || 1)));
+  return Math.max(1, shape.PP * Math.min(shapeAttnTp(shape), (m.kvh || 1)));
 }
 
 function makeKVTiers(cfg, nInst, kvPerReq, readers){
@@ -1204,8 +1312,9 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
      单请求稳态吞吐 = chunkTokens / (该 chunk 的算力时间 + 通信时间)。 */
   const prefillChunkTokens = Math.max(1, Math.min(CAL.prefillChunkTokens, cfg.inLen || CAL.prefillChunkTokens));
   const prefillMsgBytes = prefillChunkTokens * hiddenW;
-  const prefillTpUs = (TP > 1 && !shape.dpa)
-    ? stageLayers * 2 * (latTP + ringCoef * prefillMsgBytes / bwTP * 1e6)
+  const attnTpSize = shapeAttnTp(shape);
+  const prefillTpUs = (attnTpSize > 1)
+    ? stageLayers * 2 * (latTP + 2 * (attnTpSize - 1) / Math.max(1, attnTpSize) * prefillMsgBytes / bwTP * 1e6)
     : 0;
   const prefillRate = (flopPerTok) => {
     const computeUs = prefillChunkTokens / Math.max(1e-9, TPU * flopsPerGpu * etaPref / flopPerTok) * 1e6;
@@ -1241,8 +1350,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   const attnBytes = nativeWeight && m.attnBytes != null
     ? m.attnBytes
     : Math.max(0, m.attnParams || 0) * wBytesPerElem;
-  const weightBytesPerGpu = (shape.dpa && attnBytes > 0)
-    ? (actBytes - attnBytes) / TPU + attnBytes / PP
+  const weightBytesPerGpu = attnBytes > 0
+    ? (actBytes - attnBytes + attnBytes * shapeAttnDp(shape)) / TPU
     : actBytes / TPU;
   // 线性注意力 GDN/KDA 的 conv+recurrent state：decode 每步读写，每运行请求需覆盖
   // SGLang mamba allocator 的 5 个运行时槽位；state 按 linear/value heads 单独切分（不借用 kvShard）。
@@ -1259,8 +1368,8 @@ function instancePerf(g, cfg, tier, shape, kvTok, actBytes, B, kvInstance, kind)
   /* 逐层 all-reduce 固定延迟：PP 把层数分摊到各级，每级只有 L/PP 层 */
   const msgBytes = s * hiddenW;                       // 每个 microbatch 的一次通信量
   // TP：每层 2 次 all-reduce；环形精确传输量 = 2(N−1)/N·msg
-  const tpAllReduceUs = (TP > 1 && !shape.dpa)
-    ? stageLayers * 2 * (latTP + (bwTP > 0 ? ringCoef * msgBytes / bwTP * 1e6 : Infinity))
+  const tpAllReduceUs = (attnTpSize > 1)
+    ? stageLayers * 2 * (latTP + (bwTP > 0 ? 2 * (attnTpSize - 1) / Math.max(1, attnTpSize) * msgBytes / bwTP * 1e6 : Infinity))
     : 0;
   // PP：阶段可以跨超节点域。域内边走 NVLink，跨域边按每节点 RDMA 带宽。
   // 一个 TP 组占 TP/域内GPU 个域；每域可连续放 floor(域GPU/TP) 个阶段。
@@ -2135,6 +2244,7 @@ function computeCore(cfg, noAlt){
       for(const ps of pSides){
         for(const ds of dSides){
           const pShape = ps.shape, dShape = ds.shape;
+          if(!pdParallelCompatible(pShape, dShape)) continue;
           const pIn = ps.cap, dOut = ds.cap;
           const pReqRate = pIn / Math.max(1, cfg.inLen);
           const dReqRate = dOut / Math.max(1, cfg.outLen);
@@ -2229,6 +2339,8 @@ function computeCore(cfg, noAlt){
             for(const [isP, list] of [[true, pSides], [false, dSides]]){
               for(const side of list){
                 if(!side.slaOk || side.shape.gpus > remaining) continue;
+                if(isP && mix.d.some(x => !pdParallelCompatible(side.shape, x.shape))) continue;
+                if(!isP && mix.p.some(x => !pdParallelCompatible(x.shape, side.shape))) continue;
                 const trialP = mix.p.map(x => Object.assign({}, x));
                 const trialD = mix.d.map(x => Object.assign({}, x));
                 const entry = {shape:side.shape, n:1,
@@ -2783,9 +2895,11 @@ function computeAuto(cfg){
    ===================================================================== */
 function shapeLabel(shape){
   const parts = [];
-  if(shape.dpa){
-    // DP attention：attention 走数据并行（每卡不同请求、权重全量），MoE 走 EP
-    parts.push("DP" + shape.TP);
+  const dp = shapeAttnDp(shape), at = shapeAttnTp(shape);
+  if(dp > 1){
+    // attention DP：attention 的TP宽度=TP/attn_dp_size；DP组间不同请求、MoE走EP
+    parts.push("DP" + dp);
+    if(at > 1) parts.push("TP" + at);
     if(shape.PP > 1) parts.push("PP" + shape.PP);
     if(shape.epDeg) parts.push("EP" + shape.epDeg);
   } else {
@@ -2853,7 +2967,7 @@ function renderAlerts(r){
 
 /* KV存储容量/带宽受限时在输出区用红字提示，并明确理论命中与提升限制点 */
 function renderKvAlerts(r){
-  if(!r || r.error || !r.cfg || !r.cfg.kvOn || !r.kv) return "";
+  if(!r || r.error || !r.cfg || (!r.cfg.kvOn && !r.kvFallbackConservative) || !r.kv) return "";
   const cfg = r.cfg;
   const cache = r.kv.cache || null;
   const layers = (cache && cache.layers) || [];

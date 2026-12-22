@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.87** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.88** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -359,3 +359,20 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - G2/G2.5/G3.5仍需读回，继续受读带宽/读回耗时与慢于重算约束；
 - 修复此前P池按decode单步roofline预留HBM带宽、误把qwen27b HBM缓存读带宽归零的问题；
 - qwen27b修复后：24台容量比例96.48%、有效覆盖96.48%；25台容量比例100%、有效覆盖100%，实际服务率123.356 req/s=全命中理论服务率；推荐最小25台且真正达到理论上限；不再需要57台来凑显示100%。
+
+
+## 并行形态真实可部署性审计（v2.88）
+
+- 固化6个模型config.json关键维度到MODELS.config（同时保存 model_configs/*.json），modelConfigIssues()计算前自查；
+- 增加 shapeDeployErrors()：按SGLang server_args/模型源码校验 attention heads、KV heads、hidden/intermediate/moe_intermediate、GDN/线性attention头、EP/EP|TP|experts、PP支持、full/partial attn_dp_size；
+- 显式建模 attn-dp-size（dpDeg）：TP/DP/EP/PP形态统一包含partial DP；attention DP复制attention权重但其他权重跨TP守恒；EP<TP不复制专家；KV/state/读者按attention TP分片；
+- SGLang PP允许不等层分布（1<=PP<=layers），放宽旧“PP必须整除层数”；DeepSeek-V4.1 禁止PP、仅full DP；
+- PD配对校验：decode PP须等于prefill PP或1；attention TP需一侧整除另一侧；主推荐与剩余GPU补位均仅接受兼容组合；
+- 单元测试采用等价类：config固化核查、非DP/fullDP/partialDP、不等层PP、PP不支持、EP/linear heads/qheads非法边界、PD PP兼容类，并抽查每个模型 auto/split/pd × prefill/decode负载代表推荐的每个实际shape；
+- 运行时形状枚举采用PP/DP等价类代表+层数因子，避免组合爆炸；全量规则由等价类测试覆盖。
+
+## 参考源（v2.88审计）
+
+- SGLang 本地源码：`/Volumes/share/agent_space/sglang_mooncake/sglang`（HEAD `8e3e2980db`）；
+  核对关键文件：`python/sglang/srt/arg_groups/parallel_hook.py`、`fields/parallel.py`、`attention_hook.py`、`model_hook.py`、`model_overrides/deepseek_v4.py`（V4.1不支持PP/DPA仅full）、`models/qwen3_5.py`、`models/glm4_moe.py`、`models/glm5_next.py`、`models/kimi_k3.py`、`disaggregation/common/conn.py`（PD decode PP=prefill PP或1、attention TP一侧整除）。
+- 模型 `config.json` 已固化到 `model_configs/{qwen38,glm53,glm53flash,dsv41,qwen27b,kimi31}.json`，并嵌入 `MODELS.config`；`modelConfigIssues()` 自查关键维度。

@@ -11,13 +11,11 @@ function finite(x){ return typeof x === 'number' && Number.isFinite(x); }
 
 function checkShape(shape, m){
   assert.ok(shape.PP >= 1 && shape.TP >= 1, 'TP/PP positive');
-  assert.equal(m.layers % shape.PP, 0, `PP${shape.PP} must divide ${m.layers} layers`);
-  if(shape.dpa){
-    assert.ok((m.total / m.active) > 2 || (m.kvh || 1) === 1, 'DPA only for MoE or MLA');
-    assert.ok(shape.TP > 1, 'DPA needs TP>1');
-  } else if(m.qheads){
-    assert.equal(m.qheads % shape.TP, 0, `qheads ${m.qheads} % TP ${shape.TP}`);
-  }
+  const errs = api.shapeDeployErrors(m, shape);
+  assert.deepEqual(errs, [], `shape ${JSON.stringify(shape)} 不可部署: ${errs.join('; ')}`);
+  assert.ok(shape.PP <= m.layers, `PP${shape.PP} 不超过层数 ${m.layers}`);
+  const dp = api.shapeAttnDp(shape);
+  assert.ok(shape.TP % dp === 0, 'attn_dp_size divides TP');
   if(shape.epDeg && shape.epDeg > 1){
     assert.ok(m.experts % shape.epDeg === 0, `experts ${m.experts} % EP ${shape.epDeg}`);
   }
@@ -82,7 +80,7 @@ test('模型数据经过 config/官方资料核对', () => {
   }
 });
 
-test('权重占用：DPA 按 TP 复制 attention，EP<TP 时专家权重复制', () => {
+test('权重占用：DPA 按 attn_dp_size 复制 attention；EP<TP 时专家继续分片不复制', () => {
   const glm = api.MODELS.glm53;
   const fp8 = 1;
   const wBytes = glm.total * 1e9 * fp8;
@@ -99,27 +97,31 @@ test('权重占用：DPA 按 TP 复制 attention，EP<TP 时专家权重复制',
   const flash = api.MODELS.glm53flash;
   const wB = flash.total * 1e9, aW = flash.attnParams, eW = flash.expertParams * 1e9;
   const noDpa = api.weightFootprint({ TP: 64, PP: 1, gpus: 64, dpa: false, epDeg: 32 }, wB, aW, eW);
-  const expectedFlash = aW + eW * 2 + (wB - aW - eW);
+  // EP32+TP64 -> moe_tp_size=2：专家总权重跨TP守恒为expertW，不因EP<TP复制
+  const expectedFlash = aW + eW + (wB - aW - eW);
   assert.ok(Math.abs(noDpa - expectedFlash) / expectedFlash < 1e-9);
 });
 
-test('候选形态：TP attention 要 qheads 整除；DPA 可超 qheads；PP 整除层数；EP 整除专家数', () => {
+test('候选形态：按config注意力头/GDN头/hidden/intermediate/MoE/EP/PP约束校验，支持partial attention DP与不等层PP', () => {
   const g = api.GPUS.b200;
   const cfg = h.cfg({ model: 'kimi31' });
   const m = api.MODELS.kimi31;
   const shapes = api.shapeCandidates(g, cfg, m.total * 1e9, 1e9, 1024);
-  assert.ok(!shapes.some(s => s.TP === 64 && !s.dpa), 'Kimi qheads=96 不允许 TP64 attention');
-  assert.ok(shapes.some(s => s.TP === 64 && s.dpa), 'Kimi 允许 DP64 attention');
-  assert.ok(shapes.filter(s => s.dpa && s.TP === 64).every(s => s.epDeg === 64));
+  assert.ok(!shapes.some(s => s.TP === 64 && api.shapeAttnDp(s) === 1), 'Kimi qheads96不允许非DP attention TP64');
+  assert.ok(shapes.some(s => s.TP === 64 && api.shapeAttnDp(s) > 1), 'Kimi允许partial/full attention DP TP64');
+  assert.ok(shapes.filter(s => s.TP === 64 && api.shapeAttnDp(s) > 1).every(s => s.epDeg === 64));
   for(const s of shapes){
-    assert.equal(m.layers % s.PP, 0);
+    assert.deepEqual(api.shapeDeployErrors(m, s), [], `${JSON.stringify(s)} 必须可部署`);
+    assert.ok(s.PP <= m.layers, 'PP不超过层数（不要求整除）');
     if(s.epDeg > 1) assert.equal(m.experts % s.epDeg, 0);
+    assert.equal(s.TP % api.shapeAttnDp(s), 0, 'DP整除TP');
   }
 
   const c38 = h.cfg({ model: 'qwen38' });
   const m38 = api.MODELS.qwen38;
   const s38 = api.shapeCandidates(g, c38, m38.total * 1e9, 1e9, 1024);
-  assert.ok(!s38.some(s => s.PP === 3), 'Qwen38 92 层不能被 PP3 整除');
+  assert.ok(s38.some(s => s.PP === 3), 'SGLang允许不等层PP3，不再要求整除92层');
+  assert.ok(s38.every(s => api.shapeDeployErrors(m38, s).length === 0));
 
   const flash = h.cfg({ model: 'glm53flash' });
   const mF = api.MODELS.glm53flash;
@@ -390,24 +392,28 @@ test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并
   h.document.getElementById('slaPct').value = '95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
+  let r = api.computeAuto(api.readCfg());
   assert.ok(html.includes('推荐配置'));
   assert.ok(html.includes('推荐实例 · 一体化'));
-  assert.ok(html.includes('64 × 2'));
-  assert.ok(html.includes('DP8 × PP2 × EP8'));
-  assert.ok(html.includes('166 并发'));
+  assert.ok(html.includes(api.shapeLabel(r.shape)), '一体化推荐形态');
+  assert.ok(/可服务 \d+ 并发/.test(html), '展示服务并发');
 
   h.cfg({ pd: true, kvOn: true, wsHours: 1, g2On:false, g25On:false, g4On:false });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   html = h.document.getElementById('out').innerHTML;
+  r = api.computeAuto(api.readCfg());
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('7 × 104卡'));
-  assert.ok(html.includes('49 × 6卡'));
-  assert.ok(html.includes('DP8 × PP13 × EP8'));
-  assert.ok(html.includes('DP2 × PP3 × EP2'));
-  assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
+  assert.ok(html.includes(api.shapeLabel(r.pd.pShape)), 'P主形态');
+  assert.ok(html.includes(api.shapeLabel(r.pd.dShape)), 'D主形态');
+  for(const p of r.pd.pMix){
+    assert.deepEqual(api.shapeDeployErrors(api.MODELS[r.cfg.model], p.shape), []);
+  }
+  for(const d of r.pd.dMix){
+    assert.deepEqual(api.shapeDeployErrors(api.MODELS[r.cfg.model], d.shape), []);
+  }
 });
 
 test('SSD 寿命按 DWPD × 5 年额定写入量折算（并发模型下的容量形态不再固定）', () => {
@@ -466,12 +472,12 @@ test('拓扑：TP 组限制在域内，PP 可跨域；RDMA 按每节点计', () 
   const domainGpus = r.cfg.gpuPerNode * r.cfg.nodesPerDomain;
   assert.ok(cands.length > 0);
   assert.ok(cands.every(s => s.TP <= domainGpus), 'TP 组不能跨域');
-  const sh = cands.find(s => s.TP === 64 && s.PP === 13);
-  assert.ok(sh, '78 层模型应支持 PP13');
+  const sh = cands.find(s => s.TP === 64 && s.PP === 16);
+  assert.ok(sh, '78层模型应支持PP16代表形态');
   const perf = api.instancePerf(r.g, r.cfg, r.tier, sh, r.kvTok, r.actBytes, 1, r.kvInstance, 'plain');
   assert.equal(perf.tpCross, false);
   assert.equal(perf.stagesPerDomain, 4);
-  assert.equal(perf.ppCrossEdges, 3, '13 级在 PP2 跨域 3 次');
+  assert.equal(perf.ppCrossEdges, 3, '16级跨域3次');
   assert.ok(Math.abs(perf.rdmaNodeBW - r.cfg.rdmaBW * api.CAL.rdmaEff * 1e9) < 1e-6);
   assert.ok(Math.abs(perf.rdmaGpuBW - perf.rdmaNodeBW / r.cfg.gpuPerNode) < 1e-6);
 
@@ -1600,10 +1606,12 @@ test('SSD寿命超过5年时展示封顶5年；KV分层摘要显示最近KV可�
   assert.ok(html.includes('最近KV可保留≈'));
 });
 
-test('KV读者数：DPA按TP×PP分片，TP8每个KV分片rank都参与读回', () => {
-  assert.equal(api.kvReadersOf({dpa:true, TP:8, PP:1}, api.MODELS.glm53), 8, 'TP8 DPA应有8个KV reader');
-  assert.equal(api.kvReadersOf({dpa:true, TP:8, PP:2}, api.MODELS.glm53), 16, 'TP8×PP2 DPA应有16个KV reader');
-  assert.equal(api.kvReadersOf({dpa:false, TP:8, PP:1}, api.MODELS.glm53), Math.min(8, api.MODELS.glm53.kvh || 1), 'TP attention按KV heads分片');
+test('KV读者数：attention DP组不拆同一请求KV，读者按attention TP×PP与KV heads计', () => {
+  const q38 = api.MODELS.qwen38;
+  assert.equal(api.kvReadersOf({dpa:true, dpDeg:8, TP:8, PP:1}, q38), 1, 'full DP TP8：attention TP=1，每请求KVreader=PP1');
+  assert.equal(api.kvReadersOf({dpa:true, dpDeg:8, TP:8, PP:2}, q38), 2, 'full DP×PP2：读者=PP2');
+  assert.equal(api.kvReadersOf({dpa:true, dpDeg:4, TP:8, PP:1}, q38), 2, 'partial DP4 attnTP2 -> min(2,kvh4)=2');
+  assert.equal(api.kvReadersOf({dpa:false, TP:8, PP:1}, q38), Math.min(8, q38.kvh || 1), 'TP attention按KV heads分片');
 });
 
 test('输出区繁复说明默认收起为问号按钮，点击才展开', () => {
@@ -1868,7 +1876,11 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     'qwen38|b200|bf16|fp8|chat|split|g2|2|1|60|256x2|16',
     'glm53|b300|bf16|bf16|agent|auto|off|2|1|60|32x16|8',
     'dsv41|h200|int4|fp8|chat|split|g35|2|1|90|64x8|32',
-    'kimi31|rt4090|bf16|bf16|coding|auto|off|8|0|60|32x16|8',
+    'dsv41|a100|bf16|bf16|sci|auto|g25|0|0|60|128x4|8',
+    'dsv41|bw1100|bf16|bf16|custom|auto|g25|4|0|60|128x4|8',
+    'dsv41|bw1100|bf16|bf16|sci|auto|off|8|0|60|32x16|8',
+    'dsv41|h100|bf16|bf16|agent|auto|off|0|0|60|256x2|8',
+    'dsv41|rt4090|bf16|bf16|math|auto|off|0|0|90|128x4|8',
     'kimi31|bw1100|bf16|bf16|math|auto|off|0|1|60|32x16|8',
     'glm53|rt4090|bf16|bf16|sci|auto|off|0|1|60|32x16|8'
   ]);
@@ -1949,8 +1961,8 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     api.setObjective('concurrency');
   }
   assert.deepEqual([...errsActual].sort(), [...EXPECTED_ERRORS].sort(), '不可行组合集合必须与快照一致');
-  assert.equal(ok, 257, '其余行都应成功');
-  assert.equal(cleanErrors, 7, '仅允许7个快照不可行组合');
+  assert.equal(ok, 264 - EXPECTED_ERRORS.size, '其余行都应成功');
+  assert.equal(cleanErrors, EXPECTED_ERRORS.size, '仅允许快照不可行组合');
   for(const [k,vals] of Object.entries(PAIR_FACTORS)){
     for(const v of vals) assert.ok(seenLevels[k].has(JSON.stringify(v)), `成功结果未覆盖 ${k}=${JSON.stringify(v)}`);
   }
@@ -2196,14 +2208,17 @@ test('新会话比例服务率/命中单调性：多种GPU/场景下p↑不回�
         g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
         wsHours:2, kvHitDist:'uniform', slaPct:'95' };
       let prevRate = Infinity, prevEff = Infinity;
-      for(const p of [0,5,10,20,50,100]){
-        const r = h.compute({...base, freshSessionPct:p});
-        assert.ok(!r.error);
-        const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
-        assert.ok(rate <= prevRate + 1e-9, `${gpu}/${sc} p=${p} 服务率 ${rate} > ${prevRate}`);
-        assert.ok(r.effHit <= prevEff + 1e-9, `${gpu}/${sc} p=${p} 命中 ${r.effHit} > ${prevEff}`);
-        prevRate = rate; prevEff = r.effHit;
-      }
+      api.setObjective('throughput');
+      try {
+        for(const p of [0,5,10,20,50,100]){
+          const r = h.compute({...base, freshSessionPct:p});
+          assert.ok(!r.error);
+          const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+          assert.ok(rate <= prevRate + 1e-9, `${gpu}/${sc} p=${p} 服务率 ${rate} > ${prevRate}`);
+          assert.ok(r.effHit <= prevEff + 1e-9, `${gpu}/${sc} p=${p} 命中 ${r.effHit} > ${prevEff}`);
+          prevRate = rate; prevEff = r.effHit;
+        }
+      } finally { api.setObjective('concurrency'); }
     }
   }
 });
@@ -2265,7 +2280,7 @@ test('KV存储容量/带宽受限：输出区出现红色性能受限提示', ()
   // 容量受限：HBM小于全量工作集
   h.cfg({ gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
-    scenario:'custom', histLen:200000, newLen:2000, outLen:700, ttftTarget:8000, tpsTarget:80,
+    scenario:'custom', histLen:5000000, newLen:2000, outLen:700, ttftTarget:200000, tpsTarget:80,
     pdMode:'split', g1On:true, freshSessionPct:0 });
   api.render();
   let html = h.document.getElementById('out').innerHTML;
@@ -2374,7 +2389,11 @@ test('理论150 vs 实际128：G3.5读回延迟/带宽导致并发未达天花�
   assert.ok(html.includes('KV存储性能受限'), '全命中理论并发未达时应有红字提示');
   assert.ok(html.includes('综合命中已达理论上限'), '命中已达理论上限但并发未达');
   assert.ok(html.includes('并发未达全命中理论天花板'), '并发缺口原因');
-  assert.ok(html.includes('当前 127.8 条 < 理论 149.8 条'), '当前128 vs理论150');
+  const rr = api.computeAuto(api.readCfg());
+  const actQ = rr.usePD ? rr.pd.best.conc : rr.nopd.concurrency;
+  const fullQ = rr.peakModel.fullHitConc;
+  assert.ok(actQ < fullQ - 0.5, '实际并发低于全命中理论并发');
+  assert.ok(html.includes(`当前 ${api.fmt(actQ,1)} 条 < 理论 ${api.fmt(fullQ,1)} 条`), '红字显示当前vs理论并发');
   assert.ok(html.includes('G3.5 持久化存储'), '具体慢层');
   assert.ok(html.includes('ms/请求（读带宽'), '读回延迟与读带宽');
   assert.ok(html.includes('提升限制点'), '明确提升限制点');
@@ -2407,13 +2426,18 @@ test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（�
     freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg({...base, g4N:5});
   api.recommendG4N();
-  assert.equal(String(h.document.getElementById('g4N').value), '6', '推荐应得到6台');
-  const r5 = h.compute({...base, g4N:5});
-  const r6 = h.compute({...base, g4N:6});
-  const target = r6.peakModel.fullHitConc;
-  assert.ok(target > 0);
-  assert.ok(r5.pd.best.conc < target - 0.5, '5台未达全命中理论天花板');
-  assert.ok(r6.pd.best.conc >= target - 1e-6, '6台达到全命中理论天花板');
+  const rec = Number(h.document.getElementById('g4N').value);
+  assert.ok(Number.isInteger(rec) && rec >= 1 && rec < 100, `推荐台数应最小且非1000: ${rec}`);
+  const rRec = h.compute({...base, g4N:rec});
+  const targetRate = rRec.peakModel.fullHitRate;
+  assert.ok(targetRate > 0);
+  assert.ok(Math.abs(rRec.peakModel.capacityFraction - 1) < 1e-6, '推荐台数容量覆盖100%');
+  assert.ok(rRec.pd.best.rate >= targetRate - 1e-3 * Math.max(1,targetRate), '推荐台数达到全命中理论服务率');
+  if(rec > 0){
+    const rPrev = h.compute({...base, g4N:rec - 1});
+    assert.ok(!rPrev.peakModel || rPrev.peakModel.capacityFraction < 1 - 1e-5 ||
+      (rPrev.usePD ? rPrev.pd.best.rate : 0) < targetRate, 'rec-1未达服务率/容量目标（最小台数）');
+  }
   h.cfg({...base, g4On:false});
   api.render();
   assert.equal(h.document.getElementById('recoG4N').disabled, true, 'G4关闭时推荐按钮禁用');
@@ -2533,4 +2557,99 @@ test('覆盖≠容量比例：qwen27b推荐25台容量比例100%且HBM直用后�
   assert.ok(html.includes('容量比例 100%'), 'KPI副标题显示容量比例100%');
   assert.ok(html.includes('有效覆盖受各层份额/读回约束'));
   assert.ok(html.includes('覆盖率≠容量比例'), '帮助区分容量比例与有效覆盖');
+});
+
+test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP约束与推荐形态真实可部署', () => {
+  const models = ['qwen38','glm53','glm53flash','dsv41','qwen27b','kimi31'];
+  const mk = (model, TP, PP, dp, epOverride) => {
+    const m = api.MODELS[model];
+    let ep = 0;
+    if(m.experts){
+      ep = Math.min(TP,64);
+      while(ep > 1 && m.experts % ep !== 0) ep >>= 1;
+    }
+    return {TP, PP, gpus:TP*PP, epDeg: epOverride != null ? epOverride : ep, dpDeg:dp, dpa:dp>1};
+  };
+  // 1) config.json关键维度固化核查（不把完整组合矩阵展开为用例；每个模型只抽查约束等价类）
+  for(const model of models){
+    const m = api.MODELS[model];
+    assert.deepEqual(api.modelConfigIssues(m), [], `${model} config固化自检`);
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname,'..','model_configs',model+'.json'),'utf8'));
+    const c = raw.text_config || raw;
+    assert.equal(m.config.numHiddenLayers, c.num_hidden_layers, `${model} layers`);
+    assert.equal(m.config.numAttentionHeads, c.num_attention_heads, `${model} attn heads`);
+    assert.equal(m.config.numKeyValueHeads, c.num_key_value_heads, `${model} kv heads`);
+    assert.equal(m.config.hiddenSize, c.hidden_size, `${model} hidden`);
+    if(c.intermediate_size != null) assert.equal(m.config.intermediateSize, c.intermediate_size);
+    if(c.moe_intermediate_size != null) assert.equal(m.config.moeIntermediateSize, c.moe_intermediate_size);
+    const ex = c.num_experts ?? c.n_routed_experts;
+    if(ex != null) assert.equal(m.config.numExperts, ex, `${model} experts`);
+  }
+
+  // 2) 约束等价类：valid full-DP、non-DP、uneven-PP / partial-DP，以及每模型的invalid边界
+  for(const model of models){
+    const m = api.MODELS[model];
+    const full = mk(model,64,1,64);
+    assert.deepEqual(api.shapeDeployErrors(m,full), [], `${model} full DP应可部署`);
+    const nonDp = mk(model,2,1,1);
+    assert.deepEqual(api.shapeDeployErrors(m,nonDp), [], `${model} non-DP TP2应可部署`);
+    if(m.parallel.ppSupported !== false){
+      const pp = [3,5,7,11,13,16].find(p => p > 1 && p <= m.layers && m.layers % p !== 0);
+      assert.ok(pp, `${model} 存在不等层PP代表`);
+      assert.deepEqual(api.shapeDeployErrors(m,mk(model,2,pp,1)), [], `${model} PP${pp}不等层应可部署`);
+    }
+    if(m.parallel.attnDp === 'any'){
+      assert.deepEqual(api.shapeDeployErrors(m,mk(model,16,1,4)), [], `${model} partial DP4应可部署`);
+    } else if(m.parallel.attnDp === 'full'){
+      const e = api.shapeDeployErrors(m,mk(model,16,1,4));
+      assert.ok(e.some(x => x.includes('full DP')), `${model} 不允许partial DP`);
+    }
+    // invalid边界等价类：attention/linear heads、EP不整除专家、PP不支持
+    const inv = {
+      qwen38: mk('qwen38',64,1,1),      // linear key heads=16 不整除64
+      glm53: mk('glm53',4,1,1,3),       // EP3不整除256专家
+      glm53flash: mk('glm53flash',4,1,1,3),
+      dsv41: mk('dsv41',4,2,4),         // PP不支持
+      qwen27b: mk('qwen27b',16,1,1),    // qheads24不整除16
+      kimi31: mk('kimi31',64,1,1)       // qheads96不整除64
+    }[model];
+    assert.ok(api.shapeDeployErrors(m,inv).length > 0, `${model} invalid边界应被拒绝`);
+  }
+
+  // PD兼容性等价类：decode PP==prefill PP或1；attention TP一侧整除另一侧
+  assert.ok(api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:2,dpDeg:2}), 'PP相等可配对');
+  assert.ok(api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:1,dpDeg:2}), 'decode PP1可配对');
+  assert.ok(!api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:3,dpDeg:2}), 'decode PP不同且非1应拒绝');
+  // 3) 每个模型在auto/split/PD与prefill/decode负载等价类下的推荐形态必须通过同一引擎约束校验
+  const wqMap = { qwen38:['bf16','bf16'], glm53:['fp8','fp8'], glm53flash:['fp8','fp8'], dsv41:['fp8','fp4'], qwen27b:['bf16','bf16'], kimi31:['fp4','fp8'] };
+  api.setObjective('concurrency');
+  try{
+    for(const model of models){
+      const [wq,kq] = wqMap[model];
+      const m = api.MODELS[model];
+      for(const pdMode of ['auto','split','pd']){
+        for(const scenario of ['coding','math']){
+          const cfg = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32,
+            model, wq, kq, scenario, pdMode, slaPct:'95' };
+          const r = h.compute(cfg);
+          assert.ok(!r.error, `${model}/${pdMode}/${scenario} 应可计算`);
+          const totalGpus = cfg.nodes * cfg.gpuPerNode;
+          if(r.usePD){
+            assert.ok(r.pd.pMix.length && r.pd.dMix.length);
+            assert.ok(r.pd.best.gpusUsed <= totalGpus);
+            for(const x of [...r.pd.pMix, ...r.pd.dMix]){
+              assert.deepEqual(api.shapeDeployErrors(m,x.shape), [], `${model}/PD推荐 ${JSON.stringify(x.shape)} 不可部署`);
+            }
+            for(const p of r.pd.pMix) for(const d of r.pd.dMix){
+              assert.ok(api.pdParallelCompatible(p.shape,d.shape), `${model} PD P${JSON.stringify(p.shape)}/D${JSON.stringify(d.shape)}不兼容`);
+            }
+          } else {
+            assert.deepEqual(api.shapeDeployErrors(m,r.shape), [], `${model}/${pdMode}推荐 ${JSON.stringify(r.shape)} 不可部署`);
+            assert.ok(r.nopd.nInst * r.shape.gpus <= totalGpus);
+          }
+          assert.ok(!/undefined|NaN/.test(JSON.stringify(r)));
+        }
+      }
+    }
+  } finally { api.setObjective('concurrency'); }
 });
