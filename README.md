@@ -295,5 +295,6 @@ node tests/sweep.js                # 参数扫描，报告写入 tests/sweep-rep
 - 为避免双重折扣：`histShare` 保持续会话条件占比，不能先按全量平均再乘 `(1-p)`。
 - 可存历史前缀请求条数、HBM prefixSlots、kvPoolInfo 仍按续会话完整历史 `rawHistLen=H` 计算；fresh 请求不占用可复用历史前缀池（近似假设）；fresh 的生成KV仍计入 write-through 写入、日写入和 SSD 寿命。
 - G1关闭时完全重算路径不受 fresh 参数影响；UI仍显示参数但不起作用。
+- 新会话写入连锁：每请求写入=平均新增 `N_eff`+decode输出 + `H_eff×(1-coverage)` 未命中历史重算；每日写入=`实际请求率×86400×writeBytesPerReq×忙闲加权`；SSD寿命=`G4额定TBW/(日写入×365)`。fresh请求的完整prompt写入已包含在`N_eff`中，不另开漏算通道。
 - P/prefill、avgNewTokens、TTFT 平均、P/D供给、缓存命中、读回与写入均按混合平均口径计算；TTFT尾部不建模 fresh/续会话双峰分布，属于一阶平均近似。
 - trace命中分布曲线使用“非首次访问/可复用block条件复用距离”归一化曲线；fresh在曲线外乘 `(1-p)`，不重复折扣。

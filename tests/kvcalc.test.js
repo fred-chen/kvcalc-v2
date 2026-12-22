@@ -2202,3 +2202,38 @@ test('新会话比例服务率/命中单调性：多种GPU/场景下p↑不回�
     }
   }
 });
+
+test('新会话比例写入连锁：每请求写入含fresh全量、日写入与SSD寿命公式一致', () => {
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80, pdMode:'auto',
+    g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95', busyFrom:10, busyTo:17, busyLoad:100, idleLoad:30 };
+  for(const p of [0,5,10,20,50]){
+    const r = h.compute({...base, freshSessionPct:p});
+    assert.ok(!r.error);
+    // 写入=平均新增(续会话N+fresh全量I)+decode输出+平均历史未命中(1-p)H*(1-coverage)
+    const expectedTok = Number.isFinite(r.cfg._rawNewLen)
+      ? (r.cfg._rawNewLen + (p/100)*r.cfg._rawHistLen)
+        + r.cfg.outLen + (1-p/100)*r.cfg._rawHistLen*(1-r.kv.cache.coverage)
+      : r.cfg.newLen + r.cfg.outLen + r.cfg.histLen*(1-r.kv.cache.coverage);
+    assert.ok(Math.abs(r.kv.writeTok - expectedTok) < 1e-6, `p=${p} writeTok ${r.kv.writeTok} vs ${expectedTok}`);
+    assert.ok(Math.abs(r.kv.writeBytesPerReq - r.kv.writeTok*r.kvTok) < 1e-6);
+  }
+  // 持久化开启：层写入、日写入、SSD寿命必须跟随同一写入量
+  const base4 = {...base, g4On:true, g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5};
+  for(const p of [0,5,20]){
+    const r = h.compute({...base4, freshSessionPct:p});
+    assert.ok(!r.error);
+    const k = r.kv;
+    const pers = k.cache.layers.find(l => /G3\.5/.test(l.name));
+    assert.ok(pers, '持久化层存在');
+    assert.ok(Math.abs(pers.writeBytes - k.writeBytesPerReq) < 1, '持久化层写入=总每请求写入');
+    assert.ok(pers.writeBytes > 0 && pers.writeMs > 0 && Number.isFinite(pers.writeMs));
+    const rate = r.usePD ? r.pd.best.rate : (r.nopd.tInst * r.nopd.nInst / Math.max(1, r.cfg.inLen + r.cfg.outLen));
+    const expectedDaily = rate * 86400 * k.writeBytesPerReq * r.busyIdle.weighted / 1e9;
+    assert.ok(Math.abs(k.writeGBPerDay - expectedDaily) < 1e-6, `p=${p} daily ${k.writeGBPerDay} vs ${expectedDaily}`);
+    const expectedLife = k.g4OnlyGB * r.cfg.dwpd * 5 / k.writeGBPerDay;
+    assert.ok(Math.abs(k.lifeYr - expectedLife) < 1e-9, `p=${p} life ${k.lifeYr} vs ${expectedLife}`);
+  }
+});
