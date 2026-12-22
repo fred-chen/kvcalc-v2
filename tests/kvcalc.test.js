@@ -2516,3 +2516,22 @@ test('设备台数输入框加宽，支持3位以上数字不被遮挡', () => {
   assert.ok(page.includes('.row.three.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.45fr)}'), '台数列加宽');
   assert.ok(page.includes('.g4n-row input{min-width:78px;font-size:12px}'), '输入框最小宽度支持1000');
 });
+
+test('覆盖≠容量比例：qwen27b 24台容量比例100%而有效覆盖99.883%，KPI副标题明确区分', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:24, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r = h.compute(base);
+  assert.ok(Math.abs(r.peakModel.capacityFraction - 1) < 1e-9);
+  assert.ok(Math.abs(r.kv.cache.coverage - 0.99883) < 1e-4, '有效覆盖约99.883%');
+  h.cfg(base); api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('容量比例 100%'), 'KPI副标题显示容量比例100%');
+  assert.ok(html.includes('有效覆盖受各层份额/读回约束'));
+  assert.ok(html.includes('覆盖率≠容量比例'), '帮助区分容量比例与有效覆盖');
+});
