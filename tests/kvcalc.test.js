@@ -2237,3 +2237,15 @@ test('新会话比例写入连锁：每请求写入含fresh全量、日写入与
     assert.ok(Math.abs(k.lifeYr - expectedLife) < 1e-9, `p=${p} life ${k.lifeYr} vs ${expectedLife}`);
   }
 });
+
+test('HBM内布局输出：新增可缓存历史前缀KV条数，并区分完整请求数', () => {
+  h.cfg({ gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', g1On:true, freshSessionPct:5 });
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('可缓存历史前缀KV条数（集群）'), 'HBM布局出现历史前缀KV条数');
+  assert.ok(html.includes('可缓存完整请求数（按整请求KV）'), '保留/明确完整请求数');
+  assert.ok(!/undefined|NaN/.test(html));
+});
