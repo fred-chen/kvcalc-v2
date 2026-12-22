@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.89** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.90** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -384,3 +384,10 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - PD `pdParallelCompatible(p,d,m)`：除 decode PP=prefill PP或1、attention TP一侧整除外，按common/conn.py增加SWA混合模型(hasSwa，如dsv41)在PP>1时禁止P/D不同attention TP；dsv41本身PP已被禁止；
 - DeepSeek-V4.1 full DPA附加条件备注：需CUDA、attn_cp_size=1、moe_a2a_backend∈{none,megamoe}（HIP仅none）；计算器未建模CP/backend，部署时须满足；
 - config自检补MoE topk与shared expert intermediate核对；测试核对config固化与scheduled raw config一致性。
+
+
+## KV告警分级（v2.90）
+
+- 按与理论天花板相对差距分级：并发/命中差距 >20% → 强烈红色告警(strong)；10–20% → 琥珀色中等告警(warn)；<10% → 浅灰轻微提示(mild，可忽略)。差距比例取并发缺口/全命中理论并发 与 命中缺口/理论命中 的较大值；
+- 轻微提示不显示详细“提升限制点”，一行说明差距很小可忽略；中等告警使用琥珀色并降低字重；只有>20%差距保留强烈红框；
+- 截图126.4 vs148.4=14.8% → 中等琥珀色告警。

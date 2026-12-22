@@ -2688,3 +2688,30 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
     }
   } finally { api.setObjective('concurrency'); }
 });
+
+test('KV告警分级：>20%强红、10–20%琥珀、<10%浅灰轻微提示', () => {
+  const sev = api.kvAlertSeverity;
+  assert.equal(sev(79,100,0,1), 'strong', '21%缺口→强告警');
+  assert.equal(sev(80,100,0,1), 'warn', '20%缺口→中等');
+  assert.equal(sev(90,100,0,1), 'warn', '10%缺口→中等');
+  assert.equal(sev(91,100,0,1), 'mild', '9%缺口→轻微');
+  assert.equal(sev(0,null,0.21,1), 'strong', '命中缺口21%→强告警（无并发数据时回退命中比）');
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('.alert.warn{border-color:#fedf89;background:#fffaeb}'));
+  assert.ok(page.includes('.alert.mild .h .x{display:none}'));
+  assert.ok(page.includes('该差距较小，可忽略'));
+
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' });
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('class="alert warn"'), '截图14.8%缺口应降级为琥珀色中等告警');
+  assert.ok(html.includes('KV存储性能受限：接近理论天花板'));
+  assert.ok(!html.includes('class="alert strong"'), '14.8%不应使用强烈红色告警');
+});
