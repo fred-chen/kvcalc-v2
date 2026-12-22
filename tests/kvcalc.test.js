@@ -1394,9 +1394,12 @@ test('负载输入：仅自定义场景可编辑，切自定义保留前一场�
   // 切到其它预设，由 syncScenario 填预设值；再切自定义保留上一场景数字并解锁
   const sc = h.document.getElementById('scenario');
   sc.value = 'chat'; api.syncScenario(); api.syncLoadInputs(); api.render();
+  assert.equal(String(h.document.getElementById('freshSessionPct').value), '65', 'chat场景预设fresh=65');
   const before = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
     .map(id => h.document.getElementById(id).value);
   sc.value = 'custom'; api.syncScenario(); api.syncLoadInputs(); api.render();
+  assert.equal(String(h.document.getElementById('freshSessionPct').value), '65', '自定义保留上一场景fresh值');
+  assert.equal(h.document.getElementById('freshSessionPct').disabled, false, '自定义fresh可编辑');
   const after = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
     .map(id => h.document.getElementById(id).value);
   assert.deepEqual(after, before, '选择自定义保留前一场景的数值');
@@ -1805,7 +1808,7 @@ const PAIR_FACTORS = {
   pdMode: ['auto','split','pd'], cache: ['off','hbm','g2','g25','g35'],
   dist: ['uniform','normal','lognormal','trace'], wsHours: [0.5,1,24],
   topology: [[32,16],[64,8],[128,4],[256,2]], memUtil: [60,90,99],
-  objective: ['concurrency','throughput'], slaPct: ['mean','95','99'],
+  objective: ['concurrency','throughput'], slaPct: ['mean','95','99'], freshSessionPct: [0,10,65,100],
   nvBW: [300,900,1800], rdmaBW: [80,320,800], pcieBW: [60,120,240], ddrBW: [480,960,1920],
   busyWindow: [[8,16],[10,17],[0,24]], loadMix: [[100,30],[80,50]],
   g2GB: [256,512,1024], g25GB: [512,1024,2048], g4CapTB: [96,384,768],
@@ -1859,13 +1862,13 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
   const seenLevels = Object.fromEntries(Object.keys(PAIR_FACTORS).map(k => [k, new Set()]));
   const byModel = {}, byCache = {};
   const EXPECTED_ERRORS = new Set([
-    'qwen38|b200|fp8|fp8|coding|split|hbm|2|1|90|64x8|16',
-    'qwen38|h100|fp8|fp8|coding|split|hbm|2|1|90|64x8|8',
-    'glm53|a100|bf16|bf16|math|auto|g25|0|1|60|256x2|8',
-    'qwen38|bw1100|fp4|bf16|sci|pd|g2|4|1|99|128x4|8',
-    'glm53|b200|fp8|fp8|doc|split|hbm|2|1|90|64x8|32',
-    'kimi31|s2000|int4|bf16|agent|auto|g35|8|1|60|32x16|8',
-    'glm53|rt4090|bf16|bf16|agent|auto|off|0|1|60|32x16|8'
+    'glm53flash|h200|fp8|fp4|chat|pd|hbm|2|1|90|64x8|8',
+    'qwen38|b200|bf16|fp8|chat|split|g2|2|1|60|256x2|16',
+    'glm53|b300|bf16|bf16|agent|auto|off|2|1|60|32x16|8',
+    'dsv41|h200|int4|fp8|chat|split|g35|2|1|90|64x8|32',
+    'kimi31|rt4090|bf16|bf16|coding|auto|off|8|0|60|32x16|8',
+    'kimi31|bw1100|bf16|bf16|math|auto|off|0|1|60|32x16|8',
+    'glm53|rt4090|bf16|bf16|sci|auto|off|0|1|60|32x16|8'
   ]);
   try {
   for(const row of rows){
@@ -1884,7 +1887,7 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
       memUtil:row.memUtil, model:row.model, wq:row.wq, kq:row.kq, scenario:row.scenario,
       histLen:hist, newLen, outLen, ttftTarget, tpsTarget:row.tpsTarget,
       pdMode:row.pdMode, g1On:g1, g2On:g2, g25On:g25, g4On:g4,
-      wsHours:row.wsHours, kvHitDist:row.dist, slaPct:row.slaPct,
+      wsHours:row.wsHours, freshSessionPct:row.freshSessionPct, kvHitDist:row.dist, slaPct:row.slaPct,
       busyFrom:row.busyWindow[0], busyTo:row.busyWindow[1],
       busyLoad:row.loadMix[0], idleLoad:row.loadMix[1],
       g2GB:row.g2GB, g25GB:row.g25GB, g4CapTB:row.g4CapTB, g4Bw:row.g4Bw, g4N:row.g4N,
@@ -1901,7 +1904,7 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     assert.deepEqual(collectBadNumbers(r), [], `${row.model}/${row.gpu}/${row.wq}/${row.kq}/${row.scenario}/${row.pdMode}/${row.cache} 出现NaN/Infinity`);
     assert.deepEqual(collectUndefined(r), [], `${row.model}/${row.gpu}/${row.wq}/${row.kq}/${row.scenario}/${row.pdMode}/${row.cache} 出现undefined字段`);
     assert.ok(r.kv && r.sla, '成功结果应有kv/sla结构');
-    if(g1 && !r.kvFallback && row.scenario !== 'custom') assert.ok(r.peakModel, '启用G1且未回退应有工作集peakModel');
+    if(g1 && !r.kvFallback && r.cfg.histLen > 0) assert.ok(r.peakModel, '启用G1且未回退且有有效历史前缀应有工作集peakModel');
     if(r.kv){
       assert.ok(r.effHit >= 0 && r.effHit <= r.kv.histShare + 1e-9, 'effHit应在[0,histShare]');
       if(r.kv.cache){
@@ -1944,7 +1947,7 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     api.setObjective('concurrency');
   }
   assert.deepEqual([...errsActual].sort(), [...EXPECTED_ERRORS].sort(), '不可行组合集合必须与快照一致');
-  assert.equal(ok, 222, '其余行都应成功');
+  assert.equal(ok, 257, '其余行都应成功');
   assert.equal(cleanErrors, 7, '仅允许7个快照不可行组合');
   for(const [k,vals] of Object.entries(PAIR_FACTORS)){
     for(const v of vals) assert.ok(seenLevels[k].has(JSON.stringify(v)), `成功结果未覆盖 ${k}=${JSON.stringify(v)}`);
@@ -2059,4 +2062,54 @@ test('同一输入重复计算确定性：关键结果一致', () => {
   assert.equal(a.effHit, b.effHit);
   assert.equal(a.kv.cache.coverage, b.kv.cache.coverage);
   assert.equal(a.kv.cacheEntries, b.kv.cacheEntries);
+});
+
+test('场景列表更新与全新会话预设：coding/agent/chat', () => {
+  assert.deepEqual(api.SCENARIOS.coding.inLen, 129000);
+  assert.deepEqual(api.SCENARIOS.coding.hist, 96);
+  assert.deepEqual(api.SCENARIOS.coding.outLen, 200);
+  assert.deepEqual(api.SCENARIOS.coding.fresh, 10);
+  assert.deepEqual(api.SCENARIOS.agent.inLen, 110000);
+  assert.deepEqual(api.SCENARIOS.agent.hist, 94);
+  assert.deepEqual(api.SCENARIOS.agent.outLen, 300);
+  assert.deepEqual(api.SCENARIOS.agent.fresh, 10);
+  assert.deepEqual(api.SCENARIOS.chat.fresh, 65);
+  for(const k of ['math','doc','sci','custom']) assert.equal(api.SCENARIOS[k].fresh, 0);
+  h.cfg({scenario:'coding', histLen:47600, newLen:8400, outLen:700, freshSessionPct:10});
+  api.syncScenario();
+  assert.equal(String(h.document.getElementById('freshSessionPct').value), '10');
+  assert.equal(h.document.getElementById('freshSessionPct').disabled, true, '非自定义fresh锁定');
+});
+
+test('全新会话比例：等效历史/新增公式、不双重折扣、raw条目保留、p=100退化', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', histLen:40000, newLen:8000, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', g1On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95' };
+  const p0 = h.compute({...base, freshSessionPct:0});
+  const p10 = h.compute({...base, freshSessionPct:10});
+  const p100 = h.compute({...base, freshSessionPct:100});
+  assert.equal(p0.cfg.histLen, 40000, 'p=0不改变原始histLen');
+  assert.ok(Math.abs(p10.cfg._rawHistLen - 40000) < 1e-9);
+  assert.ok(Math.abs(p10.cfg.histLen - 0.9*40000) < 1e-6, 'H_eff=(1-p)H');
+  assert.ok(Math.abs(p10.cfg.newLen - (8000 + 0.1*40000)) < 1e-6, 'N_eff=N+pH');
+  assert.ok(Math.abs(p10.cfg.inLen - 48000) < 1e-9, 'I保持不变');
+  assert.ok(Math.abs(p10.kv.histShare - 0.9*40000/48000) < 1e-6, '有效历史占比=(1-p)*rawHistShare');
+  assert.ok(p10.effHit <= p10.kv.histShare + 1e-9, 'effHit不超有效历史上限');
+  const rawH = 40000, rawShare = rawH / 48000;
+  assert.ok(p10.effHit <= (1-0.1) * rawShare + 1e-9, '不双重折扣');
+  // cacheEntries按rawH，不按H_eff：与唯一可存容量/(rawH×kvTok)对齐
+  const c10 = p10.kv.cache;
+  const layerCapMax = Math.max(...c10.layers.map(l => l.cap || 0));
+  // G1 only + persistent off => HBM is only enabled unique layer
+  assert.ok(Math.abs(c10.cacheEntries - layerCapMax/(rawH*p10.kvTok)) < 1e-3, 'cacheEntries按rawH');
+  assert.ok(p100.effHit === 0, 'p=100总命中为0');
+  assert.ok(p100.kv.cacheEntries > 0 && Number.isFinite(p100.kv.cacheEntries), 'p=100缓存条数按rawH仍有限');
+  assert.ok(Math.abs(p100.kv.writeTok - (48000 + 700)) < 1e-6, 'p=100 write=I+outLen');
+  assert.ok(!/undefined|NaN/.test(JSON.stringify(p100)), 'p=100无NaN/undefined');
+  // G1关闭时fresh不影响完全重算
+  const off0 = h.compute({...base, g1On:false, freshSessionPct:0});
+  const off10 = h.compute({...base, g1On:false, freshSessionPct:10});
+  assert.equal(off0.nopd.concurrency, off10.nopd.concurrency);
+  assert.equal(off0.effHit, 0);
 });

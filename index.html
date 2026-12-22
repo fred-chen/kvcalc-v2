@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.67 · 2026-12</span>
+    <span class="badge" id="ver">v2.68 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -352,11 +352,12 @@
       <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span><button class="help-btn" type="button" data-help="loadHint" aria-label="负载输入说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
-        <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
+        <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每请求新增 / 全新会话比例 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。全新会话比例是请求级比例（不是在线人数/会话数）：全新会话无历史前缀可复用、全部重算；有效历史前缀=(1-新会话比例)×续会话历史前缀，平均新增=newLen+新会话比例×histLen。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
         <div class="row two">
-          <div><label>历史前缀 <span class="q">tok（勾选 G1 HBM 缓存后命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
+          <div><label>历史前缀 <span class="q">tok（续会话可复用）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每请求新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
         </div>
+        <div class="row"><label>全新会话比例 <span class="q">%（请求级，无历史前缀、全部重算）</span></label><input type="number" id="freshSessionPct" value="10" min="0" max="100" step="0.1"></div>
         <div class="row two">
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
           <div><label>历史前缀占比 <span class="q">%</span></label><input type="text" id="hitShow" value="85%" readonly style="background:#f6f8fb"></div>
@@ -407,7 +408,7 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×histLen×kvTok；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=历史前缀占比×F(r)，再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
+        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×histLen×kvTok；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=有效历史前缀占比×F(r)，有效历史=(1-全新会话比例)×续会话历史占比；全新会话无历史可复用，已按全量重算计入；再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
         <details class="adv" id="kvAdvanced">
           <summary>高级</summary>
           <div class="adv-body">
@@ -582,13 +583,13 @@ const MODELS = {
 // 7 档：≤1min / 1–5min / 5–15min / 15–60min / 1–6h / 6–24h / >24h，每行和 100。
 // coding/agent 参考 arXiv:2612.11778 生产 trace 的量级；其余为初始估计，不是行业标准。
 const SCENARIOS = {
-  coding: {n:"编程 (Coding)",        inLen:56000, outLen:700,  hist:85},
-  agent:  {n:"智能体 (Agent)",       inLen:35000, outLen:1000, hist:70},
-  chat:   {n:"多轮对话",             inLen:3000,  outLen:350,  hist:50},
-  math:   {n:"数学推理",             inLen:400,   outLen:4000, hist:10},
-  doc:    {n:"文档理解",             inLen:45000, outLen:900,  hist:25},
-  sci:    {n:"科学研究",             inLen:60000, outLen:5000, hist:30},
-  custom: {n:"自定义（手动填长度）",  inLen:8192,  outLen:512,  hist:0}
+  coding: {n:"编程 (Coding)",        inLen:129000, outLen:200,  hist:96, fresh:10},
+  agent:  {n:"智能体 (Agent)",       inLen:110000, outLen:300,  hist:94, fresh:10},
+  chat:   {n:"多轮对话",             inLen:3000,  outLen:350,  hist:50, fresh:65},
+  math:   {n:"数学推理",             inLen:400,   outLen:4000, hist:10, fresh:0},
+  doc:    {n:"文档理解",             inLen:45000, outLen:900,  hist:25, fresh:0},
+  sci:    {n:"科学研究",             inLen:60000, outLen:5000, hist:30, fresh:0},
+  custom: {n:"自定义（手动填长度）",  inLen:8192,  outLen:512,  hist:0, fresh:0}
 };
 
 /* ---------------- 实测校准常数（ai4090，2026-12） ---------------- */
@@ -782,6 +783,7 @@ function readCfg(){
     dwpd: Math.max(0.1, num("dwpd", 1)),
     lifeYr: Math.max(1, num("lifeYr", 5)),
     wsHours: clamp(num("wsHours", 2), 0.1, 72),
+    freshSessionPct: clamp(num("freshSessionPct", 0), 0, 100),
     kvHitDist: (() => { const v = $("kvHitDist") ? $("kvHitDist").value : "uniform"; return ["uniform","normal","lognormal","trace"].includes(v) ? v : "uniform"; })(),
     objective: objectiveMode
   };
@@ -1338,6 +1340,23 @@ function loadRatio(cfg){
   return {r: cfg.inLen / cfg.outLen, inShare: cfg.inLen / tot, outShare: cfg.outLen / tot};
 }
 
+function applyFreshSession(cfg){
+  if(!cfg || cfg._freshApplied || !cfg.kvOn) return cfg;
+  const pct = clamp(Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0, 0, 100);
+  const p = pct / 100;
+  if(!(p > 0)) return cfg;
+  const H = Math.max(0, cfg.histLen || 0);
+  const N = Math.max(1, cfg.newLen || 0);
+  const I = cfg.inLen != null ? cfg.inLen : H + N;
+  const H_eff = (1 - p) * H;
+  const N_eff = N + p * H; // (1-p)*N + p*(H+N)
+  return Object.assign({}, cfg, {
+    histLen: H_eff, newLen: N_eff, inLen: I, ctxLen: Math.max(256, I),
+    hitRate: clamp(Math.round(H_eff / Math.max(1, I) * 100), 0, 100),
+    _freshApplied: true, _freshOriginalPct: pct, _rawHistLen: H, _rawNewLen: N
+  });
+}
+
 function histShareOf(cfg){
   // 缓存模型迭代时可用 _hitOverride 传入“总输入 token 命中率”，避免内部重复求值。
   if(cfg && cfg._hitOverride != null) return clamp(cfg._hitOverride, 0, 1);
@@ -1504,16 +1523,22 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, c
         hist0WriteBwShort = layers.some(t => (t.writeBytes || 0) > 0 && reqRate * (t.writeBytes || 0) > (t.writeBw || 0) + 1e-9);
       }
     }
+    const rawHistLenEarly = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : histLen;
+    const rawBytesEarly = Math.max(0, rawHistLenEarly) * kvTok;
+    const entriesEarly = rawBytesEarly > 0 ? uniqueCacheCapacity(layers) / rawBytesEarly : 0;
     return {coverage:0, histShare, effHit:0, layers, readMs:0, writeMs:hist0WriteMs,
             writeBytes:hist0Writes, missBytes:histBytes, readBwShort:false, writeBwShort:hist0WriteBwShort,
-            converged:true, oscillated:false, cacheEntries:0, cachedRequests:0, capacityFraction:0};
+            converged:true, oscillated:false, cacheEntries:entriesEarly, cachedRequests:0, capacityFraction:0};
   }
   const layerCaps = layers.map(t => Math.max(0, t.cap || 0));
   const sumCap = layerCaps.reduce((a,c) => a + c, 0);
   // G2/G2.5/G3.5是KV副本：唯一可存容量取最大单层，不能把复制副本容量相加。
   const uniqueCap = uniqueCacheCapacity(layers);
   const totalCap = sumCap;
-  const cacheEntries = uniqueCap / histBytes;
+  // 可存历史前缀请求条目按续会话完整历史 rawHistLen 计；不能用(1-p)H_eff放大条数。
+  const rawHistLen = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : histLen;
+  const rawHistBytes = Math.max(0, rawHistLen) * kvTok;
+  const cacheEntries = rawHistBytes > 0 ? uniqueCap / rawHistBytes : 0;
   const nCacheInstances = Math.max(1, nInst || 1);
   let coverage0, desired, capacityFraction = 0;
   if(cfg._peakCfullCluster != null && isFinite(cfg._peakCfullCluster) && cfg._peakCfullCluster > 0){
@@ -1534,7 +1559,7 @@ function evalCacheCoverage(cfg, tiers, B, histLen, kvTok, reqRate, prefillTps, c
     coverage0 = clamp(Math.min(B, cacheEntries) / B, 0, 1);
     let remainingCachedEntries = Math.min(B, cacheEntries);
     desired = layers.map(t => {
-      const layerEntries = histBytes > 0 ? Math.max(0, t.cap || 0) / histBytes : 0;
+      const layerEntries = rawHistBytes > 0 ? Math.max(0, t.cap || 0) / rawHistBytes : 0;
       const got = Math.min(remainingCachedEntries, layerEntries);
       remainingCachedEntries -= got;
       return B > 0 ? got / B : 0;
@@ -1888,6 +1913,7 @@ function computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerR
    主计算
    ===================================================================== */
 function computeCore(cfg, noAlt){
+  cfg = applyFreshSession(cfg);
   const g = GPUS[cfg.gpu];
   const m = MODELS[cfg.model];
   if(!g || !m) return {error: "未选择型号"};
@@ -2373,7 +2399,8 @@ function computeCore(cfg, noAlt){
   let wCluster, pInFlight = 0, dInFlight = 0, pGpus = 0, dGpus = 0;
   let prefixHbm = 0, dFreeHbm = 0, kvInstances, residentPerInst, kvInFlight;
   let prefixSlotsRaw = 0;
-  const histEntryBytes = Math.max(1, (cfg.histLen || 0) * kvTok);
+  const rawHistEntryLen = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
+  const histEntryBytes = Math.max(1, rawHistEntryLen * kvTok);
   if(usePD){
     wCluster = 0;
     for(const x of pd.best.pMix){
@@ -2583,6 +2610,7 @@ function clusterReqRate(r){
       再用该实际命中重新求解SLA并发（形状/P-D可重新枚举）。
    G1不勾选或强制完全重算时跳过。 */
 function computeCoreWithPeak(cfg, noAlt){
+  cfg = applyFreshSession(cfg);
   if(!cfg.kvOn || !(cfg.histLen > 0) || cfg._idealCache || cfg._peakCfullCluster != null || cfg._skipPeakDiscount)
     return computeCore(cfg, noAlt);
   const idealCfg = Object.assign({}, cfg, {_idealCache: true});
@@ -2602,6 +2630,10 @@ function computeCoreWithPeak(cfg, noAlt){
   actual.peakModel = {
     busyHours, TpeakSec, peakWindowHours: wsHours,
     workingSetHours: wsHours, fixedWorkingSet: false,
+    freshSessionPct: cfg.freshSessionPct || 0,
+    rawHistLen: Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : cfg.histLen,
+    rawNewLen: Number.isFinite(cfg._rawNewLen) ? cfg._rawNewLen : cfg.newLen,
+    rawHistShare: (Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : cfg.histLen) / Math.max(1, cfg.inLen),
     hitDist: cfg.kvHitDist || 'uniform',
     idealRate, idealPeakRequests,
     idealConc: modeConc(ideal), idealDecodeTok: ideal.decodeTok || 0,
@@ -3259,7 +3291,7 @@ function renderMethod(){
     <ul style="margin:6px 0 10px;padding-left:20px">
       <li><b>理想潜力：</b>先假设所有历史前缀都能由HBM命中（仅新增提示词仍重算），求本硬件/场景的SLA理想请求率R85与并发天花板；该步仅用于反推理想峰值容量，不作为实际命中展示。</li>
       <li><b>全量工作集理想池：</b>C_full = R85 × 参考时间秒数 × histLen × 每token KV；参考时间默认2小时、可在KV“高级”调整，与输入区忙时窗口解耦；按当前硬件参考时间内不重复请求的完整历史前缀KV计。</li>
-      <li><b>现实命中：</b>当前配置各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 r=min(1, C_pool/C_full)；按KV命中分布F(r)得到有效历史前缀覆盖率（高级可选统一/正态/对数正态/Qwen trace校准分布；再受层读回/带宽/慢层约束）；总输入命中=历史前缀占比×覆盖率。只缓存历史前缀，不依赖外部trace请求数量。启用更多缓存层时推荐形态会重优化：服务率不回退，但历史前缀覆盖率/命中率可能随形态变化。</li>
+      <li><b>现实命中：</b>当前配置各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 r=min(1, C_pool/C_full)；按KV命中分布F(r)得到有效历史前缀覆盖率（高级可选统一/正态/对数正态/Qwen trace校准分布；再受层读回/带宽/慢层约束）；总输入命中=有效历史前缀占比×覆盖率；有效历史占比=(1-全新会话比例)×续会话历史占比；全新会话无历史前缀可复用、全部重算。只缓存历史前缀，不依赖外部trace请求数量。启用更多缓存层时推荐形态会重优化：服务率不回退，但历史前缀覆盖率/命中率可能随形态变化。</li>
       <li><b>层速度/写入：</b>各层按容量份额承担命中；读回耗时计入TTFT；读回不短于重算的层按重算；新提示词+decode输出写入，未命中历史前缀重算KV也计入写入，消耗层写带宽并影响TTFT/并发与SSD寿命；不模拟逐条LRU/LFU。</li>
       <li><b>迭代：</b>实际命中降低后重新平衡P/D形状与并发；每个候选形态/并发重复命中→TTFT→SLA；容量比例r由当前形状总池与全量工作集理想池比较。推荐目标保留并发最高/吞吐最高两个选项。</li>
     </ul>    <br><br>
@@ -3466,7 +3498,8 @@ function kvPoolInfo(r){
   const n = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
   const perInstBytes = uniqueCacheCapacity(k.layers || []);
   const bytesTotal = perInstBytes * Math.max(1, n);
-  const histBytes = Math.max(1, (r.cfg.histLen || 0) * r.kvTok);
+  const rawH = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : (r.cfg.histLen || 0);
+  const histBytes = Math.max(1, rawH * r.kvTok);
   return {entries: bytesTotal / histBytes, bytes: bytesTotal};
 }
 
@@ -3590,7 +3623,7 @@ function renderKV(r, cfg){
     <div class="kv-kpi-grid">
       ${(() => { const pi = kvPoolInfo(r); return `<div class="kv-kpi"><div class="cap">KV缓存池可存历史前缀请求（总）</div><div class="num">${fmt(pi.entries, 0)}<span class="u">条</span></div><div class="sub">${r.usePD ? "P池" : ""}各启用层副本唯一容量（持久化主副本/最大单层） ÷ 单请求历史前缀KV${r.usePD ? "" : ` · SLA并发 ${fmt(k.base.conc, 0)} → ${fmt(k.withKV.conc, 0)}`}</div></div>`; })()}
       <div class="kv-kpi"><div class="cap">历史前缀覆盖</div><div class="num">${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">当前总池容量 / 全量工作集理想池</div></div>
-      <div class="kv-kpi"><div class="cap">总输入命中</div><div class="num">${fmt((k.effHit || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">历史前缀占比 × 有效覆盖率</div></div>
+      <div class="kv-kpi"><div class="cap">总输入命中</div><div class="num">${fmt((k.effHit || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">有效历史占比 × 有效覆盖率</div></div>
       ${k.g4OnlyGB > 0 ? `<div class="kv-kpi"><div class="cap">SSD 寿命</div><div class="num">${lifeText}</div><div class="sub">${lifeBad ? "低于目标" : "满足目标"} ${cfg.lifeYr} 年 · 持久化 write-through</div></div>` : ""}
       <div class="kv-kpi"><div class="cap">最近KV可保留</div><div class="num">${kvRetainText(r)}</div><div class="sub">按当前请求到达率折算</div></div>
     </div>
@@ -3605,12 +3638,13 @@ function renderKV(r, cfg){
       <tbody>
         <tr><td>全量工作集参考时间</td><td class="num">${fmt(r.peakModel.peakWindowHours, 1)} 小时</td><td>高级可调（默认2小时）；与忙时窗口解耦；忙时窗口只用于忙闲负荷加权/SSD日写入</td></tr>
         <tr><td>KV命中分布</td><td>${KV_HIT_DIST_LABELS[r.peakModel.hitDist || "uniform"] || "统一分布"}</td><td>容量比例 r 经 F(r) 映射为有效历史前缀覆盖率</td></tr>
+        <tr><td>全新会话比例</td><td class="num">${fmt(r.peakModel.freshSessionPct || 0, 1)}%</td><td>请求级；全新会话无历史前缀、全部重算；有效历史=(1-p)×续会话历史占比 ${fmt((r.peakModel.rawHistShare || 0) * 100, 1)}%</td></tr>
         <tr><td>理想全命中请求率 R85</td><td class="num">${fmt(r.peakModel.idealRate, 2)} req/s</td><td>假设历史前缀全部HBM命中，仅新增提示词仍重算</td></tr>
         <tr><td>参考时间理想请求数</td><td class="num">${fmt(r.peakModel.idealPeakRequests, 0)} 条</td><td>R85 × 参考时间秒数</td></tr>
-        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>1小时不重复请求数 × histLen × 每token KV（只缓存历史前缀）</td></tr>
+        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>参考时间内不重复请求数 × 平均可复用历史前缀 × 每token KV</td></tr>
         <tr><td>当前配置总池（去重后） C_pool</td><td class="num">${bytes(r.peakModel.actualCpoolCluster)}</td><td>持久化开启时以G3.5主副本容量为唯一池，未开启时取最大单层副本；再按缓存实例数换算集群总池；不把重复副本容量相加</td></tr>
         <tr><td>容量比例 r</td><td class="num">${fmt((r.peakModel.capacityFraction || 0) * 100, 2)}%</td><td>按KV命中分布F(r)映射；有效覆盖率再受层读回/带宽/慢层约束</td></tr>
-        <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>历史前缀占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
+        <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>有效历史占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
       </tbody>
     </table>` : ""}
     ${k.g4OnlyGB > 0 ? `
@@ -3630,7 +3664,7 @@ function renderKV(r, cfg){
     <div class="help-body" id="kvOutputHelp" hidden>
       <div><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；G2/G2.5/G3.5为复制层，持久化开启时唯一可存容量取G3.5主副本容量，未开启时取最大单层容量；不把副本容量相加；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。</div>
       <div><b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
-      <div><b>现实工作集口径：</b>场景历史前缀占比（如coding 85%）是最终命中上限，写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × histLen × 每token KV</b>。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=历史前缀占比×覆盖率。各层按容量份额承担命中。缓存池只保存完整历史前缀KV（每请求占 histLen×每token KV）；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
+      <div><b>现实工作集口径：</b>场景“历史前缀占比”是续会话请求的条件口径（全新会话没有历史前缀可复用）；设全新会话比例为p，则平均可复用历史H_eff=(1-p)H，平均新增N_eff=N+pH，总输入I不变；有效历史前缀占比=(1-p)×续会话历史占比；写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × H_eff × 每token KV</b>（H_eff为平均可复用历史前缀）。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=有效历史前缀占比×覆盖率。各层按容量份额承担命中。缓存条数按续会话完整历史H计算（fresh不占用可复用池）；全新会话仍按全量输入重算并计入write-through写入与SSD寿命；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
       ${k.g4OnlyGB > 0 ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实工作集命中约束。</div>` : ""}
     </div>
   </div>`;
@@ -3668,6 +3702,7 @@ function syncScenario(){
   const hist = Math.round(s.inLen * (s.hist || 0) / 100);
   $("histLen").value = hist;
   $("newLen").value  = Math.max(1, s.inLen - hist);
+  $("freshSessionPct").value = s.fresh || 0;
   $("outLen").value  = s.outLen;
   // 场景预设的默认 TTFT 目标：整个前缀长度 ÷ 25,000 tok/s（1M 前缀约 40s）
   $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
@@ -3677,7 +3712,7 @@ function syncScenario(){
 
 function syncLoadInputs(){
   const custom = $("scenario").value === "custom";
-  for(const id of ["histLen","newLen","outLen","ttftTarget","tpsTarget"]){
+  for(const id of ["histLen","newLen","freshSessionPct","outLen","ttftTarget","tpsTarget"]){
     const el = $(id);
     if(el) el.disabled = !custom;
   }
@@ -3716,7 +3751,7 @@ function init(){
   $("pdMode").addEventListener("change", render);
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
                "wq","kq",
-               "busyFrom","busyTo","busyLoad","idleLoad","wsHours","kvHitDist","g1On",
+               "busyFrom","busyTo","busyLoad","idleLoad","freshSessionPct","wsHours","kvHitDist","g1On",
                "g2On","g25On","g4On","tpForce","ppForce",
                "g2GB","g25GB","g4CapTB","g4Bw","g4N","nodeStoreBw","dwpd","lifeYr"];
   for(const id of ids){
