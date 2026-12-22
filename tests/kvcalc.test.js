@@ -2354,3 +2354,23 @@ test('计算吞吐非服务吞吐：缓存容量增加→并发/服务率/有效
   assert.ok(served5 > served4, '总服务token吞吐应随容量提升');
   assert.ok(r5.effHit > r4.effHit, '有效命中提升');
 });
+
+test('理论150 vs 实际128：G3.5读回延迟/带宽导致并发未达天花板，输出红字提示', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5,
+    freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' });
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV存储性能受限'), '全命中理论并发未达时应有红字提示');
+  assert.ok(html.includes('综合命中已达理论上限'), '命中已达理论上限但并发未达');
+  assert.ok(html.includes('并发未达全命中理论天花板'), '并发缺口原因');
+  assert.ok(html.includes('当前 127.8 条 < 理论 149.8 条'), '当前128 vs理论150');
+  assert.ok(html.includes('G3.5 持久化存储'), '具体慢层');
+  assert.ok(html.includes('ms/请求（读带宽'), '读回延迟与读带宽');
+  assert.ok(html.includes('提升限制点'), '明确提升限制点');
+});

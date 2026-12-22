@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.75 · 2026-12</span>
+    <span class="badge" id="ver">v2.76 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -2636,6 +2636,8 @@ function computeCoreWithPeak(cfg, noAlt){
   const ideal = computeCore(idealCfg, true);
   if(ideal.error) return ideal;
   const idealRate = clusterReqRate(ideal);
+  // 当前场景（含新会话比例）的全命中理论天花板：用于判断实际并发是否受KV存储读回延迟/带宽限制。
+  const idealMixed = computeCore(Object.assign({}, appliedCfg, {_idealCache: true}), true);
   // 全量工作集参考时间默认2小时，可在KV“高级”调整；与忙时窗口解耦，忙时窗口只用于忙闲负荷加权/SSD日写入。
   const busyHours = clamp((appliedCfg.busyTo || 0) - (appliedCfg.busyFrom || 0), 0, 24);
   const wsHours = clamp(Number.isFinite(appliedCfg.wsHours) ? appliedCfg.wsHours : 2, 0.1, 72);
@@ -2656,6 +2658,8 @@ function computeCoreWithPeak(cfg, noAlt){
     hitDist: appliedCfg.kvHitDist || 'uniform',
     idealRate, idealPeakRequests,
     idealConc: modeConc(ideal), idealDecodeTok: ideal.decodeTok || 0,
+    fullHitConc: (idealMixed && !idealMixed.error) ? modeConc(idealMixed) : null,
+    fullHitRate: (idealMixed && !idealMixed.error) ? clusterReqRate(idealMixed) : null,
     histBytes, CfullCluster,
     actualCpoolCluster: peak ? uniqueCacheCapacity(peak.layers)
       * Math.max(1, actual.usePD ? (actual.pd && actual.pd.best ? actual.pd.best.pInstances : 1)
@@ -2872,11 +2876,23 @@ function renderKvAlerts(r){
     const names = writeShortLayers.map(l => l.name).join('、') || '持久化/最快写层';
     reasons.push(`写带宽受限：${names} 在请求率 ${fmt(reqRate, 2)} req/s 下，每请求写入超过有效写带宽，写回/命中受限。提升限制点：提高这些层写带宽（G3.5节点存储/设备带宽或G2 PCIe/DDR带宽）或降低请求率/每请求写入。`);
   }
-  if(!reasons.length || theoreticalMax - actualHit <= 1e-6) return "";
+  const actualConc = r.usePD ? (r.pd && r.pd.best ? r.pd.best.conc : 0) : (r.nopd ? r.nopd.concurrency : 0);
+  const fullHitConc = r.peakModel && Number.isFinite(r.peakModel.fullHitConc) ? r.peakModel.fullHitConc : null;
+  const concGap = fullHitConc != null ? Math.max(0, fullHitConc - actualConc) : 0;
+  if(concGap > 0.05){
+    const slow = layers.filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
+    const slowText = slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs || 0, 1)}ms/请求（读带宽${fmt((l.readBw || 0)/1e9, 1)} GB/s）`).join('、') || 'KV层';
+    reasons.push(`并发未达全命中理论天花板：当前 ${fmt(actualConc, 1)} 条 < 理论 ${fmt(fullHitConc, 1)} 条，缺口 ${fmt(concGap, 1)} 条。虽然覆盖率/命中率可能达到理论上限，但KV层读回延迟/读带宽仍抬高TTFT、压低并发（主要读回：${slowText}）。提升限制点：提高这些层有效读带宽/节点带宽，或让命中优先由更快的HBM/G2承接、降低慢层份额。`);
+  }
+  const hitGap = Math.max(0, theoreticalMax - actualHit);
+  if(!reasons.length || (hitGap <= 1e-6 && concGap <= 0.05)) return "";
+  const hitLine = hitGap > 1e-6
+    ? `综合命中理论上限 = (1 - 新会话比例 ${fmt(p * 100, 1)}%) × 场景历史前缀占比 ${fmt(rawHistShare * 100, 1)}% = ${fmt(theoreticalMax * 100, 1)}%；当前实际输入命中 ${fmt(actualHit * 100, 1)}%，缺口 ${fmt(hitGap * 100, 1)} 个百分点。`
+    : `综合命中已达理论上限 ${fmt(theoreticalMax * 100, 1)}%，但实际并发 ${fmt(actualConc, 1)} 条仍低于当前场景全命中理论天花板 ${fmt(fullHitConc, 1)} 条（缺口 ${fmt(concGap, 1)} 条）。`;
   return `<div class="alert">
-    <div class="h"><span class="x">!</span>KV存储性能受限：综合命中未达到理论上限</div>
+    <div class="h"><span class="x">!</span>KV存储性能受限：未达到理论天花板</div>
     <div style="margin-top:6px;font-size:12px;color:#b42318;font-weight:650;line-height:1.65">
-      综合命中理论上限 = (1 - 新会话比例 ${fmt(p * 100, 1)}%) × 场景历史前缀占比 ${fmt(rawHistShare * 100, 1)}% = ${fmt(theoreticalMax * 100, 1)}%；当前实际输入命中 ${fmt(actualHit * 100, 1)}%，缺口 ${fmt(Math.max(0, theoreticalMax - actualHit) * 100, 1)} 个百分点。<br>
+      ${hitLine}<br>
       ${reasons.join('<br>')}
     </div>
   </div>`;
