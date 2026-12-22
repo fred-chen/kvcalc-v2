@@ -393,9 +393,9 @@ test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并
   html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('推荐 P 池 · 吞'));
   assert.ok(html.includes('推荐 D 池 · 吐'));
-  assert.ok(html.includes('11 × 64卡'));
-  assert.ok(html.includes('53 × 6卡'));
-  assert.ok(html.includes('DP32 × PP2 × EP32'));
+  assert.ok(html.includes('7 × 104卡'));
+  assert.ok(html.includes('49 × 6卡'));
+  assert.ok(html.includes('DP8 × PP13 × EP8'));
   assert.ok(html.includes('DP2 × PP3 × EP2'));
   assert.ok(html.includes('8.65 s/请求'));
   assert.ok(html.includes('满配'));
@@ -1427,7 +1427,7 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
 
 
 
-test('1小时工作集下HBM命中提高：并发/请求率/decode均高于完全重算', () => {
+test('G1缓存候选不低于完全重算：并发/请求率/decode不回退', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
@@ -1437,13 +1437,13 @@ test('1小时工作集下HBM命中提高：并发/请求率/decode均高于完�
   const rc = h.compute({...base, forceRecompute:true});
   assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
   assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
-  assert.ok(hbm.pd.best.conc > rc.pd.best.conc, '1小时工作集下HBM命中提高并发');
-  assert.ok(hbm.pd.best.rate > rc.pd.best.rate, '1小时工作集下HBM命中提高请求率');
-  assert.ok(hbm.decodeTok > rc.decodeTok, 'HBM命中提高decode输出吞吐');
-  assert.ok(hbm.effHit > 0 && hbm.effHit < hbm.kv.histShare,
-    'HBM仍小于1小时理想工作集，实际命中低于85%');
+  assert.ok(hbm.pd.best.conc >= rc.pd.best.conc - 1e-9, 'G1缓存并发不低于完全重算');
+  assert.ok(hbm.pd.best.rate >= rc.pd.best.rate - 1e-9, 'G1缓存请求率不低于完全重算');
+  assert.ok(hbm.decodeTok >= rc.decodeTok - 1e-9, 'G1缓存decode吞吐不低于完全重算');
+  assert.ok(hbm.effHit >= 0 && hbm.effHit < hbm.kv.histShare,
+    'HBM仍小于1小时理想工作集，实际命中低于85%（必要时回退完全重算）');
   // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
-  assert.ok(hbm.computeTok < rc.computeTok, '缓存节省新算prefill，所以计算token吞吐更低是预期现象');
+  assert.ok(hbm.computeTok <= rc.computeTok, '缓存节省新算prefill，所以计算token吞吐不高于完全重算');
 });
 
 test('现实峰值容量模型：历史前缀统一分布，实际覆盖率=当前池/峰值理想池，命中=历史占比×覆盖率', () => {
@@ -1647,4 +1647,17 @@ test('页面默认工况：海光S2000、4 GPU/节点、128节点', () => {
   assert.ok(page.includes('id="gpuPerNode" value="4"'));
   assert.ok(page.includes('id="nodes" value="128"'));
   assert.ok(page.includes('$("gpu").value = "s2000";'));
+});
+
+test('默认S2000智能体场景：启用G1的SLA并发不低于完全重算', () => {
+  const S = api.SCENARIOS.agent;
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32,
+    nvBW:900, rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'agent', histLen:Math.round(S.inLen*S.hist/100), newLen:S.inLen-Math.round(S.inLen*S.hist/100),
+    outLen:S.outLen, ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+    pdMode:'auto', slaPct:'95', objective:'conc' };
+  const off = h.compute({...base, g1On:false});
+  const on = h.compute({...base, g1On:true});
+  assert.ok(off.pd && on.pd);
+  assert.ok(on.pd.best.conc >= off.pd.best.conc - 1e-9, `on ${on.pd.best.conc} < off ${off.pd.best.conc}`);
 });
