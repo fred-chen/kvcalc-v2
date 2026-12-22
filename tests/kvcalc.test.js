@@ -2417,6 +2417,8 @@ test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（�
   h.cfg({...base, g4On:false});
   api.render();
   assert.equal(h.document.getElementById('recoG4N').disabled, true, 'G4关闭时推荐按钮禁用');
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('.btn-mini:disabled,.btn-mini[disabled]{background:#f2f4f7;border-color:var(--line);color:#98a2b3;cursor:not-allowed;opacity:.65}'), '禁用推荐按钮灰色样式');
 });
 
 test('交互性能：主渲染异步分层对比占位，flushLayerCompare可同步补齐', () => {
