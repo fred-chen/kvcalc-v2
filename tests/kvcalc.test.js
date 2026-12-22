@@ -363,7 +363,7 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
 
 test('H200 1024 GPU / GLM-5.3 BF16：1小时工作集命中下推荐纯 TP32×PP1×EP32', () => {
   const r = h.compute({ gpu: 'h200', nodes: 128, gpuPerNode: 8, nodesPerDomain: 32,
-                        nvBW: 900, wq: 'bf16', kvOn: true, wsHours: 1 });
+                        nvBW: 900, wq: 'bf16', kvOn: true, wsHours: 1, g2On: false, g25On: false, g4On: false });
   assert.ok(!r.error);
   // 1小时工作集下HBM命中提高，纯TP32×PP1以吞吐/内存获胜。
   assert.equal(r.shape.TP, 32);
@@ -386,7 +386,7 @@ test('H200 1024 GPU / GLM-5.3 BF16：1小时工作集命中下推荐纯 TP32×PP
 
 
 test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并发', () => {
-  h.cfg({ kvOn: true, wsHours: 1 });
+  h.cfg({ kvOn: true, wsHours: 1, g2On:false, g25On:false, g4On:false });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
@@ -396,7 +396,7 @@ test('推荐配置卡片：一体化与PD分别展示节点数/形态/供给/并
   assert.ok(html.includes('DP8 × PP2 × EP8'));
   assert.ok(html.includes('166 并发'));
 
-  h.cfg({ pd: true, kvOn: true, wsHours: 1 });
+  h.cfg({ pd: true, kvOn: true, wsHours: 1, g2On:false, g25On:false, g4On:false });
   h.document.getElementById('slaPct').value = '95';
   api.render();
   html = h.document.getElementById('out').innerHTML;
@@ -439,7 +439,7 @@ test('KV 开关：关闭时命中0且全量重算；开启按峰值容量比例�
   const shotBase = {
     gpu: 'h200', gpuPerNode: 8, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'glm53', wq: 'fp8', kq: 'fp8', histLen: 256000, newLen: 0,
-    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split'
+    outLen: 700, ttftTarget: 2240, tpsTarget: 80, pdMode: 'split', g2On:false, g25On:false, g4On:false
   };
   const shotOff = h.compute(Object.assign({}, shotBase, { kvOn: false }));
   assert.ok(!shotOff.error);
@@ -975,7 +975,7 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     gpu: 'h200', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'qwen27b', wq: 'bf16', kq: 'bf16', scenario: 'coding',
     histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
-    pdMode: 'split', kvOn: true, slaPct: '95'
+    pdMode: 'split', kvOn: true, slaPct: '95', g2On:false, g25On:false, g4On:false
   };
   try{
     api.setObjective('concurrency');
@@ -1072,7 +1072,7 @@ test('KV 层独立开关与叠加收益对比：默认仅 HBM，按 HBM→G2→G
     gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:47600, newLen:8400, outLen:700,
-    ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95'
+    ttftTarget:2240, tpsTarget:80, pdMode:'split', kvOn:true, slaPct:'95', g2On:false, g25On:false, g4On:false
   };
   const hbmOnly = h.compute({ ...base });
   assert.ok(!hbmOnly.error);
@@ -1367,7 +1367,7 @@ test('KV 输入区：G1 HBM缓存复选框；默认勾选=启用HBM命中；不�
 test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并按整段输入重算', () => {
   const base = {scenario:'coding',gpu:'s2000',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:1600,
                 model:'glm53',wq:'fp8',kq:'fp8',histLen:47600,newLen:8400,outLen:700,
-                ttftTarget:2240,tpsTarget:80,pdMode:'split',slaPct:'95',wsHours:1};
+                ttftTarget:2240,tpsTarget:80,pdMode:'split',slaPct:'95',wsHours:1,g2On:false,g25On:false,g4On:false};
   const def = h.compute({...base, g1On:true});
   assert.ok(def.cfg.kvOn, '勾选G1开启 HBM 前缀缓存（内部 kvOn=true）');
   assert.ok(def.cfg.g1On);
@@ -1465,7 +1465,7 @@ test('现实峰值容量模型：历史前缀统一分布，实际覆盖率=当�
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:2000000, newLen:1, outLen:700,
-                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true };
+                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true, g2On:false, g25On:false, g4On:false };
   const r = h.compute(base);
   assert.ok(!r.error, r.error || '');
   const c = r.kv.cache;
@@ -1493,7 +1493,7 @@ test('添油算法：HBM缓存容量增加可提高批内命中，下层按容�
   const base = { gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1, nvBW:900, rdmaBW:320,
                  pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
                  scenario:'coding', histLen:2000000, newLen:1, outLen:700,
-                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true };
+                 ttftTarget:300000, tpsTarget:80, pdMode:'split', kvOn:true, g2On:false, g25On:false, g4On:false };
   const hbm = h.compute(base);
   const g25 = h.compute({...base, g25On:true, g25GB:1024});
   assert.ok(g25.kv.cache.cacheEntries > hbm.kv.cache.cacheEntries, '加入G2.5容量后缓存条数增加');
@@ -1553,7 +1553,7 @@ test('全量工作集参考时间默认2小时、可调，与忙时窗口解耦�
   const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
-    pdMode:'split', kvOn:true, slaPct:'95' };
+    pdMode:'split', kvOn:true, slaPct:'95', g2On:false, g25On:false, g4On:false };
   const a = h.compute({...base, busyFrom:10, busyTo:17});
   const b = h.compute({...base, busyFrom:10, busyTo:11});
   assert.ok(a.peakModel && b.peakModel);
@@ -1770,7 +1770,7 @@ test('KV高级选型：参考时间/命中分布控件与F(r)分布差异', () =
   const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
-    pdMode:'split', kvOn:true, slaPct:'95' };
+    pdMode:'split', kvOn:true, slaPct:'95', g2On:false, g25On:false, g4On:false };
   const uni = h.compute({...base, kvHitDist:'uniform'});
   const nor = h.compute({...base, kvHitDist:'normal'});
   const tr = h.compute({...base, kvHitDist:'trace'});
@@ -1992,7 +1992,7 @@ test('全量工作集参考时间上下限：0.1与72小时，C_full按秒数线
   const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
-    pdMode:'split', g1On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95' };
+    pdMode:'split', g1On:true, wsHours:1, kvHitDist:'uniform', slaPct:'95', g2On:false, g25On:false, g4On:false };
   const a = h.compute(base);
   for(const ws of [0.1,72]){
     const r = h.compute({...base, wsHours:ws});
@@ -2456,4 +2456,17 @@ test('智能体场景：服务吞吐已达理论天花板时，推荐最小容�
   h.cfg({...base, g4N:6});
   api.render();
   assert.ok(!h.document.getElementById('out').innerHTML.includes('KV存储性能受限'), '吞吐已达理论上限时不应报KV性能受限');
+});
+
+test('默认四层KV缓存全部勾选', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  for(const id of ['g1On','g2On','g25On','g4On']){
+    assert.ok(new RegExp(`<input type="checkbox" id="${id}" checked`).test(page), `${id}默认勾选`);
+  }
+  h.cfg({});
+  const c = api.readCfg();
+  assert.equal(c.g1On, true);
+  assert.equal(c.g2On, true);
+  assert.equal(c.g25On, true);
+  assert.equal(c.g4On, true);
 });
