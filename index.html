@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.73 · 2026-12</span>
+    <span class="badge" id="ver">v2.74 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3448,8 +3448,16 @@ function render(){
   const needBytes = cfg.histLen * r.kvTok;
   const hbmPills = `<span class="pill">${r.hbm.insts} 实例</span><span class="pill ${r.hbm.prefixHbm > 0 ? "" : "red"}">${r.usePD ? "P 前缀余量（总）" : "HBM 前缀余量（总）"} ${bytes(Math.max(0, r.hbm.prefixHbm))}</span><span class="pill">单请求历史前缀 ${bytes(needBytes)}</span><span class="pill">历史前缀覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</span><span class="pill ok">总输入 token 命中 ${fmt(r.effHit * 100, 1)}%</span>`;
   const kvLife = cfg.kvOn && r.kv && r.kv.g4OnlyGB > 0 ? kvLifeInfo(r.kv, cfg) : null;
+  // 摘要胶囊：历史前缀覆盖未达100%或实际输入命中低于(1-p)×原始历史占比时标红。
+  const kvCoverage = r.kv && r.kv.cache ? (r.kv.cache.coverage || 0) : 0;
+  const kvRawH = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
+  const kvFresh = clamp(Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0, 0, 100) / 100;
+  const kvRawShare = kvRawH / Math.max(1, cfg.inLen || 1);
+  const kvHitTheory = (1 - kvFresh) * kvRawShare;
+  const kvCovRed = cfg.kvOn && kvRawH > 0 && kvFresh < 1 - 1e-9 && kvCoverage < 1 - 1e-6;
+  const kvHitRed = cfg.kvOn && kvHitTheory > 1e-9 && (r.kv.effHit || 0) < kvHitTheory - 1e-6;
   const kvPills = cfg.kvOn && r.kv
-    ? `${r.kvFallback ? `<span class="pill red">${r.kvFallbackConservative ? '缓存候选保守回退（保留缓存统计）' : '缓存候选退化→回退更优基线'}</span>` : ''}<span class="pill">KV缓存池可存≈${fmt(kvPoolInfo(r).entries, 0)} 条</span>${r.usePD ? "" : `<span class="pill">并发 ${fmt(r.kv.base.conc, 0)} → ${fmt(r.kv.withKV.conc, 0)}</span>`}<span class="pill">历史前缀覆盖 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</span><span class="pill ok">总输入命中 ${fmt(r.kv.effHit * 100, 1)}%</span>${kvLife ? `<span class="pill ${kvLife.bad ? "red" : ""}">SSD 寿命 ${kvLife.text}</span>` : ""}<span class="pill">最近KV可保留≈${kvRetainText(r)}</span>`
+    ? `${r.kvFallback ? `<span class="pill red">${r.kvFallbackConservative ? '缓存候选保守回退（保留缓存统计）' : '缓存候选退化→回退更优基线'}</span>` : ''}<span class="pill">KV缓存池可存≈${fmt(kvPoolInfo(r).entries, 0)} 条</span>${r.usePD ? "" : `<span class="pill">并发 ${fmt(r.kv.base.conc, 0)} → ${fmt(r.kv.withKV.conc, 0)}</span>`}<span class="pill${kvCovRed ? ' red' : ''}">历史前缀覆盖 ${fmt(kvCoverage * 100, 1)}%</span><span class="pill${kvHitRed ? ' red' : ' ok'}">总输入命中 ${fmt(r.kv.effHit * 100, 1)}%</span>${kvLife ? `<span class="pill ${kvLife.bad ? "red" : ""}">SSD 寿命 ${kvLife.text}</span>` : ""}<span class="pill">最近KV可保留≈${kvRetainText(r)}</span>`
     : "";
   const inputNote = `当前输入：${esc(r.g.n)} × ${cfg.nodes} 节点（${r.gpuTotal} GPU）·
         ${esc(r.m.n)} · 权重 ${B_LABEL[cfg.wq]} / KV ${B_LABEL[cfg.kq]} ·

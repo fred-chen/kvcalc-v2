@@ -2300,3 +2300,26 @@ test('KV受限提示示例：96%历史占比×95%续会话=91.2%理论上限，�
   assert.ok(html.includes('缺口'), '显示命中缺口');
   assert.ok(html.includes('提升限制点'), '明确提升限制点');
 });
+
+test('KV摘要胶囊：覆盖率未达100%或总命中低于理论值时标红', () => {
+  // 容量受限，覆盖率<1，理论综合命中 96%×95%=91.2%
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:false, g25On:false, g4On:false, freshSessionPct:5, slaPct:'95' });
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(/class="pill red">历史前缀覆盖/.test(html), '历史前缀覆盖率不足应标红');
+  assert.ok(/class="pill red">总输入命中/.test(html), '总输入命中低于理论值应标红');
+  // 缓存容量充足时覆盖率100%、总命中达到理论值，不标红
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:2048,
+    g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5,
+    freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' });
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(/class="pill">历史前缀覆盖/.test(html), '覆盖率100%不标红');
+  assert.ok(/class="pill ok">总输入命中/.test(html), '总命中达到理论上限保持绿色');
+});
