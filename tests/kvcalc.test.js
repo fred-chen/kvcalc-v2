@@ -1430,7 +1430,7 @@ test('PD补位策略：满配主形态后不再主动拆主实例制造混形；
 
 
 
-test('G1缓存候选不低于完全重算：并发/请求率/decode不回退', () => {
+test('G1缓存候选不低于完全重算：服务率/decode不回退，缓存输出不归零', () => {
   const base = {gpu:'h200',gpuPerNode:8,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,
                 pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',
                 scenario:'coding',histLen:47600,newLen:8400,outLen:700,ttftTarget:2240,
@@ -1440,7 +1440,7 @@ test('G1缓存候选不低于完全重算：并发/请求率/decode不回退', (
   const rc = h.compute({...base, forceRecompute:true});
   assert.ok(hbm.usePD && hbm.pd.pSlaOk && hbm.sla.ttftOk && hbm.sla.tpsOk, 'HBM模式最终PD SLA达标');
   assert.ok(rc.usePD && rc.sla.ttftOk && rc.sla.tpsOk, '完全重算PD SLA达标');
-  assert.ok(hbm.pd.best.conc >= rc.pd.best.conc - 1e-9, 'G1缓存并发不低于完全重算');
+  assert.ok(hbm.pd.best.rate >= rc.pd.best.rate - 1e-9, 'G1缓存服务率不低于完全重算');
   assert.ok(hbm.pd.best.rate >= rc.pd.best.rate - 1e-9, 'G1缓存请求率不低于完全重算');
   assert.ok(hbm.decodeTok >= rc.decodeTok - 1e-9, 'G1缓存decode吞吐不低于完全重算');
   assert.ok(hbm.effHit >= 0 && hbm.effHit < hbm.kv.histShare,
@@ -1667,7 +1667,7 @@ test('默认S2000智能体场景：启用G1的SLA并发不低于完全重算', (
   assert.ok(on.pd.best.conc >= off.pd.best.conc - 1e-9, `on ${on.pd.best.conc} < off ${off.pd.best.conc}`);
 });
 
-test('缓存单调性看护：多GPU×多场景逐级启用G1/G2/G2.5/G3.5，SLA并发不回退', () => {
+test('缓存单调性看护：多GPU×多场景逐级启用G1/G2/G2.5/G3.5，SLA服务率不回退', () => {
   const gpuCfgs = [
     ['s2000', 4, 128, 900],
     ['h200', 8, 128, 900],
@@ -1692,13 +1692,14 @@ test('缓存单调性看护：多GPU×多场景逐级启用G1/G2/G2.5/G3.5，SLA
         ['hbm+g2+g25',{g1On:true,g2On:true,g25On:true}],
         ['hbm+g2+g25+g35',{g1On:true,g2On:true,g25On:true,g4On:true}]
       ];
-      let prevQ = -Infinity, prevLabel = 'none';
+      let prevRate = -Infinity, prevLabel = 'none';
       for(const [label,ov] of states){
         const r = h.compute({...base,...ov});
         if(r.error) continue;
-        const q = r.usePD ? r.pd.best.conc : r.nopd.concurrency;
-        assert.ok(q >= prevQ - 1e-6, `${gpu}/${sc}: ${label} 并发 ${q} < ${prevLabel} ${prevQ}`);
-        prevQ = q; prevLabel = label;
+        // 缓存缩短P停留时间可降低在途并发，但真实服务能力用请求率看护；缓存启用不得为零。
+        const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+        assert.ok(rate >= prevRate - 1e-6, `${gpu}/${sc}: ${label} 请求率 ${rate} < ${prevLabel} ${prevRate}`);
+        prevRate = rate; prevLabel = label;
       }
     }
   }
@@ -1767,4 +1768,21 @@ test('KV高级选型：参考时间/命中分布控件与F(r)分布差异', () =
     assert.ok(r.kv.cache.coverage >= 0 && r.kv.cache.coverage <= 1 + 1e-9);
     assert.ok(r.kv.cache.capacityFraction >= 0 && r.kv.cache.capacityFraction <= 1 + 1e-9);
   }
+});
+
+test('正态分布开启HBM缓存不得回退为零缓存（默认S2000 coding）', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen*S.hist/100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+    ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+    pdMode:'auto', slaPct:'95', objective:'conc' };
+  const off = h.compute({...base, g1On:false});
+  const on = h.compute({...base, g1On:true, kvHitDist:'normal'});
+  assert.ok(!on.kvFallback, 'G1开启且缓存有效时不能回退完全重算');
+  assert.ok(on.kv.cacheEntries > 0, 'KV缓存池条数必须大于0');
+  assert.ok(on.kv.cache.coverage > 0 && on.effHit > 0, '命中覆盖率/总命中必须为正');
+  assert.ok(on.pd && off.pd);
+  assert.ok(on.pd.best.rate >= off.pd.best.rate - 1e-9, '服务率不得低于完全重算');
 });
