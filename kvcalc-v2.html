@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.71 · 2026-12</span>
+    <span class="badge" id="ver">v2.73 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -2839,6 +2839,49 @@ function renderAlerts(r){
   </div>`;
 }
 
+/* KV存储容量/带宽受限时在输出区用红字提示，并明确理论命中与提升限制点 */
+function renderKvAlerts(r){
+  if(!r || r.error || !r.cfg || !r.cfg.kvOn || !r.kv) return "";
+  const cfg = r.cfg;
+  const cache = r.kv.cache || null;
+  const layers = (cache && cache.layers) || [];
+  const reasons = [];
+  const p = clamp(Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0, 0, 100) / 100;
+  const rawH = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
+  const rawHistShare = clamp(rawH / Math.max(1, cfg.inLen || 1), 0, 1);
+  const theoreticalMax = (1 - p) * rawHistShare; // 续会话历史全命中，新会话全量重算的最高综合输入命中
+  const actualHit = clamp(r.effHit || 0, 0, 1);
+  const cap = r.peakModel && r.peakModel.capacityFraction != null
+    ? r.peakModel.capacityFraction
+    : (cache && cache.capacityFraction != null ? cache.capacityFraction : null);
+  if(cap != null && cap < 0.999 && rawH > 0){
+    const cfull = r.peakModel ? r.peakModel.CfullCluster : 0;
+    const cpool = r.peakModel ? r.peakModel.actualCpoolCluster : 0;
+    const capLayer = layers.find(l => /持久化/.test(l.name) && (l.cap || 0) > 0)
+      || layers.reduce((a,b) => ((b.cap || 0) > (a.cap || 0) ? b : a), layers[0] || {});
+    const capWho = capLayer && capLayer.name ? capLayer.name : 'KV缓存池';
+    reasons.push(`容量受限：KV缓存池容量 ${bytes(cpool)} 小于全量工作集理想池 ${bytes(cfull)}，容量比例 ${fmt(cap * 100, 2)}% < 100%，历史前缀无法全部驻留。提升限制点：增加${capWho}容量（当前唯一池层）或减少历史前缀工作集（延长参考时间需谨慎/降低并发）。`);
+  }
+  if(cache && cache.readBwShort){
+    const names = layers.filter(l => l.readBwShort).map(l => l.name).join('、') || '部分KV层';
+    reasons.push(`读带宽受限：${names} 读回带宽不足或读回慢于重算，命中覆盖被折减/改按重算。提升限制点：提高这些层的读带宽（每实例有效读带宽）或降低该层读回量/容量份额。`);
+  }
+  const reqRate = Math.max(0, r.kv.reqRateTotal || 0);
+  const writeShortLayers = layers.filter(l => (l.writeBytes || 0) > 0 && reqRate * (l.writeBytes || 0) > (l.writeBw || 0) + 1e-9);
+  if((cache && cache.writeBwShort) || writeShortLayers.length){
+    const names = writeShortLayers.map(l => l.name).join('、') || '持久化/最快写层';
+    reasons.push(`写带宽受限：${names} 在请求率 ${fmt(reqRate, 2)} req/s 下，每请求写入超过有效写带宽，写回/命中受限。提升限制点：提高这些层写带宽（G3.5节点存储/设备带宽或G2 PCIe/DDR带宽）或降低请求率/每请求写入。`);
+  }
+  if(!reasons.length || theoreticalMax - actualHit <= 1e-6) return "";
+  return `<div class="alert">
+    <div class="h"><span class="x">!</span>KV存储性能受限：综合命中未达到理论上限</div>
+    <div style="margin-top:6px;font-size:12px;color:#b42318;font-weight:650;line-height:1.65">
+      综合命中理论上限 = (1 - 新会话比例 ${fmt(p * 100, 1)}%) × 场景历史前缀占比 ${fmt(rawHistShare * 100, 1)}% = ${fmt(theoreticalMax * 100, 1)}%；当前实际输入命中 ${fmt(actualHit * 100, 1)}%，缺口 ${fmt(Math.max(0, theoreticalMax - actualHit) * 100, 1)} 个百分点。<br>
+      ${reasons.join('<br>')}
+    </div>
+  </div>`;
+}
+
 /* 推荐配置卡片：P/D 两张，或一体化一张 */
 function recNodeCount(gpus, cfg){
   const n = gpus / Math.max(1, cfg.gpuPerNode);
@@ -2948,7 +2991,7 @@ function renderDeploy(r){
         <div class="s">${B_LABEL[cfg.kq]} · 单请求 ${bytes(r.kvPerReq)}</div></div>
     </div>
     ${cfg.pd ? `<div class="note" style="color:var(--warn);font-weight:600;padding-top:2px">已勾选 PD 分离，但当前 GPU 数/显存下 P、D 无法同时装下，已自动回退到一体化方案。</div>` : ""}
-    <div class="alerts">${renderAlerts(r)}</div>
+    <div class="alerts">${renderAlerts(r)}${renderKvAlerts(r)}</div>
     <details class="fold flat"${allFoldOpen ? " open" : ""}><summary><span class="ft">部署规格与单实例指标</span><span class="chev">▾</span></summary><div class="fbody"><div class="two-col">
       <div class="mini"><h4>实例规格</h4>
         <div class="kv"><span>并行切分</span><b>${shapeLabel(shape)}（${(cfg.tpForce || cfg.ppForce) ? "手动指定" : "自动推荐"}）</b></div>
@@ -2994,7 +3037,7 @@ function renderDeploy(r){
         <div class="v">${bytes(r.kvTok)}</div>
         <div class="s">${B_LABEL[cfg.kq]} · 单请求 ${bytes(r.kvPerReq)}</div></div>
     </div>
-    <div class="alerts">${renderAlerts(r)}</div>
+    <div class="alerts">${renderAlerts(r)}${renderKvAlerts(r)}</div>
     <details class="fold flat"${allFoldOpen ? " open" : ""}><summary><span class="ft">部署规格与单实例指标</span><span class="chev">▾</span></summary><div class="fbody"><div class="two-col">
       <div class="mini"><h4>P 实例（prefill 节点）</h4>
         <div class="kv"><span>主形态</span><b>${shapeLabel(pShape)}</b></div>

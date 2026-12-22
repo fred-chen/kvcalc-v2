@@ -2255,3 +2255,48 @@ test('HBM内布局输出：新增可缓存历史前缀KV条数，并区分完整
   assert.ok(html.includes('可缓存完整请求数（按整请求KV）'), '保留/明确完整请求数');
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+test('KV存储容量/带宽受限：输出区出现红色性能受限提示', () => {
+  // 容量受限：HBM小于全量工作集
+  h.cfg({ gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', histLen:200000, newLen:2000, outLen:700, ttftTarget:8000, tpsTarget:80,
+    pdMode:'split', g1On:true, freshSessionPct:0 });
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV存储性能受限'), '容量受限红字提示');
+  assert.ok(html.includes('容量受限：KV缓存池容量'), '容量原因');
+  assert.ok(html.includes('综合命中理论上限'), '综合命中理论上限');
+  assert.ok(html.includes('当前实际输入命中'), '当前实际命中');
+  assert.ok(html.includes('缺口'), '缺口');
+  assert.ok(html.includes('提升限制点'), '提升限制点');
+  assert.ok(html.includes('增加'), '容量提升建议');
+  // 写带宽受限：持久化带宽极低
+  h.cfg({ gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:10, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', histLen:200000, newLen:2000, outLen:700, ttftTarget:8000, tpsTarget:80,
+    pdMode:'split', g1On:true, g2On:true, g25On:true, g4On:true,
+    nodeStoreBw:1, g4Bw:1, freshSessionPct:0 });
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV存储性能受限'), '带宽受限红字提示');
+  assert.ok(html.includes('写带宽受限：'), '写带宽原因');
+  assert.ok(html.includes('提升限制点：提高这些层写带宽'), '写带宽提升限制点');
+});
+
+test('KV受限提示示例：96%历史占比×95%续会话=91.2%理论上限，缺口红字', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:Math.round(S.inLen*0.04),
+    tpsTarget:80, pdMode:'auto', g1On:true, g2On:false, g25On:false, g4On:false,
+    freshSessionPct:5, slaPct:'95' });
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('KV存储性能受限'), '容量不足时应红字提示');
+  assert.ok(html.includes('(1 - 新会话比例 5%) × 场景历史前缀占比 96% = 91.2%'), '理论综合命中=91.2%');
+  assert.ok(html.includes('当前实际输入命中'), '显示实际命中');
+  assert.ok(html.includes('缺口'), '显示命中缺口');
+  assert.ok(html.includes('提升限制点'), '明确提升限制点');
+});
