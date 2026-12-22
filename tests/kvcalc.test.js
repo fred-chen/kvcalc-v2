@@ -1627,7 +1627,7 @@ test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖�
 
 
 
-test('理论能力三视角默认折叠，横向摘要显示地板/全命中/D-only数字', () => {
+test('理论能力三视角默认展开，横向摘要显示地板/全命中/D-only数字', () => {
   h.cfg({});
   h.document.getElementById('slaPct').value='95';
   api.render();
@@ -1636,6 +1636,7 @@ test('理论能力三视角默认折叠，横向摘要显示地板/全命中/D-o
   assert.ok(html.includes('当前场景全命中'));
   assert.ok(html.includes('D-only'));
   assert.ok(html.includes('data-help="theoryHelp"'));
+  assert.ok(/<details class="fold" open>\s*<summary><span class="ft">理论能力三视角/.test(html), '理论能力三视角默认展开');
 });
 
 test('复制层唯一容量：持久化开启取G3.5主副本，关闭取最大单层；多副本不相加', () => {

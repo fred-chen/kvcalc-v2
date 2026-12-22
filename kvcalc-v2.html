@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.66 · 2026-12</span>
+    <span class="badge" id="ver">v2.67 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -355,7 +355,7 @@
         <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每轮新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
         <div class="row two">
           <div><label>历史前缀 <span class="q">tok（勾选 G1 HBM 缓存后命中）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
-          <div><label>每轮新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
+          <div><label>每请求新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
         </div>
         <div class="row two">
           <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="700" min="1" max="65536"></div>
@@ -407,9 +407,9 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级选型”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×histLen×kvTok；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=历史前缀占比×F(r)，再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
+        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×histLen×kvTok；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=历史前缀占比×F(r)，再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
         <details class="adv" id="kvAdvanced">
-          <summary>高级选型</summary>
+          <summary>高级</summary>
           <div class="adv-body">
             <div class="adv-row">
               <label>全量工作集参考时间 <span class="q">小时</span></label>
@@ -2589,7 +2589,7 @@ function computeCoreWithPeak(cfg, noAlt){
   const ideal = computeCore(idealCfg, true);
   if(ideal.error) return ideal;
   const idealRate = clusterReqRate(ideal);
-  // 全量工作集参考时间默认2小时，可在KV高级选型调整；与忙时窗口解耦，忙时窗口只用于忙闲负荷加权/SSD日写入。
+  // 全量工作集参考时间默认2小时，可在KV“高级”调整；与忙时窗口解耦，忙时窗口只用于忙闲负荷加权/SSD日写入。
   const busyHours = clamp((cfg.busyTo || 0) - (cfg.busyFrom || 0), 0, 24);
   const wsHours = clamp(Number.isFinite(cfg.wsHours) ? cfg.wsHours : 2, 0.1, 72);
   const TpeakSec = wsHours * 3600;
@@ -2980,7 +2980,7 @@ function renderAllD(r){
   if(!a || !a.valid){
     return fold("理论能力三视角",
       `<span class="pill red">全节点纯D无法满足 decode SLA</span>`,
-      `<div class="note">${esc((a && a.note) || "无可用纯D形态")}；D-only理论天花板暂无可用值。</div>`, false);
+      `<div class="note">${esc((a && a.note) || "无可用纯D形态")}；D-only理论天花板暂无可用值。</div>`, true);
   }
   // 理论地板/全命中天花板是纯算力视角：剥离当前KV开关/内部峰值参数，避免当前配置污染理论基准。
   const baseCfg = Object.assign({}, cfg, {
@@ -3045,7 +3045,7 @@ function renderAllD(r){
       <br>
       <span style="color:var(--dim)">说明：D-only理论值假设所有节点只做decode、没有P池、不做前缀缓存，并假设请求KV已就绪；它不是可独立部署的方案。无论是否勾选G1 HBM缓存，都不使用前缀命中来抬高D-only天花板。</span>
     </div>`;
-  return fold("理论能力三视角", theoryPills, theoryBody, false);
+  return fold("理论能力三视角", theoryPills, theoryBody, true);
 }
 
 /* 明细表 */
@@ -3258,8 +3258,8 @@ function renderMethod(){
     未勾选G1时完全重算、命中=0；勾选G1后HBM启用，G2/G2.5/G3.5按开关逐层叠加：
     <ul style="margin:6px 0 10px;padding-left:20px">
       <li><b>理想潜力：</b>先假设所有历史前缀都能由HBM命中（仅新增提示词仍重算），求本硬件/场景的SLA理想请求率R85与并发天花板；该步仅用于反推理想峰值容量，不作为实际命中展示。</li>
-      <li><b>全量工作集理想池：</b>C_full = R85 × 参考时间秒数 × histLen × 每token KV；参考时间默认2小时、可在KV高级选型调整，与输入区忙时窗口解耦；按当前硬件参考时间内不重复请求的完整历史前缀KV计。</li>
-      <li><b>现实命中：</b>当前配置各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 r=min(1, C_pool/C_full)；按KV命中分布F(r)得到有效历史前缀覆盖率（高级选型可选统一/正态/对数正态/Qwen trace校准分布；再受层读回/带宽/慢层约束）；总输入命中=历史前缀占比×覆盖率。只缓存历史前缀，不依赖外部trace请求数量。启用更多缓存层时推荐形态会重优化：服务率不回退，但历史前缀覆盖率/命中率可能随形态变化。</li>
+      <li><b>全量工作集理想池：</b>C_full = R85 × 参考时间秒数 × histLen × 每token KV；参考时间默认2小时、可在KV“高级”调整，与输入区忙时窗口解耦；按当前硬件参考时间内不重复请求的完整历史前缀KV计。</li>
+      <li><b>现实命中：</b>当前配置各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 r=min(1, C_pool/C_full)；按KV命中分布F(r)得到有效历史前缀覆盖率（高级可选统一/正态/对数正态/Qwen trace校准分布；再受层读回/带宽/慢层约束）；总输入命中=历史前缀占比×覆盖率。只缓存历史前缀，不依赖外部trace请求数量。启用更多缓存层时推荐形态会重优化：服务率不回退，但历史前缀覆盖率/命中率可能随形态变化。</li>
       <li><b>层速度/写入：</b>各层按容量份额承担命中；读回耗时计入TTFT；读回不短于重算的层按重算；新提示词+decode输出写入，未命中历史前缀重算KV也计入写入，消耗层写带宽并影响TTFT/并发与SSD寿命；不模拟逐条LRU/LFU。</li>
       <li><b>迭代：</b>实际命中降低后重新平衡P/D形状与并发；每个候选形态/并发重复命中→TTFT→SLA；容量比例r由当前形状总池与全量工作集理想池比较。推荐目标保留并发最高/吞吐最高两个选项。</li>
     </ul>    <br><br>
@@ -3603,7 +3603,7 @@ function renderKV(r, cfg){
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>现实工作集模型</th><th class="num">数值</th><th>说明</th></tr></thead>
       <tbody>
-        <tr><td>全量工作集参考时间</td><td class="num">${fmt(r.peakModel.peakWindowHours, 1)} 小时</td><td>高级选型可调（默认2小时）；与忙时窗口解耦；忙时窗口只用于忙闲负荷加权/SSD日写入</td></tr>
+        <tr><td>全量工作集参考时间</td><td class="num">${fmt(r.peakModel.peakWindowHours, 1)} 小时</td><td>高级可调（默认2小时）；与忙时窗口解耦；忙时窗口只用于忙闲负荷加权/SSD日写入</td></tr>
         <tr><td>KV命中分布</td><td>${KV_HIT_DIST_LABELS[r.peakModel.hitDist || "uniform"] || "统一分布"}</td><td>容量比例 r 经 F(r) 映射为有效历史前缀覆盖率</td></tr>
         <tr><td>理想全命中请求率 R85</td><td class="num">${fmt(r.peakModel.idealRate, 2)} req/s</td><td>假设历史前缀全部HBM命中，仅新增提示词仍重算</td></tr>
         <tr><td>参考时间理想请求数</td><td class="num">${fmt(r.peakModel.idealPeakRequests, 0)} 条</td><td>R85 × 参考时间秒数</td></tr>
@@ -3630,7 +3630,7 @@ function renderKV(r, cfg){
     <div class="help-body" id="kvOutputHelp" hidden>
       <div><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；G2/G2.5/G3.5为复制层，持久化开启时唯一可存容量取G3.5主副本容量，未开启时取最大单层容量；不把副本容量相加；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。</div>
       <div><b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
-      <div><b>现实工作集口径：</b>场景历史前缀占比（如coding 85%）是最终命中上限，写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV高级选型调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × histLen × 每token KV</b>。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=历史前缀占比×覆盖率。各层按容量份额承担命中。缓存池只保存完整历史前缀KV（每请求占 histLen×每token KV）；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
+      <div><b>现实工作集口径：</b>场景历史前缀占比（如coding 85%）是最终命中上限，写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × histLen × 每token KV</b>。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=历史前缀占比×覆盖率。各层按容量份额承担命中。缓存池只保存完整历史前缀KV（每请求占 histLen×每token KV）；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
       ${k.g4OnlyGB > 0 ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实工作集命中约束。</div>` : ""}
     </div>
   </div>`;
