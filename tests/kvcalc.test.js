@@ -1394,12 +1394,9 @@ test('负载输入：仅自定义场景可编辑，切自定义保留前一场�
   // 切到其它预设，由 syncScenario 填预设值；再切自定义保留上一场景数字并解锁
   const sc = h.document.getElementById('scenario');
   sc.value = 'chat'; api.syncScenario(); api.syncLoadInputs(); api.render();
-  assert.equal(String(h.document.getElementById('freshSessionPct').value), '65', 'chat场景预设fresh=65');
   const before = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
     .map(id => h.document.getElementById(id).value);
   sc.value = 'custom'; api.syncScenario(); api.syncLoadInputs(); api.render();
-  assert.equal(String(h.document.getElementById('freshSessionPct').value), '65', '自定义保留上一场景fresh值');
-  assert.equal(h.document.getElementById('freshSessionPct').disabled, false, '自定义fresh可编辑');
   const after = ['histLen','newLen','outLen','ttftTarget','tpsTarget']
     .map(id => h.document.getElementById(id).value);
   assert.deepEqual(after, before, '选择自定义保留前一场景的数值');
@@ -2064,21 +2061,26 @@ test('同一输入重复计算确定性：关键结果一致', () => {
   assert.equal(a.kv.cacheEntries, b.kv.cacheEntries);
 });
 
-test('场景列表更新与全新会话预设：coding/agent/chat', () => {
-  assert.deepEqual(api.SCENARIOS.coding.inLen, 129000);
-  assert.deepEqual(api.SCENARIOS.coding.hist, 96);
-  assert.deepEqual(api.SCENARIOS.coding.outLen, 200);
-  assert.deepEqual(api.SCENARIOS.coding.fresh, 10);
-  assert.deepEqual(api.SCENARIOS.agent.inLen, 110000);
-  assert.deepEqual(api.SCENARIOS.agent.hist, 94);
-  assert.deepEqual(api.SCENARIOS.agent.outLen, 300);
-  assert.deepEqual(api.SCENARIOS.agent.fresh, 10);
-  assert.deepEqual(api.SCENARIOS.chat.fresh, 65);
-  for(const k of ['math','doc','sci','custom']) assert.equal(api.SCENARIOS[k].fresh, 0);
-  h.cfg({scenario:'coding', histLen:47600, newLen:8400, outLen:700, freshSessionPct:10});
+test('场景列表更新与负载高级：新会话比例全局默认5%且不再分场景', () => {
+  assert.equal(api.SCENARIOS.coding.inLen, 129000);
+  assert.equal(api.SCENARIOS.coding.hist, 96);
+  assert.equal(api.SCENARIOS.coding.outLen, 200);
+  assert.equal(api.SCENARIOS.agent.inLen, 110000);
+  assert.equal(api.SCENARIOS.agent.hist, 94);
+  assert.equal(api.SCENARIOS.agent.outLen, 300);
+  for(const k of Object.keys(api.SCENARIOS)) assert.equal('fresh' in api.SCENARIOS[k], false, `${k}不应再有场景fresh`);
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(/<details class="adv" id="loadAdvanced">/.test(page), '负载区有默认收起的高级选型');
+  assert.ok(/id="freshSessionPct"[^>]*value="5"/.test(page), '新会话比例默认5%');
+  assert.ok(page.indexOf('id="loadAdvanced"') < page.indexOf('id="freshSessionPct"'));
+  h.cfg({freshSessionPct:5});
+  assert.equal(api.readCfg().freshSessionPct, 5);
+  h.document.getElementById('freshSessionPct').value='';
+  assert.equal(api.readCfg().freshSessionPct, 5, '清空时默认回退5%');
+  h.cfg({freshSessionPct:7});
   api.syncScenario();
-  assert.equal(String(h.document.getElementById('freshSessionPct').value), '10');
-  assert.equal(h.document.getElementById('freshSessionPct').disabled, true, '非自定义fresh锁定');
+  assert.equal(String(h.document.getElementById('freshSessionPct').value), '7', '切换场景不应覆盖高级新会话比例');
+  assert.equal(h.document.getElementById('freshSessionPct').disabled, false, '高级参数不被场景锁定');
 });
 
 test('全新会话比例：等效历史/新增公式、不双重折扣、raw条目保留、p=100退化', () => {
@@ -2112,4 +2114,37 @@ test('全新会话比例：等效历史/新增公式、不双重折扣、raw条�
   const off10 = h.compute({...base, g1On:false, freshSessionPct:10});
   assert.equal(off0.nopd.concurrency, off10.nopd.concurrency);
   assert.equal(off0.effHit, 0);
+});
+
+test('新会话比例0%回到旧模型：不应用等效变换，与未含fresh字段结果一致', () => {
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', histLen:40000, newLen:8000, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:false, wsHours:2, kvHitDist:'normal', slaPct:'95' };
+  const c0 = h.cfg({...base, freshSessionPct:0});
+  const r0 = api.compute(c0);
+  const legacy = Object.assign({}, c0);
+  delete legacy.freshSessionPct;
+  const r1 = api.compute(legacy);
+  assert.ok(!c0._freshApplied, 'fresh=0不应用等效变换');
+  assert.equal(c0.histLen, 40000, 'fresh=0保留原始histLen');
+  assert.equal(c0.newLen, 8000, 'fresh=0保留原始newLen');
+  assert.ok(!r0.cfg._freshApplied, '结果cfg不应有fresh变换标记');
+  for(const k of ['effHit']){
+    assert.ok(Math.abs(r0[k] - r1[k]) < 1e-12, `${k}应与旧模型完全一致`);
+  }
+  assert.equal(r0.usePD, r1.usePD);
+  if(r0.usePD){
+    assert.ok(Math.abs(r0.pd.best.rate - r1.pd.best.rate) < 1e-9);
+    assert.ok(Math.abs(r0.pd.best.conc - r1.pd.best.conc) < 1e-9);
+    assert.equal(r0.pd.best.pInstances, r1.pd.best.pInstances);
+    assert.equal(r0.pd.best.dInstances, r1.pd.best.dInstances);
+  } else {
+    assert.equal(r0.nopd.concurrency, r1.nopd.concurrency);
+    assert.equal(r0.nopd.nInst, r1.nopd.nInst);
+  }
+  assert.ok(Math.abs(r0.kv.cache.coverage - r1.kv.cache.coverage) < 1e-12);
+  assert.ok(Math.abs(r0.kv.cacheEntries - r1.kv.cacheEntries) < 1e-9);
+  assert.ok(Math.abs(r0.kv.writeTok - r1.kv.writeTok) < 1e-9);
+  assert.ok(Math.abs(r0.peakModel.CfullCluster - r1.peakModel.CfullCluster) < 1e-6);
 });
