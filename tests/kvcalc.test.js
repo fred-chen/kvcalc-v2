@@ -1025,7 +1025,7 @@ test('四层前缀缓存：HBM 容量不足时按比例覆盖，下层容量可�
   assert.ok(Math.abs(onlyHbm.effHit - hs * cov) < 1e-9, '总输入命中率 = 历史占比 × 历史前缀覆盖率');
   assert.equal(onlyHbm.kv.cache.layers.length, 1, '只有 HBM 层启用');
   assert.ok(onlyHbm.kv.cache.layers[0].cover > 0);
-  assert.ok(onlyHbm.kv.cache.readMs > 0, 'HBM 读回耗时计入 TTFT');
+  assert.ok(Math.abs(onlyHbm.kv.cache.readMs) < 1e-12, 'HBM前缀直接供attention使用，无读回耗时');
   assert.ok(withLower.effHit > onlyHbm.effHit, '加入 G2/G2.5 容量后命中提升');
   assert.ok(withLower.kv.cache.coverage > onlyHbm.kv.cache.coverage);
   const g2 = withLower.kv.cache.layers.find(x => x.name.includes('G2'));
@@ -2505,10 +2505,9 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base);
   api.recommendG4N();
-  assert.equal(String(h.document.getElementById('g4N').value), '24', '推荐最小容量覆盖台数24，不推1000');
+  assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后推荐25台可达到容量100%+理论服务率');
   const note = h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('无法仅靠增加台数达到'), '明确提示理论服务率受节点带宽限制不可达');
-  assert.ok(note.includes('约 43 台后饱和'));
+  assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率'), '推荐台数确实达到理论性能上限');
 });
 
 test('设备台数输入框加宽，支持3位以上数字不被遮挡', () => {
@@ -2517,18 +2516,18 @@ test('设备台数输入框加宽，支持3位以上数字不被遮挡', () => {
   assert.ok(page.includes('.g4n-row input{min-width:78px;font-size:12px}'), '输入框最小宽度支持1000');
 });
 
-test('覆盖≠容量比例：qwen27b 24台容量比例100%而有效覆盖99.883%，KPI副标题明确区分', () => {
+test('覆盖≠容量比例：qwen27b推荐25台容量比例100%且HBM直用后有效覆盖100%，KPI副标题明确区分', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:24, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:25, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   const r = h.compute(base);
   assert.ok(Math.abs(r.peakModel.capacityFraction - 1) < 1e-9);
-  assert.ok(Math.abs(r.kv.cache.coverage - 0.99883) < 1e-4, '有效覆盖约99.883%');
+  assert.ok(Math.abs(r.kv.cache.coverage - 1) < 1e-6, 'HBM前缀直接使用，容量覆盖100%时有效覆盖100%');
   h.cfg(base); api.render();
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('容量比例 100%'), 'KPI副标题显示容量比例100%');
