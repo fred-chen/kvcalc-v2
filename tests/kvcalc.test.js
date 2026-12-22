@@ -2433,3 +2433,25 @@ test('交互性能：主渲染异步分层对比占位，flushLayerCompare可同
   assert.ok(html.includes('分层叠加收益对比'), 'flush后补齐分层对比');
   assert.ok(!html.includes('<div id="layerCompareSlot"></div>'), '占位已替换');
 });
+
+test('智能体场景：服务吞吐已达理论天花板时，推荐最小容量台数而不是为Q整数批次翻倍', () => {
+  const S = api.SCENARIOS.agent;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'agent',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:4400, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, nodeStoreBw:80, dwpd:1, lifeYr:5,
+    freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r6 = h.compute({...base, g4N:6});
+  assert.ok(r6.peakModel);
+  assert.ok(Math.abs(r6.pd.best.rate - r6.peakModel.fullHitRate) < 1e-6, '6台服务率已达全命中理论上限');
+  h.cfg({...base, g4N:6});
+  api.recommendG4N();
+  const rec = Number(h.document.getElementById('g4N').value);
+  assert.equal(rec, 3, '最小容量台数3，不是为Q整数批次跳到12');
+  assert.ok(rec < 12);
+  h.cfg({...base, g4N:6});
+  api.render();
+  assert.ok(!h.document.getElementById('out').innerHTML.includes('KV存储性能受限'), '吞吐已达理论上限时不应报KV性能受限');
+});
