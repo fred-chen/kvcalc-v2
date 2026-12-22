@@ -71,6 +71,9 @@
   .row{display:grid;grid-template-columns:1fr;gap:4px}
   .row.two{grid-template-columns:1fr 1fr;gap:10px}
   .row.three{grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .row.three.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.45fr)}
+  .g4n-row input{min-width:78px;font-size:12px}
+  #g4NRecNote{display:none;font-size:11px;line-height:1.45;margin-top:4px;color:#b42318}
   .row.three label,.row.two label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   label{font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.2px}
   label .q{color:#98a2b3;font-weight:500}
@@ -270,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.84 · 2026-12</span>
+    <span class="badge" id="ver">v2.85 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -401,11 +404,12 @@
           <div><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
           <div><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
         </div>
-        <div class="row three">
+        <div class="row three g4n-row">
           <div><label title="持久化 KV 存储（统一 G3.5）单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
           <div><label>持久化存储单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
-          <div><label>设备台数</label><div style="display:flex;gap:6px;align-items:center"><input type="number" id="g4N" value="6" min="0" max="1000" style="min-width:0;flex:1"><button class="btn-mini" id="recoG4N" type="button" title="按当前参数计算达到理论全命中天花板所需的最少台数">推荐</button></div></div>
+          <div><label>设备台数</label><div style="display:flex;gap:6px;align-items:center"><input type="number" id="g4N" value="6" min="0" max="1000" style="min-width:78px;flex:1"><button class="btn-mini" id="recoG4N" type="button" title="按当前参数计算达到全命中理论服务率所需的最少台数">推荐</button></div></div>
         </div>
+        <div id="g4NRecNote"></div>
         <div class="row two">
           <div><label>每计算节点存储带宽 <span class="q">GB/s</span></label><input type="number" id="nodeStoreBw" value="80" min="0" max="10000"></div>
         </div>
@@ -2871,7 +2875,9 @@ function renderKvAlerts(r){
     reasons.push(`读带宽受限：${names} 读回带宽不足或读回慢于重算，命中覆盖被折减/改按重算。提升限制点：提高这些层的读带宽（每实例有效读带宽）或降低该层读回量/容量份额。`);
   }
   const reqRate = Math.max(0, r.kv.reqRateTotal || 0);
-  const writeShortLayers = layers.filter(l => (l.writeBytes || 0) > 0 && reqRate * (l.writeBytes || 0) > (l.writeBw || 0) + 1e-9);
+  const cacheInstances = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
+  const perInstReqRate = reqRate / Math.max(1, cacheInstances);
+  const writeShortLayers = layers.filter(l => (l.writeBytes || 0) > 0 && perInstReqRate * (l.writeBytes || 0) > (l.writeBw || 0) + 1e-9);
   if((cache && cache.writeBwShort) || writeShortLayers.length){
     const names = writeShortLayers.map(l => l.name).join('、') || '持久化/最快写层';
     reasons.push(`写带宽受限：${names} 在请求率 ${fmt(reqRate, 2)} req/s 下，每请求写入超过有效写带宽，写回/命中受限。提升限制点：提高这些层写带宽（G3.5节点存储/设备带宽或G2 PCIe/DDR带宽）或降低请求率/每请求写入。`);
@@ -2888,9 +2894,10 @@ function renderKvAlerts(r){
     const slowText = slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs || 0, 1)}ms/请求（读带宽${fmt((l.readBw || 0)/1e9, 1)} GB/s）`).join('、') || 'KV层';
     reasons.push(`并发未达全命中理论天花板：当前 ${fmt(actualConc, 1)} 条 < 理论 ${fmt(fullHitConc, 1)} 条，缺口 ${fmt(concGap, 1)} 条。虽然覆盖率/命中率可能达到理论上限，但KV层读回延迟/读带宽仍抬高TTFT、压低并发（主要读回：${slowText}）。提升限制点：提高这些层有效读带宽/节点带宽，或让命中优先由更快的HBM/G2承接、降低慢层份额。`);
   }
+  const HIT_DISPLAY_EPS = 5e-4; // 0.05个百分点，匹配1位小数显示精度
   const hitGap = Math.max(0, theoreticalMax - actualHit);
-  if(!reasons.length || (hitGap <= 1e-6 && concGap <= 0.05)) return "";
-  const hitLine = hitGap > 1e-6
+  if(!reasons.length || (hitGap <= HIT_DISPLAY_EPS && concGap <= 0.05)) return "";
+  const hitLine = hitGap > HIT_DISPLAY_EPS
     ? `综合命中理论上限 = (1 - 新会话比例 ${fmt(p * 100, 1)}%) × 场景历史前缀占比 ${fmt(rawHistShare * 100, 1)}% = ${fmt(theoreticalMax * 100, 1)}%；当前实际输入命中 ${fmt(actualHit * 100, 1)}%，缺口 ${fmt(hitGap * 100, 1)} 个百分点。`
     : `综合命中已达理论上限 ${fmt(theoreticalMax * 100, 1)}%，但实际并发 ${fmt(actualConc, 1)} 条仍低于当前场景全命中理论天花板 ${fmt(fullHitConc, 1)} 条（缺口 ${fmt(concGap, 1)} 条）。`;
   return `<div class="alert">
@@ -3419,6 +3426,16 @@ function fold(title, pills, body, openOverride, attrs){
 let pendingRenderTimer = null;
 let lcToken = 0;
 let lastRenderState = null;
+let preserveRecNote = false;
+
+function showRecNote(text, good){
+  const el = $("g4NRecNote");
+  if(!el) return;
+  el.textContent = text || "";
+  if(!el.style) return;
+  el.style.display = text ? "block" : "none";
+  el.style.color = good ? "#067647" : "#b42318";
+}
 
 function scheduleRender(delay = 140){
   if(pendingRenderTimer) clearTimeout(pendingRenderTimer);
@@ -3471,6 +3488,7 @@ function scheduleLayerCompare(r,cfg,token){
 function render(){
   if(pendingRenderTimer){ clearTimeout(pendingRenderTimer); pendingRenderTimer = null; }
   lcToken++;
+  if(!preserveRecNote) showRecNote("", false);
   syncLoadInputs();
   const cfg = readCfg();
   const pctEl = $("slaPct");
@@ -3526,15 +3544,17 @@ function render(){
   const busyPills = `<span class="pill">忙 ${fmt(cfg.busyFrom, 0)}–${fmt(cfg.busyTo, 0)} 时 ${cfg.busyLoad}%</span><span class="pill">闲 ${cfg.idleLoad}%</span><span class="pill">日均加权 ${(r.busyIdle.weighted * 100).toFixed(0)}%</span><span class="pill">${r.usePD ? "PD 分离" : "不分离"}</span>`;
   const needBytes = cfg.histLen * r.kvTok;
   const hbmPills = `<span class="pill">${r.hbm.insts} 实例</span><span class="pill ${r.hbm.prefixHbm > 0 ? "" : "red"}">${r.usePD ? "P 前缀余量（总）" : "HBM 前缀余量（总）"} ${bytes(Math.max(0, r.hbm.prefixHbm))}</span><span class="pill">单请求历史前缀 ${bytes(needBytes)}</span><span class="pill">历史前缀覆盖率 ${fmt((r.kv.cache && r.kv.cache.coverage || 0) * 100, 1)}%</span><span class="pill ok">总输入 token 命中 ${fmt(r.effHit * 100, 1)}%</span>`;
-  const kvLife = cfg.kvOn && r.kv && r.kv.g4OnlyGB > 0 ? kvLifeInfo(r.kv, cfg) : null;
+  const ssd = ssdEstimate(r, cfg);
+  const kvLife = ssd ? kvLifeInfo({lifeYr:ssd.lifeYr}, cfg) : null;
   // 摘要胶囊：历史前缀覆盖未达100%或实际输入命中低于(1-p)×原始历史占比时标红。
   const kvCoverage = r.kv && r.kv.cache ? (r.kv.cache.coverage || 0) : 0;
   const kvRawH = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
   const kvFresh = clamp(Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0, 0, 100) / 100;
   const kvRawShare = kvRawH / Math.max(1, cfg.inLen || 1);
   const kvHitTheory = (1 - kvFresh) * kvRawShare;
-  const kvCovRed = cfg.kvOn && kvRawH > 0 && kvFresh < 1 - 1e-9 && kvCoverage < 1 - 1e-6;
-  const kvHitRed = cfg.kvOn && kvHitTheory > 1e-9 && (r.kv.effHit || 0) < kvHitTheory - 1e-6;
+  const DISPLAY_EPS = 5e-4; // 与卡片1位小数显示精度一致，避免99.997%四舍五入成100%却标红
+  const kvCovRed = cfg.kvOn && kvRawH > 0 && kvFresh < 1 - 1e-9 && kvCoverage < 1 - DISPLAY_EPS;
+  const kvHitRed = cfg.kvOn && kvHitTheory > 1e-9 && (r.kv.effHit || 0) < kvHitTheory - DISPLAY_EPS;
   const kvPills = cfg.kvOn && r.kv
     ? `${r.kvFallback ? `<span class="pill red">${r.kvFallbackConservative ? '缓存候选保守回退（保留缓存统计）' : '缓存候选退化→回退更优基线'}</span>` : ''}<span class="pill">KV缓存池可存≈${fmt(kvPoolInfo(r).entries, 0)} 条</span>${r.usePD ? "" : `<span class="pill">并发 ${fmt(r.kv.base.conc, 0)} → ${fmt(r.kv.withKV.conc, 0)}</span>`}<span class="pill${kvCovRed ? ' red' : ''}">历史前缀覆盖 ${fmt(kvCoverage * 100, 1)}%</span><span class="pill${kvHitRed ? ' red' : ' ok'}">总输入命中 ${fmt(r.kv.effHit * 100, 1)}%</span>${kvLife ? `<span class="pill ${kvLife.bad ? "red" : ""}">SSD 寿命 ${kvLife.text}</span>` : ""}<span class="pill">最近KV可保留≈${kvRetainText(r)}</span>`
     : "";
@@ -3634,6 +3654,19 @@ function kvLifeInfo(k, cfg){
   const text = !isFinite(k.lifeYr) ? "无写入"
     : shown >= 0.1 ? `${fmt(shown, 1)} 年` : `${fmt(shown * 365 * 24, 1)} 小时`;
   return {bad, text};
+}
+
+/* 配置了持久化层时，即使推荐结果因候选退化回退到更快基线，也按当前配置容量与生成写入量给出SSD寿命估算 */
+function ssdEstimate(r, cfg){
+  if(!r || !cfg || !cfg.kvOn || !cfg.g4On) return null;
+  const nodeStoreBw = cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80;
+  if(!(cfg.g4CapTB > 0 && cfg.g4N > 0 && cfg.g4Bw > 0 && nodeStoreBw > 0)) return null;
+  const g4GB = cfg.g4CapTB * 1000 * cfg.g4N;
+  const k = r.kv || {};
+  const usesG4 = !!(k.g4OnlyGB > 0);
+  const daily = usesG4 ? (k.writeGBPerDay || 0) : (k.writeGBPerDayGenerated || 0);
+  const lifeYr = daily > 0 ? g4GB * cfg.dwpd * CAL.ssdLifeYr / daily : Infinity;
+  return {g4GB, daily, lifeYr, usesG4, fallback: !usesG4};
 }
 
 function kvRetainText(r){
@@ -3746,9 +3779,11 @@ function renderLayerCompare(r, cfg){
 
 function renderKV(r, cfg){
   const k = r.kv; if(!k) return "";
-  const life = kvLifeInfo(k, cfg);
+  const ssd = ssdEstimate(r, cfg);
+  const life = ssd ? kvLifeInfo({lifeYr:ssd.lifeYr}, cfg) : kvLifeInfo(k, cfg);
   const lifeBad = life.bad;
   const lifeText = life.text;
+  const hasSsd = !!ssd;
   const cacheInstances = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
   const cacheTimeText = kvRetainText(r);
   const rows = [];
@@ -3779,7 +3814,7 @@ function renderKV(r, cfg){
       ${(() => { const pi = kvPoolInfo(r); return `<div class="kv-kpi"><div class="cap">KV缓存池可存历史前缀请求（总）</div><div class="num">${fmt(pi.entries, 0)}<span class="u">条</span></div><div class="sub">${r.usePD ? "P池" : ""}各启用层副本唯一容量（持久化主副本/最大单层） ÷ 单请求历史前缀KV${r.usePD ? "" : ` · SLA并发 ${fmt(k.base.conc, 0)} → ${fmt(k.withKV.conc, 0)}`}</div></div>`; })()}
       <div class="kv-kpi"><div class="cap">历史前缀覆盖</div><div class="num">${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">当前总池容量 / 全量工作集理想池</div></div>
       <div class="kv-kpi"><div class="cap">总输入命中</div><div class="num">${fmt((k.effHit || 0) * 100, 1)}<span class="u">%</span></div><div class="sub">有效历史占比 × 有效覆盖率</div></div>
-      ${k.g4OnlyGB > 0 ? `<div class="kv-kpi"><div class="cap">SSD 寿命</div><div class="num">${lifeText}</div><div class="sub">${lifeBad ? "低于目标" : "满足目标"} ${cfg.lifeYr} 年 · 持久化 write-through</div></div>` : ""}
+      ${hasSsd ? `<div class="kv-kpi"><div class="cap">SSD 寿命</div><div class="num">${lifeText}</div><div class="sub">${lifeBad ? "低于目标" : "满足目标"} ${cfg.lifeYr} 年 · ${ssd.usesG4 ? "持久化 write-through" : "持久化回退配置估算"}</div></div>` : ""}
       <div class="kv-kpi"><div class="cap">最近KV可保留</div><div class="num">${kvRetainText(r)}</div><div class="sub">按当前请求到达率折算</div></div>
     </div>
     <table class="grid" style="margin:0 16px 16px">
@@ -3802,25 +3837,26 @@ function renderKV(r, cfg){
         <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>有效历史占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
       </tbody>
     </table>` : ""}
-    ${k.g4OnlyGB > 0 ? `
-    <div class="sect">全闪持久化层</div>
+    ${hasSsd ? `
+    <div class="sect">全闪持久化层${ssd.fallback ? " · SSD配置估算" : ""}</div>
     <table class="grid" style="margin:0 16px 16px">
       <thead><tr><th>项目</th><th class="num">数值</th><th class="num">判定</th></tr></thead>
       <tbody>
-        <tr><td>每日 KV 写入量（新增提示词+decode+未命中历史重算）</td><td class="num">${bytes(k.writeGBPerDay * 1e9)}/天</td><td class="num">—</td></tr>
+        ${ssd.fallback ? `<tr><td colspan="3" style="color:#b42318">持久化层候选退化，已回退到更快基线；此处仍按当前已配置的G3.5容量与当前结果生成写入量估算SSD寿命，用于寿命/容量评估。</td></tr>` : ""}
+        <tr><td>每日 KV 写入量（新增提示词+decode+未命中历史重算）</td><td class="num">${bytes(ssd.daily * 1e9)}/天</td><td class="num">—</td></tr>
         <tr><td>每请求写入量</td><td class="num">${fmt(k.writeTok || 0, 1)} tok / 请求</td><td class="num">—</td></tr>
         <tr><td>其中重算历史前缀</td><td class="num">${fmt(k.recomputeHistTok || 0, 1)} tok / 请求</td><td class="num">—</td></tr>
         <tr><td>预估寿命</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeText}</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
-        <tr><td>SSD 额定写入量</td><td class="num">${fmt(k.g4OnlyGB, 0)} GB</td><td class="num">—</td></tr>
+        <tr><td>SSD 额定写入量</td><td class="num">${fmt(ssd.g4GB, 0)} GB</td><td class="num">—</td></tr>
       </tbody>
     </table>` : ""}
     <div class="help-body" id="kvOutputHelp" hidden>
       <div><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；G2/G2.5/G3.5为复制层，持久化开启时唯一可存容量取G3.5主副本容量，未开启时取最大单层容量；不把副本容量相加；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。</div>
       <div><b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
       <div><b>现实工作集口径：</b>场景“历史前缀占比”是续会话请求的条件口径（新会话没有历史前缀可复用）；设新会话比例为p，则平均可复用历史H_eff=(1-p)H，平均新增N_eff=N+pH，总输入I不变；有效历史前缀占比=(1-p)×续会话历史占比；写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × H_原始 × 每token KV</b>（原始续会话基准，不随新会话比例缩放）。新会话比例只折减有效历史前缀、增加平均新增，不再缩小工作集分母，避免因复用流量减少而虚增命中覆盖率。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=有效历史前缀占比×覆盖率；新会话比例上升时：有效历史前缀下降、平均新增增加、覆盖率F(r)不因新会话比例被放大，因此命中率/服务率不应上升。各层按容量份额承担命中。缓存条数按续会话完整历史H计算（fresh不占用可复用池）；新会话仍按全量输入重算并计入write-through写入与SSD寿命；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
-      ${k.g4OnlyGB > 0 ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实工作集命中约束。</div>` : ""}
+      ${hasSsd ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实工作集命中约束。${ssd.fallback ? "当前候选回退时，SSD寿命仍按已配置G3.5容量与当前生成写入量估算。" : ""}</div>` : ""}
     </div>
   </div>`;
 }
@@ -3893,34 +3929,54 @@ function recommendG4N(){
   const cfg = readCfg();
   if(!cfg.g4On) return;
   const solve = c => c.pdMode === "auto" ? computeAuto(c) : compute(c);
-  // 先用最大台数求“当前场景全命中理论天花板”作为目标（独立于当前台数）
+  // 先用最大台数求全命中理论服务率作为不可达时的参照目标
   const ref = solve(Object.assign({}, cfg, {g4N: 1000}));
   if(!ref || ref.error || !ref.peakModel) return;
   const targetRate = ref.peakModel.fullHitRate;
   if(targetRate == null) return;
-  // 推荐按“容量覆盖 + 实际服务率达到全命中理论服务率”判定；
-  // 不追逐在途并发Q的整数批次跳变（Q包含P批次/队列，吞吐已达上限时增加台数没有实际服务收益）。
-  const ok = n => {
-    const rr = solve(Object.assign({}, cfg, {g4N: n}));
-    if(!rr || rr.error) return false;
-    if(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false)) return false;
-    if(!rr.peakModel || rr.peakModel.capacityFraction < 1 - 1e-6) return false;
+  // 节点存储带宽在节点侧有总上限，超过约satN台不会再增加G4有效读带宽；
+  // 同时容量只需覆盖C_full。搜索范围取到带宽/容量饱和点，避免盲目推到1000台。
+  const g4Bw = Math.max(1, cfg.g4Bw || 0);
+  const nodeStoreBw = cfg.nodeStoreBw != null && cfg.nodeStoreBw > 0 ? cfg.nodeStoreBw : 80;
+  const bwSat = Math.ceil(nodeStoreBw * cfg.nodes / g4Bw);
+  const cfullBytes = ref.peakModel.CfullCluster || 0;
+  const capNeed = cfullBytes > 0 ? Math.ceil(cfullBytes / Math.max(1, cfg.g4CapTB * 1000 * 1e9)) : 1;
+  const satN = Math.max(1, Math.min(1000, Math.max(capNeed, bwSat)));
+  const rateOk = rr => {
     const rate = rr.usePD ? rr.pd.best.rate : (rr.nopd ? rr.nopd.tInst * rr.nopd.nInst / Math.max(1, rr.cfg.inLen + rr.cfg.outLen) : 0);
-    return rate >= targetRate - 1e-3 * Math.max(1, targetRate) || rate >= targetRate - 1e-6;
+    return rate >= targetRate - 1e-3 * Math.max(1, targetRate);
   };
-  let answer = null;
-  if(ok(0)) answer = 0;
-  else {
-    let lo = 1, hi = 1000, best = null;
-    while(lo <= hi){
-      const mid = (lo + hi) >> 1;
-      if(ok(mid)){ best = mid; hi = mid - 1; }
-      else lo = mid + 1;
-    }
-    answer = best == null ? 1000 : best;
+  let bestPerf = null;
+  let capMin = null;
+  for(let n = 0; n <= satN; n++){
+    const rr = solve(Object.assign({}, cfg, {g4N: n}));
+    if(!rr || rr.error) continue;
+    const capOk = !!(rr.peakModel && rr.peakModel.capacityFraction >= 1 - 1e-5);
+    const g4Active = !rr.kvFallback && (rr.kv.cache.layers || []).some(l => /G3\.5/.test(l.name));
+    if(capOk && g4Active && capMin == null) capMin = n;
+    if(!rr.peakModel || !capOk || !g4Active) continue;
+    if(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false)) continue;
+    if(rateOk(rr)){ bestPerf = n; break; }
+  }
+  let answer, note, good;
+  if(bestPerf != null){
+    answer = bestPerf;
+    note = `已达到容量覆盖100% + 全命中理论服务率；推荐最小 ${answer} 台。`;
+    good = true;
+  } else {
+    // 理论服务率受G3.5读回延迟/节点存储带宽限制，无法仅靠增加台数达到；退回满足容量覆盖的最小台数
+    answer = capMin != null ? capMin : Math.max(capNeed, 1);
+    note = `节点存储总带宽在约 ${satN} 台后饱和；即使达到饱和台数，G3.5读回延迟/节点存储带宽仍使服务率低于全命中理论 ${fmt(targetRate, 2)} req/s，无法仅靠增加台数达到。已推荐满足容量覆盖的最小 ${answer} 台；提升需提高每节点存储带宽或降低读回延迟。`;
+    good = false;
   }
   const el = $("g4N");
-  if(el){ el.value = String(answer); render(); }
+  if(el){
+    preserveRecNote = true;
+    el.value = String(answer);
+    render();
+    preserveRecNote = false;
+  }
+  showRecNote(note, good);
 }
 
 function init(){

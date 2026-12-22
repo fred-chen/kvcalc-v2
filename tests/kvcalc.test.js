@@ -2470,3 +2470,49 @@ test('默认四层KV缓存全部勾选', () => {
   assert.equal(c.g25On, true);
   assert.equal(c.g4On, true);
 });
+
+test('27B持久化候选回退仍显示SSD寿命估算；1000台不再误报写带宽/舍入红字', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5, wsHours:2,
+    kvHitDist:'uniform', slaPct:'95' };
+  h.cfg({...base, g4N:6});
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('SSD 寿命'), '候选回退时仍显示SSD寿命KPI');
+  assert.ok(html.includes('1.2 年'), '按配置G4容量与当前生成写入量估算1.2年');
+  assert.ok(html.includes('持久化回退配置估算'));
+  h.cfg({...base, g4N:1000});
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(!html.includes('KV存储性能受限'), '1000台不应误报写带宽受限');
+  assert.ok(html.includes('class="pill">历史前缀覆盖 100%'), '覆盖率显示100%不应标红');
+  assert.ok(html.includes('class="pill ok">总输入命中 91.2%'), '命中率到理论与值时正常绿色');
+});
+
+test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最小容量台数并提示，而非1000台', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  api.recommendG4N();
+  assert.equal(String(h.document.getElementById('g4N').value), '24', '推荐最小容量覆盖台数24，不推1000');
+  const note = h.document.getElementById('g4NRecNote').textContent;
+  assert.ok(note.includes('无法仅靠增加台数达到'), '明确提示理论服务率受节点带宽限制不可达');
+  assert.ok(note.includes('约 43 台后饱和'));
+});
+
+test('设备台数输入框加宽，支持3位以上数字不被遮挡', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('.row.three.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.45fr)}'), '台数列加宽');
+  assert.ok(page.includes('.g4n-row input{min-width:78px;font-size:12px}'), '输入框最小宽度支持1000');
+});
