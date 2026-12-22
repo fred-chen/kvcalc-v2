@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.88** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.89** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -376,3 +376,11 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - SGLang 本地源码：`/Volumes/share/agent_space/sglang_mooncake/sglang`（HEAD `8e3e2980db`）；
   核对关键文件：`python/sglang/srt/arg_groups/parallel_hook.py`、`fields/parallel.py`、`attention_hook.py`、`model_hook.py`、`model_overrides/deepseek_v4.py`（V4.1不支持PP/DPA仅full）、`models/qwen3_5.py`、`models/glm4_moe.py`、`models/glm5_next.py`、`models/kimi_k3.py`、`disaggregation/common/conn.py`（PD decode PP=prefill PP或1、attention TP一侧整除）。
 - 模型 `config.json` 已固化到 `model_configs/{qwen38,glm53,glm53flash,dsv41,qwen27b,kimi31}.json`，并嵌入 `MODELS.config`；`modelConfigIssues()` 自查关键维度。
+
+
+## Reviewer findings 处理（v2.89）
+
+- Reviewer硬漏洞：SGLang HEAD 8e3e2980db 未注册 Kimi-K3.1 config 的 `KimiK31ForConditionalGeneration/KimiLinearForCausalLM` 架构；计算器现在标记Kimia31.sglangArchSupported=false，shapeDeployErrors拒绝、compute返回unsupportedModel错误页，不再给出Kimi推荐形状；
+- PD `pdParallelCompatible(p,d,m)`：除 decode PP=prefill PP或1、attention TP一侧整除外，按common/conn.py增加SWA混合模型(hasSwa，如dsv41)在PP>1时禁止P/D不同attention TP；dsv41本身PP已被禁止；
+- DeepSeek-V4.1 full DPA附加条件备注：需CUDA、attn_cp_size=1、moe_a2a_backend∈{none,megamoe}（HIP仅none）；计算器未建模CP/backend，部署时须满足；
+- config自检补MoE topk与shared expert intermediate核对；测试核对config固化与scheduled raw config一致性。

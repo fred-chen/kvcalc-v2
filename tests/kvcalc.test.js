@@ -104,24 +104,25 @@ test('权重占用：DPA 按 attn_dp_size 复制 attention；EP<TP 时专家继�
 
 test('候选形态：按config注意力头/GDN头/hidden/intermediate/MoE/EP/PP约束校验，支持partial attention DP与不等层PP', () => {
   const g = api.GPUS.b200;
-  const cfg = h.cfg({ model: 'kimi31' });
-  const m = api.MODELS.kimi31;
-  const shapes = api.shapeCandidates(g, cfg, m.total * 1e9, 1e9, 1024);
-  assert.ok(!shapes.some(s => s.TP === 64 && api.shapeAttnDp(s) === 1), 'Kimi qheads96不允许非DP attention TP64');
-  assert.ok(shapes.some(s => s.TP === 64 && api.shapeAttnDp(s) > 1), 'Kimi允许partial/full attention DP TP64');
-  assert.ok(shapes.filter(s => s.TP === 64 && api.shapeAttnDp(s) > 1).every(s => s.epDeg === 64));
-  for(const s of shapes){
-    assert.deepEqual(api.shapeDeployErrors(m, s), [], `${JSON.stringify(s)} 必须可部署`);
-    assert.ok(s.PP <= m.layers, 'PP不超过层数（不要求整除）');
-    if(s.epDeg > 1) assert.equal(m.experts % s.epDeg, 0);
-    assert.equal(s.TP % api.shapeAttnDp(s), 0, 'DP整除TP');
-  }
+  const cfgK = h.cfg({ model: 'kimi31' });
+  const mK = api.MODELS.kimi31;
+  const sK = api.shapeCandidates(g, cfgK, mK.total * 1e9, 1e9, 1024);
+  assert.equal(sK.length, 0, 'Kimi-K3.1 架构未被SGLang HEAD识别，不应产生推荐候选');
+  const kErr = api.shapeDeployErrors(mK, {TP:64,PP:1,gpus:64,epDeg:64,dpDeg:64,dpa:true});
+  assert.ok(kErr.some(x => x.includes('无法加载') || x.includes('架构')), '应返回架构不支持原因');
 
   const c38 = h.cfg({ model: 'qwen38' });
   const m38 = api.MODELS.qwen38;
   const s38 = api.shapeCandidates(g, c38, m38.total * 1e9, 1e9, 1024);
   assert.ok(s38.some(s => s.PP === 3), 'SGLang允许不等层PP3，不再要求整除92层');
+  assert.ok(s38.some(s => s.TP === 16 && api.shapeAttnDp(s) === 4), 'partial DP4@TP16代表');
+  assert.ok(s38.some(s => s.TP === 64 && api.shapeAttnDp(s) === 64), 'full DP代表');
   assert.ok(s38.every(s => api.shapeDeployErrors(m38, s).length === 0));
+  for(const s of s38){
+    assert.ok(s.PP <= m38.layers, 'PP不超过层数（不要求整除）');
+    if(s.epDeg > 1) assert.equal(m38.experts % s.epDeg, 0);
+    assert.equal(s.TP % api.shapeAttnDp(s), 0, 'DP整除TP');
+  }
 
   const flash = h.cfg({ model: 'glm53flash' });
   const mF = api.MODELS.glm53flash;
@@ -340,7 +341,7 @@ test('渲染：所有模式不出现 undefined / NaN', () => {
     h.document.getElementById('slaPct').value = '95';
     api.render();
     const html = h.document.getElementById('out').innerHTML;
-    assert.ok(html.length > 1000);
+    assert.ok(html.length > 1000 || /该模型架构暂未被当前SGLang识别/.test(html));
     assert.ok(!/undefined/.test(html), `${JSON.stringify(o)}: undefined`);
     assert.ok(!/NaN/.test(html), `${JSON.stringify(o)}: NaN`);
     assert.ok(!/Infinity/.test(html), `${JSON.stringify(o)}: Infinity`);
@@ -1884,6 +1885,12 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     'kimi31|bw1100|bf16|bf16|math|auto|off|0|1|60|32x16|8',
     'glm53|rt4090|bf16|bf16|sci|auto|off|0|1|60|32x16|8'
   ]);
+  // SGLang HEAD未注册Kimi-K3.1架构：该模型所有组合都必须返回unsupportedModel，不可推荐任何形状
+  for(const row of rows){
+    if(row.model === 'kimi31'){
+      EXPECTED_ERRORS.add([row.model,row.gpu,row.wq,row.kq,row.scenario,row.pdMode,row.cache,row.tpForce,row.ppForce,row.memUtil,row.topology.join('x'),Math.min(row.nodesPerDomain,row.topology[0])].join('|'));
+    }
+  }
   try {
   for(const row of rows){
     const S = api.SCENARIOS[row.scenario];
@@ -1909,8 +1916,12 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
       tpForce:row.tpForce, ppForce:row.ppForce
     });
     if(r.error){
-      assert.equal(r.error, '装不下');
-      assert.ok(Number.isFinite(r.needGpus ?? r.minGpus), `装不下时应给出有限GPU需求 ${row.model}/${row.gpu}`);
+      if(r.unsupportedModel){
+        assert.ok(String(r.error).includes('无法加载'), '架构不支持时应给出原因');
+      } else {
+        assert.equal(r.error, '装不下');
+        assert.ok(Number.isFinite(r.needGpus ?? r.minGpus), `装不下时应给出有限GPU需求 ${row.model}/${row.gpu}`);
+      }
       errsActual.push([row.model,row.gpu,row.wq,row.kq,row.scenario,row.pdMode,row.cache,row.tpForce,row.ppForce,row.memUtil,row.topology.join('x'),Math.min(row.nodesPerDomain,row.topology[0])].join('|'));
       cleanErrors++;
       continue;
@@ -1960,13 +1971,19 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
   } finally {
     api.setObjective('concurrency');
   }
-  assert.deepEqual([...errsActual].sort(), [...EXPECTED_ERRORS].sort(), '不可行组合集合必须与快照一致');
-  assert.equal(ok, 264 - EXPECTED_ERRORS.size, '其余行都应成功');
-  assert.equal(cleanErrors, EXPECTED_ERRORS.size, '仅允许快照不可行组合');
+  assert.deepEqual([...new Set(errsActual)].sort(), [...EXPECTED_ERRORS].sort(), '不可行组合集合必须与快照一致');
+  assert.equal(ok + cleanErrors, rows.length, '成功+不可行=全部组合');
+  assert.equal(cleanErrors, rows.filter(row => row.model === 'kimi31').length + rows.filter(row => row.model !== 'kimi31' && [...EXPECTED_ERRORS].includes([row.model,row.gpu,row.wq,row.kq,row.scenario,row.pdMode,row.cache,row.tpForce,row.ppForce,row.memUtil,row.topology.join('x'),Math.min(row.nodesPerDomain,row.topology[0])].join('|'))).length, '仅允许快照不可行组合+全部不支持架构模型');
   for(const [k,vals] of Object.entries(PAIR_FACTORS)){
-    for(const v of vals) assert.ok(seenLevels[k].has(JSON.stringify(v)), `成功结果未覆盖 ${k}=${JSON.stringify(v)}`);
+    for(const v of vals){
+      if(k === 'model' && api.MODELS[v] && api.MODELS[v].parallel && api.MODELS[v].parallel.sglangArchSupported === false) continue;
+      assert.ok(seenLevels[k].has(JSON.stringify(v)), `成功结果未覆盖 ${k}=${JSON.stringify(v)}`);
+    }
   }
-  for(const model of PAIR_FACTORS.model) assert.ok((byModel[model] || 0) > 0, `模型 ${model} 没有成功用例`);
+  for(const model of PAIR_FACTORS.model){
+    if(api.MODELS[model] && api.MODELS[model].parallel && api.MODELS[model].parallel.sglangArchSupported === false) continue;
+    assert.ok((byModel[model] || 0) > 0, `模型 ${model} 没有成功用例`);
+  }
   for(const cache of PAIR_FACTORS.cache) assert.ok((byCache[cache] || 0) > 0, `缓存栈 ${cache} 没有成功用例`);
 });
 
@@ -2576,6 +2593,10 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
     assert.deepEqual(api.modelConfigIssues(m), [], `${model} config固化自检`);
     const raw = JSON.parse(fs.readFileSync(path.join(__dirname,'..','model_configs',model+'.json'),'utf8'));
     const c = raw.text_config || raw;
+    assert.deepEqual(m.config.architectures, raw.architectures, `${model} HF architecture固化`);
+    if(m.parallel.sglangArchSupported === false){
+      assert.ok(m.config.architectures.some(a => /KimiK31|KimiLinear/.test(a)), '架构不支持标记应针对Kimi31未注册架构');
+    }
     assert.equal(m.config.numHiddenLayers, c.num_hidden_layers, `${model} layers`);
     assert.equal(m.config.numAttentionHeads, c.num_attention_heads, `${model} attn heads`);
     assert.equal(m.config.numKeyValueHeads, c.num_key_value_heads, `${model} kv heads`);
@@ -2584,11 +2605,20 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
     if(c.moe_intermediate_size != null) assert.equal(m.config.moeIntermediateSize, c.moe_intermediate_size);
     const ex = c.num_experts ?? c.n_routed_experts;
     if(ex != null) assert.equal(m.config.numExperts, ex, `${model} experts`);
+    if(c.shared_expert_intermediate_size != null) assert.equal(m.config.sharedIntermediateSize, c.shared_expert_intermediate_size, `${model} shared expert intermediate`);
+    if(c.sliding_window != null) assert.equal(!!m.config.hasSwa, true, `${model} SWA标记`);
+    const topk = c.num_experts_per_tok ?? c.num_experts_per_token;
+    if(topk != null) assert.equal(m.moeTopk, topk, `${model} moe topk`);
   }
 
   // 2) 约束等价类：valid full-DP、non-DP、uneven-PP / partial-DP，以及每模型的invalid边界
   for(const model of models){
     const m = api.MODELS[model];
+    if(m.parallel.sglangArchSupported === false){
+      const errs = api.shapeDeployErrors(m,mk(model,64,1,64));
+      assert.ok(errs.some(x => x.includes('无法加载')), `${model} 架构不支持时必须拒绝`);
+      continue;
+    }
     const full = mk(model,64,1,64);
     assert.deepEqual(api.shapeDeployErrors(m,full), [], `${model} full DP应可部署`);
     const nonDp = mk(model,2,1,1);
@@ -2620,6 +2650,7 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
   assert.ok(api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:2,dpDeg:2}), 'PP相等可配对');
   assert.ok(api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:1,dpDeg:2}), 'decode PP1可配对');
   assert.ok(!api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:3,dpDeg:2}), 'decode PP不同且非1应拒绝');
+  assert.ok(!api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:2,dpDeg:1},{config:{hasSwa:true}}), 'SWA混合+PP>1不允许不同attention TP');
   // 3) 每个模型在auto/split/PD与prefill/decode负载等价类下的推荐形态必须通过同一引擎约束校验
   const wqMap = { qwen38:['bf16','bf16'], glm53:['fp8','fp8'], glm53flash:['fp8','fp8'], dsv41:['fp8','fp4'], qwen27b:['bf16','bf16'], kimi31:['fp4','fp8'] };
   api.setObjective('concurrency');
@@ -2632,6 +2663,10 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
           const cfg = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32,
             model, wq, kq, scenario, pdMode, slaPct:'95' };
           const r = h.compute(cfg);
+          if(m.parallel.sglangArchSupported === false){
+            assert.ok(r.unsupportedModel && String(r.error).includes('无法加载'), `${model} 架构不支持应拒绝推荐`);
+            continue;
+          }
           assert.ok(!r.error, `${model}/${pdMode}/${scenario} 应可计算`);
           const totalGpus = cfg.nodes * cfg.gpuPerNode;
           if(r.usePD){
