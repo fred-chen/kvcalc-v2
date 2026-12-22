@@ -2715,3 +2715,14 @@ test('KV告警分级：>20%强红、10–20%琥珀、<10%浅灰轻微提示', ()
   assert.ok(html.includes('KV存储性能受限：接近理论天花板'));
   assert.ok(!html.includes('class="alert strong"'), '14.8%不应使用强烈红色告警');
 });
+
+
+test('页脚单独一行列出场景数据来源网站', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  const m = page.match(/<footer>([\s\S]*?)<\/footer>/);
+  assert.ok(m, '存在页脚');
+  assert.ok(m[1].includes('场景数据来源网站：'), '页脚有场景数据来源标签');
+  assert.ok(m[1].includes('https://arxiv.org/html/2612.11778v1'), '包含2612.11778场景trace来源');
+  assert.ok(m[1].includes('https://arxiv.org/html/2608.00101v1'), '包含2608.00101 AI coding分位交叉参考');
+  assert.ok(/margin-top:4px[^>]*>场景数据来源网站/.test(m[1]), '来源单独一行');
+});
