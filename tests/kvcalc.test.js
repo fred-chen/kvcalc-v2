@@ -2374,3 +2374,19 @@ test('理论150 vs 实际128：G3.5读回延迟/带宽导致并发未达天花�
   assert.ok(html.includes('ms/请求（读带宽'), '读回延迟与读带宽');
   assert.ok(html.includes('提升限制点'), '明确提升限制点');
 });
+
+test('指标卡片UI统一：KV指标卡与上方KPI共用同一格式/尺寸规范', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('.kv-kpi,.kpi{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 12px;'), '共用卡片盒模型');
+  assert.ok(page.includes('.kv-kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));'), 'KV指标5列与上方KPI一致');
+  assert.ok(!page.includes('linear-gradient(180deg,#edf3ff,#f8fbff)'), '移除KV蓝渐变大卡');
+  assert.ok(page.includes('.kv-kpi .num,.kpi .v{font-family:var(--mono);font-size:20px;'), '数值字号统一20px');
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g4N:5, freshSessionPct:5 });
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('kv-kpi-grid'));
+  assert.ok(!/undefined|NaN/.test(html));
+});

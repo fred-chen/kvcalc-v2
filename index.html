@@ -97,15 +97,16 @@
   .adv-row{display:flex;align-items:center;gap:8px}
   .adv-row label{flex:1;font-size:12px;font-weight:600;color:var(--ink)}
   .adv-row input,.adv-row select{width:120px;max-width:42%;}
-  .kv-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;
-    margin:14px 16px 12px}
-  .kv-kpi{background:linear-gradient(180deg,#edf3ff,#f8fbff);border:1.5px solid var(--brand);
-    border-radius:12px;padding:11px 14px;display:flex;flex-direction:column;gap:4px;min-width:0}
-  .kv-kpi .cap{font-size:12px;font-weight:700;color:var(--ink);line-height:1.35}
-  .kv-kpi .num{font-family:var(--mono);font-size:28px;font-weight:800;line-height:1.05;color:var(--brand);
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .kv-kpi .num .u{font-size:12px;font-weight:600;margin-left:3px;color:var(--dim)}
-  .kv-kpi .sub{font-size:11px;color:var(--dim);line-height:1.4}
+  /* 指标卡片统一规范：白底/细边框/相同圆角内边距；标题、数值、说明同层级字号 */
+  .kv-kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;
+    padding:12px 16px 16px;margin:0}
+  .kv-kpi,.kpi{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 12px;
+    display:flex;flex-direction:column;gap:2px;min-width:0}
+  .kv-kpi .cap,.kpi .k{font-size:11.5px;font-weight:600;color:var(--dim);line-height:1.35}
+  .kv-kpi .num,.kpi .v{font-family:var(--mono);font-size:20px;font-weight:700;line-height:1.15;
+    letter-spacing:-.5px;color:var(--ink);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kv-kpi .num .u,.kpi .u{font-size:11.5px;font-weight:500;margin-left:3px;color:var(--dim)}
+  .kv-kpi .sub,.kpi .s{font-size:11px;color:#98a2b3;line-height:1.45;margin-top:2px}
   .sw{display:inline-flex;align-items:center;gap:7px;cursor:pointer;margin-left:auto}
   .sw input{position:absolute;opacity:0;width:0;height:0}
   .sw-track{width:38px;height:21px;border-radius:11px;background:#c5d0de;position:relative;
@@ -156,15 +157,9 @@
   .alert td.v{color:var(--warn);font-weight:700}
   .alert td.t{color:#b42318}
 
-  .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px 16px}
-  @media (max-width:1250px){ .kpis{grid-template-columns:repeat(3,1fr)} }
-  @media (max-width:900px){ .kpis{grid-template-columns:repeat(2,1fr)} }
-  .kpi{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
-  .kpi .k{font-size:11.5px;color:var(--dim);font-weight:600}
-  .kpi .v{font-size:20px;font-weight:700;font-family:var(--mono);
-    letter-spacing:-.5px;margin-top:3px}
-  .kpi .u{font-size:11.5px;color:var(--dim);font-weight:500;margin-left:3px}
-  .kpi .s{font-size:11px;color:#98a2b3;margin-top:2px}
+  .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}
+  @media (max-width:1250px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
+  @media (max-width:900px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
   input:disabled,select:disabled{background:#f2f4f7 !important;color:#98a2b3 !important;
     border-color:#e4e9f0 !important;cursor:not-allowed;opacity:.72}
   .chk:has(input:disabled){opacity:.55;cursor:not-allowed}
@@ -273,7 +268,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.76 · 2026-12</span>
+    <span class="badge" id="ver">v2.77 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
