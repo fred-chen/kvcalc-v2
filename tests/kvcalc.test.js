@@ -2100,6 +2100,9 @@ test('全新会话比例：等效历史/新增公式、不双重折扣、raw条�
   assert.ok(p10.effHit <= p10.kv.histShare + 1e-9, 'effHit不超有效历史上限');
   const rawH = 40000, rawShare = rawH / 48000;
   assert.ok(p10.effHit <= (1-0.1) * rawShare + 1e-9, '不双重折扣');
+  assert.ok(p0.peakModel && p10.peakModel);
+  assert.ok(Math.abs(p10.peakModel.CfullCluster - p0.peakModel.CfullCluster) < 1e-6, 'C_full参考池不随p缩放');
+  assert.ok(Math.abs(p10.peakModel.idealRate - p0.peakModel.idealRate) < 1e-9, 'R85参考率不随p缩放');
   // cacheEntries按rawH，不按H_eff：与唯一可存容量/(rawH×kvTok)对齐
   const c10 = p10.kv.cache;
   const layerCapMax = Math.max(...c10.layers.map(l => l.cap || 0));
@@ -2147,4 +2150,55 @@ test('新会话比例0%回到旧模型：不应用等效变换，与未含fresh�
   assert.ok(Math.abs(r0.kv.cacheEntries - r1.kv.cacheEntries) < 1e-9);
   assert.ok(Math.abs(r0.kv.writeTok - r1.kv.writeTok) < 1e-9);
   assert.ok(Math.abs(r0.peakModel.CfullCluster - r1.peakModel.CfullCluster) < 1e-6);
+});
+
+test('新会话比例单调性：默认S2000 coding，p↑时并发/服务率/有效命中不上升，C_full参考池不变', () => {
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  let prevQ = Infinity, prevRate = Infinity, prevEff = Infinity, cfull0 = null, r85_0 = null;
+  for(const p of [0,5,10,20,50,100]){
+    const r = h.compute({...base, freshSessionPct:p});
+    assert.ok(!r.error);
+    const q = r.usePD ? r.pd.best.conc : r.nopd.concurrency;
+    const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+    if(p < 100){
+      assert.ok(r.peakModel, 'p<100应有peakModel');
+      if(cfull0 == null){ cfull0 = r.peakModel.CfullCluster; r85_0 = r.peakModel.idealRate; }
+      assert.ok(Math.abs(r.peakModel.CfullCluster - cfull0) < 1e-6, `p=${p} C_full不应变化`);
+      assert.ok(Math.abs(r.peakModel.idealRate - r85_0) < 1e-9, `p=${p} R85参考率不应变化`);
+    }
+    assert.ok(q <= prevQ + 1e-5, `p=${p} 并发 ${q} > 上一档 ${prevQ}`);
+    assert.ok(rate <= prevRate + 1e-9, `p=${p} 服务率 ${rate} > 上一档 ${prevRate}`);
+    assert.ok(r.effHit <= prevEff + 1e-9, `p=${p} 命中 ${r.effHit} > 上一档 ${prevEff}`);
+    prevQ = q; prevRate = rate; prevEff = r.effHit;
+  }
+});
+
+test('新会话比例服务率/命中单调性：多种GPU/场景下p↑不回退', () => {
+  const scenarios = ['coding','agent','chat'];
+  for(const gpu of ['s2000','h200','b200']){
+    const gpn = gpu === 's2000' ? 4 : 8;
+    for(const sc of scenarios){
+      const S = api.SCENARIOS[sc];
+      const hist = Math.round(S.inLen * S.hist / 100);
+      const base = { gpu, gpuPerNode:gpn, nodes:128, nodesPerDomain:32, nvBW:gpu==='b200'?1800:900,
+        rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+        scenario:sc, histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+        ttftTarget:Math.round(S.inLen*0.04), tpsTarget:80, pdMode:'auto',
+        g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
+        wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+      let prevRate = Infinity, prevEff = Infinity;
+      for(const p of [0,5,10,20,50,100]){
+        const r = h.compute({...base, freshSessionPct:p});
+        assert.ok(!r.error);
+        const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+        assert.ok(rate <= prevRate + 1e-9, `${gpu}/${sc} p=${p} 服务率 ${rate} > ${prevRate}`);
+        assert.ok(r.effHit <= prevEff + 1e-9, `${gpu}/${sc} p=${p} 命中 ${r.effHit} > ${prevEff}`);
+        prevRate = rate; prevEff = r.effHit;
+      }
+    }
+  }
 });

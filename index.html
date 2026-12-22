@@ -273,7 +273,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.69 · 2026-12</span>
+    <span class="badge" id="ver">v2.70 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -416,7 +416,7 @@
           <div><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="100" step="0.1"></div>
           <div><label title="SSD 额定写入寿命按 DWPD 1 × 5 年折算">SSD 目标寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="1" max="20"></div>
         </div>
-        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×histLen×kvTok；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=有效历史前缀占比×F(r)，有效历史=(1-新会话比例)×续会话历史占比；新会话无历史可复用，已按全量重算计入；再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
+        <div class="hint help-body" id="kvHint" hidden>G1 HBM缓存默认勾选=启用HBM前缀命中；不勾选=完全重算（命中=0，全部输入重算），并冻结G2/G2.5/持久化开关和参数。G1启用后G2/G2.5/持久化各有独立开关，可逐层叠加。现实工作集容量模型：先求历史前缀全命中理想请求率R85；全量工作集参考时间默认2小时，可在下方“高级”调整（与忙时窗口解耦）；C_full=R85×参考时间秒数×原始 histLen×kvTok（不随新会话比例缩放）；当前配置总池容量/C_full=容量比例r，按KV命中分布得到有效历史前缀覆盖F(r)；实际历史命中=有效历史前缀占比×F(r)，有效历史=(1-新会话比例)×续会话历史占比；新会话无历史可复用，已按全量重算计入；再受各层容量份额、读回带宽/慢层约束。读回耗时计入TTFT，读回慢于重算按重算。输出区给出叠加收益对比。</div>
         <details class="adv" id="kvAdvanced">
           <summary>高级</summary>
           <div class="adv-body">
@@ -2618,31 +2618,42 @@ function clusterReqRate(r){
       再用该实际命中重新求解SLA并发（形状/P-D可重新枚举）。
    G1不勾选或强制完全重算时跳过。 */
 function computeCoreWithPeak(cfg, noAlt){
-  cfg = applyFreshSession(cfg);
-  if(!cfg.kvOn || !(cfg.histLen > 0) || cfg._idealCache || cfg._peakCfullCluster != null || cfg._skipPeakDiscount)
-    return computeCore(cfg, noAlt);
-  const idealCfg = Object.assign({}, cfg, {_idealCache: true});
+  // C_full参考池使用“原始续会话请求基准”的R85/rawHistLen，不随fresh比例缩放：
+  // fresh比例只折减有效历史/增加平均新增，避免因历史流量减少而虚增单请求命中覆盖率。
+  const refRawHist = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
+  const refRawNew = Number.isFinite(cfg._rawNewLen) ? cfg._rawNewLen : (cfg.newLen || 0);
+  const refRawIn = cfg.inLen != null ? cfg.inLen : refRawHist + refRawNew;
+  const refFreshPct = Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0;
+  const appliedCfg = applyFreshSession(cfg);
+  if(!appliedCfg.kvOn || !(appliedCfg.histLen > 0) || appliedCfg._idealCache || appliedCfg._peakCfullCluster != null || appliedCfg._skipPeakDiscount)
+    return computeCore(appliedCfg, noAlt);
+  const rawRefCfg = Object.assign({}, appliedCfg, {
+    histLen: refRawHist, newLen: refRawNew, inLen: refRawIn, ctxLen: Math.max(256, refRawIn),
+    freshSessionPct: 0, _freshApplied: false, _rawHistLen: refRawHist, _rawNewLen: refRawNew,
+    hitRate: clamp(Math.round(refRawHist / Math.max(1, refRawIn) * 100), 0, 100)
+  });
+  const idealCfg = Object.assign({}, rawRefCfg, {_idealCache: true});
   const ideal = computeCore(idealCfg, true);
   if(ideal.error) return ideal;
   const idealRate = clusterReqRate(ideal);
   // 全量工作集参考时间默认2小时，可在KV“高级”调整；与忙时窗口解耦，忙时窗口只用于忙闲负荷加权/SSD日写入。
-  const busyHours = clamp((cfg.busyTo || 0) - (cfg.busyFrom || 0), 0, 24);
-  const wsHours = clamp(Number.isFinite(cfg.wsHours) ? cfg.wsHours : 2, 0.1, 72);
+  const busyHours = clamp((appliedCfg.busyTo || 0) - (appliedCfg.busyFrom || 0), 0, 24);
+  const wsHours = clamp(Number.isFinite(appliedCfg.wsHours) ? appliedCfg.wsHours : 2, 0.1, 72);
   const TpeakSec = wsHours * 3600;
-  const histBytes = Math.max(0, cfg.histLen || 0) * ideal.kvTok;
+  const histBytes = Math.max(0, refRawHist) * ideal.kvTok;
   const idealPeakRequests = idealRate * TpeakSec;
   const CfullCluster = idealPeakRequests * histBytes;
-  const actual = computeCore(Object.assign({}, cfg, {_peakCfullCluster: CfullCluster}), noAlt);
+  const actual = computeCore(Object.assign({}, appliedCfg, {_peakCfullCluster: CfullCluster}), noAlt);
   if(actual.error) return actual;
   const peak = actual.kv && actual.kv.cache;
   actual.peakModel = {
     busyHours, TpeakSec, peakWindowHours: wsHours,
     workingSetHours: wsHours, fixedWorkingSet: false,
-    freshSessionPct: cfg.freshSessionPct || 0,
-    rawHistLen: Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : cfg.histLen,
-    rawNewLen: Number.isFinite(cfg._rawNewLen) ? cfg._rawNewLen : cfg.newLen,
-    rawHistShare: (Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : cfg.histLen) / Math.max(1, cfg.inLen),
-    hitDist: cfg.kvHitDist || 'uniform',
+    freshSessionPct: refFreshPct,
+    rawHistLen: refRawHist,
+    rawNewLen: refRawNew,
+    rawHistShare: refRawHist / Math.max(1, refRawIn),
+    hitDist: appliedCfg.kvHitDist || 'uniform',
     idealRate, idealPeakRequests,
     idealConc: modeConc(ideal), idealDecodeTok: ideal.decodeTok || 0,
     histBytes, CfullCluster,
@@ -2657,10 +2668,10 @@ function computeCoreWithPeak(cfg, noAlt){
   // 仅在同为缓存启用的较低层栈（G3.5→G2.5→G2→HBM）确实更优时回退，保持KV输出为正。
   const candidates = [];
   // 逐级回退：G3.5→G2.5/G2/HBM栈，G2.5→G2/HBM栈，G2→HBM栈；G1-only不退回完全重算。
-  const lower = Object.assign({}, cfg, {_peakCfullCluster: CfullCluster});
-  if(cfg.g4On) lower.g4On = false;
-  else if(cfg.g25On) lower.g25On = false;
-  else if(cfg.g2On) lower.g2On = false;
+  const lower = Object.assign({}, appliedCfg, {_peakCfullCluster: CfullCluster});
+  if(appliedCfg.g4On) lower.g4On = false;
+  else if(appliedCfg.g25On) lower.g25On = false;
+  else if(appliedCfg.g2On) lower.g2On = false;
   else lower.kvOn = false;
   if(lower.kvOn){
     const lr = computeCore(lower, true);
@@ -2669,7 +2680,7 @@ function computeCoreWithPeak(cfg, noAlt){
   // 比较“真实服务能力”：请求率/输出吞吐；缓存降低P停留时间可以降低在途并发，但不是容量退化。
   const metric = r => {
     if(r.usePD && r.pd && r.pd.best) return r.pd.best.rate;
-    return r.nopd ? (r.nopd.tInst ? r.nopd.tInst / Math.max(1, cfg.inLen) : 0) : 0;
+    return r.nopd ? (r.nopd.tInst ? r.nopd.tInst / Math.max(1, appliedCfg.inLen) : 0) : 0;
   };
   let best = actual;
   for(const cand of candidates){
@@ -2683,7 +2694,7 @@ function computeCoreWithPeak(cfg, noAlt){
     return best;
   }
   // 保守底线：缓存候选若真实服务率低于完全重算，则采用完全重算的保守性能口径，但保留已启用缓存的统计（不回零、不宣称缓存物理上更差）。
-  const offCfg = Object.assign({}, cfg, {
+  const offCfg = Object.assign({}, appliedCfg, {
     g1On:false, kvOn:false, forceRecompute:true, g2On:false, g25On:false, g4On:false,
     _peakCfullCluster:null, _idealCache:false, _skipPeakDiscount:false
   });
@@ -3298,7 +3309,7 @@ function renderMethod(){
     未勾选G1时完全重算、命中=0；勾选G1后HBM启用，G2/G2.5/G3.5按开关逐层叠加：
     <ul style="margin:6px 0 10px;padding-left:20px">
       <li><b>理想潜力：</b>先假设所有历史前缀都能由HBM命中（仅新增提示词仍重算），求本硬件/场景的SLA理想请求率R85与并发天花板；该步仅用于反推理想峰值容量，不作为实际命中展示。</li>
-      <li><b>全量工作集理想池：</b>C_full = R85 × 参考时间秒数 × histLen × 每token KV；参考时间默认2小时、可在KV“高级”调整，与输入区忙时窗口解耦；按当前硬件参考时间内不重复请求的完整历史前缀KV计。</li>
+      <li><b>全量工作集理想池：</b>C_full = R85 × 参考时间秒数 × 原始续会话 histLen × 每token KV；参考时间默认2小时、可在KV“高级”调整，与输入区忙时窗口解耦；参考池不随新会话比例缩放，避免复用流量下降时虚增覆盖率。</li>
       <li><b>现实命中：</b>当前配置各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 r=min(1, C_pool/C_full)；按KV命中分布F(r)得到有效历史前缀覆盖率（高级可选统一/正态/对数正态/Qwen trace校准分布；再受层读回/带宽/慢层约束）；总输入命中=有效历史前缀占比×覆盖率；有效历史占比=(1-新会话比例)×续会话历史占比；新会话无历史前缀可复用、全部重算。只缓存历史前缀，不依赖外部trace请求数量。启用更多缓存层时推荐形态会重优化：服务率不回退，但历史前缀覆盖率/命中率可能随形态变化。</li>
       <li><b>层速度/写入：</b>各层按容量份额承担命中；读回耗时计入TTFT；读回不短于重算的层按重算；新提示词+decode输出写入，未命中历史前缀重算KV也计入写入，消耗层写带宽并影响TTFT/并发与SSD寿命；不模拟逐条LRU/LFU。</li>
       <li><b>迭代：</b>实际命中降低后重新平衡P/D形状与并发；每个候选形态/并发重复命中→TTFT→SLA；容量比例r由当前形状总池与全量工作集理想池比较。推荐目标保留并发最高/吞吐最高两个选项。</li>
@@ -3647,9 +3658,9 @@ function renderKV(r, cfg){
         <tr><td>全量工作集参考时间</td><td class="num">${fmt(r.peakModel.peakWindowHours, 1)} 小时</td><td>高级可调（默认2小时）；与忙时窗口解耦；忙时窗口只用于忙闲负荷加权/SSD日写入</td></tr>
         <tr><td>KV命中分布</td><td>${KV_HIT_DIST_LABELS[r.peakModel.hitDist || "uniform"] || "统一分布"}</td><td>容量比例 r 经 F(r) 映射为有效历史前缀覆盖率</td></tr>
         <tr><td>新会话比例</td><td class="num">${fmt(r.peakModel.freshSessionPct || 0, 1)}%</td><td>请求级；新会话无历史前缀、全部重算；有效历史=(1-p)×续会话历史占比 ${fmt((r.peakModel.rawHistShare || 0) * 100, 1)}%</td></tr>
-        <tr><td>理想全命中请求率 R85</td><td class="num">${fmt(r.peakModel.idealRate, 2)} req/s</td><td>假设历史前缀全部HBM命中，仅新增提示词仍重算</td></tr>
+        <tr><td>理想全命中请求率 R85</td><td class="num">${fmt(r.peakModel.idealRate, 2)} req/s</td><td>以原始续会话请求为基准（不随新会话比例缩放）；历史前缀全HBM命中，仅新增提示词仍重算</td></tr>
         <tr><td>参考时间理想请求数</td><td class="num">${fmt(r.peakModel.idealPeakRequests, 0)} 条</td><td>R85 × 参考时间秒数</td></tr>
-        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>参考时间内不重复请求数 × 平均可复用历史前缀 × 每token KV</td></tr>
+        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>原始续会话基准：参考时间内不重复请求数 × 续会话历史前缀 × 每token KV（不随新会话比例缩放）</td></tr>
         <tr><td>当前配置总池（去重后） C_pool</td><td class="num">${bytes(r.peakModel.actualCpoolCluster)}</td><td>持久化开启时以G3.5主副本容量为唯一池，未开启时取最大单层副本；再按缓存实例数换算集群总池；不把重复副本容量相加</td></tr>
         <tr><td>容量比例 r</td><td class="num">${fmt((r.peakModel.capacityFraction || 0) * 100, 2)}%</td><td>按KV命中分布F(r)映射；有效覆盖率再受层读回/带宽/慢层约束</td></tr>
         <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>有效历史占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
@@ -3672,7 +3683,7 @@ function renderKV(r, cfg){
     <div class="help-body" id="kvOutputHelp" hidden>
       <div><b>容量口径：</b>“可用容量 / 总容量”先每实例后集群总池；各层“可用容量”是可用于历史前缀缓存的容量；G2/G2.5/G3.5为复制层，持久化开启时唯一可存容量取G3.5主副本容量，未开启时取最大单层容量；不把副本容量相加；HBM已扣除权重、运行时和活跃KV，是前缀缓存余量，不是整卡/整节点HBM总量。</div>
       <div><b>带宽口径：</b>读/写带宽为每实例有效带宽（实例内参与KV读写的GPU/链路聚合，不是单卡/单节点值）。KV读者数按KV分片口径：DPA=TP×PP，TP attention=PP×min(TP,kvHeads)；同节点多个reader共享节点DDR/PCIe/RDMA/存储带宽，不重复乘。G2受节点DDR/PCIe与节点份额限制；G2.5受RDMA节点带宽与共享份额限制；G3.5受设备总带宽、每节点存储带宽和实例份额共同限制。持久化开启时，生成KV（新提示词+decode输出+未命中历史重算）无条件复制写入持久化主副本，非持久层写带宽与持久层写带宽分别计入。</div>
-      <div><b>现实工作集口径：</b>场景“历史前缀占比”是续会话请求的条件口径（新会话没有历史前缀可复用）；设新会话比例为p，则平均可复用历史H_eff=(1-p)H，平均新增N_eff=N+pH，总输入I不变；有效历史前缀占比=(1-p)×续会话历史占比；写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × H_eff × 每token KV</b>（H_eff为平均可复用历史前缀）。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=有效历史前缀占比×覆盖率。各层按容量份额承担命中。缓存条数按续会话完整历史H计算（fresh不占用可复用池）；新会话仍按全量输入重算并计入write-through写入与SSD寿命；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
+      <div><b>现实工作集口径：</b>场景“历史前缀占比”是续会话请求的条件口径（新会话没有历史前缀可复用）；设新会话比例为p，则平均可复用历史H_eff=(1-p)H，平均新增N_eff=N+pH，总输入I不变；有效历史前缀占比=(1-p)×续会话历史占比；写入不再反馈降低命中率。先假设所有历史前缀都能被当前请求命中，求解本硬件/场景的理想请求率 R85；全量工作集参考时间默认2小时、可在KV“高级”调整（与忙时窗口解耦），该参考时段内不重复请求的历史前缀KV构成理想工作集：<b>C_full = R85 × 参考时间秒数 × H_原始 × 每token KV</b>（原始续会话基准，不随新会话比例缩放）。新会话比例只折减有效历史前缀、增加平均新增，不再缩小工作集分母，避免因复用流量减少而虚增命中覆盖率。当前配置的各启用层副本唯一容量（持久化主副本/最大单层）为 C_pool；容量比例 <b>r = min(1, C_pool / C_full)</b>；按KV命中分布 F(r) 得到有效历史前缀覆盖率（再受层读回/带宽/慢层重算约束）；实际总输入命中=有效历史前缀占比×覆盖率；新会话比例上升时：有效历史前缀下降、平均新增增加、覆盖率F(r)不因新会话比例被放大，因此命中率/服务率不应上升。各层按容量份额承担命中。缓存条数按续会话完整历史H计算（fresh不占用可复用池）；新会话仍按全量输入重算并计入write-through写入与SSD寿命；新提示词与decode输出写入，未命中历史前缀重算也计入写入；只缓存历史前缀。活跃请求KV仍按完整上下文占用HBM，HBM容量是扣除活跃请求后的独立前缀池。${r.usePD ? "PD 模式前缀缓存只服务 P 池；D 池 HBM 不作前缀缓存，D 输出不写入缓存。P 池下层容量按实际 P 实例份额分配；共享 G2.5/持久化层按实例数均分。P 命中率采用保守保证态（e≤T(e)，固定当前 conc 预估值，不重新优化 conc）；不展示乐观不稳定上限。P 活跃 KV 作为临时工作空间预留，不作为下一批前缀缓存。" : ""}${k.cache && k.cache.oscillated ? `<br><span style="color:#b42318;font-weight:700">提示：缓存命中率固定点出现震荡/未收敛，本次采用轨迹中的保守最低命中率，避免夸大缓存收益。</span>` : ""}</div>
       ${k.g4OnlyGB > 0 ? `<div><b>SSD 寿命：</b>按 <b>DWPD × ${CAL.ssdLifeYr} 年</b> 额定写入量折算；持久化主副本write-through承接全部生成写入（新增提示词+decode未命中历史重算）；每日写入按忙闲加权负荷折算；写带宽与读写共享约束同样参与现实工作集命中约束。</div>` : ""}
     </div>
   </div>`;
