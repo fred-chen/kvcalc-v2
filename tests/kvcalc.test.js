@@ -534,7 +534,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(html.includes('KV 分层缓存'), 'PD 模式也要显示容量/寿命面板');
   assert.ok(html.includes('PD P 前缀缓存'));
   assert.ok(html.includes('KV缓存池可存历史前缀请求（总）'));
-  assert.ok(html.includes('现实1小时工作集口径'));
+  assert.ok(html.includes('现实工作集口径'));
   assert.ok(html.includes('总输入 token 命中'));
   assert.ok(html.includes('SSD 寿命'));
   assert.ok(!html.includes('P 前缀缓存命中收益'), '不再展示由缓存概率驱动的命中收益表');
@@ -1536,7 +1536,7 @@ test('界面：移除固定并发/模式对比；KV输出卡片在D-only下方�
   assert.ok(!html.includes('KV 分层缓存'), 'G1不勾选时不显示KV输出卡片');
 });
 
-test('KV工作集窗口固定1小时：与忙时窗口解耦；页面底部说明参考Qwen trace复用结论', () => {
+test('全量工作集参考时间默认1小时、可调，与忙时窗口解耦；页脚trace依据按钮已移除', () => {
   const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
@@ -1546,17 +1546,19 @@ test('KV工作集窗口固定1小时：与忙时窗口解耦；页面底部说�
   assert.ok(a.peakModel && b.peakModel);
   assert.equal(a.peakModel.peakWindowHours, 1);
   assert.equal(a.peakModel.TpeakSec, 3600);
-  assert.equal(a.peakModel.fixedWorkingSet, true);
+  assert.equal(a.peakModel.fixedWorkingSet, false);
   assert.ok(Math.abs(a.peakModel.CfullCluster - a.peakModel.idealRate * 3600 * a.cfg.histLen * a.kvTok) < 1e-6 * a.peakModel.CfullCluster);
-  assert.equal(a.peakModel.CfullCluster, b.peakModel.CfullCluster, '忙时窗口改变不应改变1小时工作集理想池');
+  assert.equal(a.peakModel.CfullCluster, b.peakModel.CfullCluster, '忙时窗口改变不应改变工作集理想池');
   assert.equal(a.kv.cache.coverage, b.kv.cache.coverage);
+  const c = h.compute({...base, wsHours:2});
+  assert.ok(c.peakModel && Math.abs(c.peakModel.peakWindowHours - 2) < 1e-9);
+  assert.ok(Math.abs(c.peakModel.TpeakSec - 7200) < 1e-9);
+  assert.ok(Math.abs(c.peakModel.CfullCluster / a.peakModel.CfullCluster - 2) < 1e-6, '参考时间2小时使C_full翻倍');
   h.cfg(base);
   h.document.getElementById('slaPct').value='95';
   api.render();
   const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('大部分KV在1小时内能被复用'));
-  assert.ok(html.includes('Qwen-Bailian Anonymous Dataset'));
-  assert.ok(html.indexOf('qwen-bailian-usagetraces-anon') > html.indexOf('口径与实测校准'), 'trace说明位于页面底部');
+  assert.ok(!html.includes('data-help="traceHelp"'), '页面底部trace依据问号按钮已取消');
   assert.ok(!/undefined|NaN/.test(html));
 });
 
@@ -1596,7 +1598,7 @@ test('输出区繁复说明默认收起为问号按钮，点击才展开', () =>
   h.document.getElementById('slaPct').value='95';
   api.render();
   const html = h.document.getElementById('out').innerHTML;
-  for(const id of ['theoryHelp','hbmHelp','kvOutputHelp','traceHelp']){
+  for(const id of ['theoryHelp','hbmHelp','kvOutputHelp']){
     assert.ok(html.includes(`data-help="${id}"`), `${id} 有问号按钮`);
     assert.ok(new RegExp(`id="${id}"[^>]*hidden`).test(html), `${id} 默认隐藏`);
   }
@@ -1741,5 +1743,28 @@ test('资源单调性看护：默认S2000 agent场景增加节点，SLA并发不
     const q = r.usePD ? r.pd.best.conc : r.nopd.concurrency;
     assert.ok(q >= prev - 1e-6, `nodes ${nodes}: ${q} < previous ${prev}`);
     prev = q;
+  }
+});
+
+test('KV高级选型：参考时间/命中分布控件与F(r)分布差异', () => {
+  const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(page.includes('id="kvAdvanced"') && !page.includes('id="kvAdvanced" open'), '高级选型默认收起');
+  assert.ok(page.includes('id="wsHours" value="1"'));
+  for(const id of ['wsHoursHelp','kvDistHelp']) assert.ok(page.includes(`data-help="${id}"`));
+  assert.ok(page.includes('value="normal"') && page.includes('value="trace"'));
+  const base = { gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:47600, newLen:8400, outLen:700, ttftTarget:2240, tpsTarget:80,
+    pdMode:'split', kvOn:true, slaPct:'95' };
+  const uni = h.compute({...base, kvHitDist:'uniform'});
+  const nor = h.compute({...base, kvHitDist:'normal'});
+  const tr = h.compute({...base, kvHitDist:'trace'});
+  assert.equal(uni.peakModel.hitDist, 'uniform');
+  assert.ok(Math.abs(uni.kv.cache.coverage - uni.kv.cache.capacityFraction) < 1e-9, '统一分布F(r)=r');
+  assert.ok(Math.abs(nor.kv.cache.coverage - uni.kv.cache.coverage) > 1e-9 || nor.kv.cache.capacityFraction !== uni.kv.cache.capacityFraction, '正态分布与统一分布给出不同F(r)');
+  assert.ok(tr.kv.cache.coverage >= uni.kv.cache.coverage - 1e-9, 'trace校准分布命中覆盖不低于统一分布');
+  for(const r of [uni,nor,tr]){
+    assert.ok(r.kv.cache.coverage >= 0 && r.kv.cache.coverage <= 1 + 1e-9);
+    assert.ok(r.kv.cache.capacityFraction >= 0 && r.kv.cache.capacityFraction <= 1 + 1e-9);
   }
 });
