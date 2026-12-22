@@ -187,7 +187,7 @@ test('HBM 在途是硬上限：b 不超过槽位，KV 只增加下层容量', ()
 test('KV 读回带宽：单请求受并行读者/节点带宽/阵列公平份额约束', () => {
   const r = h.compute({
     model: 'glm53', histLen: 850000, newLen: 150000, outLen: 700,
-    ttftTarget: 40000, tpsTarget: 80, kvOn: true, g4On: true
+    ttftTarget: 40000, tpsTarget: 80, kvOn: true, g4On: true, g4N: 10
   });
   const tiers = r.kv.tiers;
   const g4 = tiers.find(t => t.k.includes('G3.5') || t.k.includes('持久化'));
@@ -2322,4 +2322,35 @@ test('KV摘要胶囊：覆盖率未达100%或总命中低于理论值时标红',
   html = h.document.getElementById('out').innerHTML;
   assert.ok(/class="pill">历史前缀覆盖/.test(html), '覆盖率100%不标红');
   assert.ok(/class="pill ok">总输入命中/.test(html), '总命中达到理论上限保持绿色');
+});
+
+test('持久化设备台数默认5台', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(/id="g4N"[^>]*value="5"/.test(page), 'UI默认g4N=5');
+  h.cfg({});
+  h.document.getElementById('g4N').value='';
+  assert.equal(api.readCfg().g4N, 5, '清空回退5台');
+});
+
+test('计算吞吐非服务吞吐：缓存容量增加→并发/服务率/有效输出提升，计算吞吐可因少重算下降', () => {
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, nodeStoreBw:80, dwpd:1, lifeYr:5,
+    freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r4 = h.compute({...base, g4N:4});
+  const r5 = h.compute({...base, g4N:5});
+  assert.ok(!r4.error && !r5.error);
+  const q4 = r4.pd.best.conc, q5 = r5.pd.best.conc;
+  const rate4 = r4.pd.best.rate, rate5 = r5.pd.best.rate;
+  assert.ok(q5 > q4, `增加容量应提升并发: ${q4} -> ${q5}`);
+  assert.ok(rate5 > rate4, `增加容量应提升请求率: ${rate4} -> ${rate5}`);
+  assert.ok(r5.decodeTok > r4.decodeTok, '有效输出吞吐提升');
+  assert.ok(r5.prefillTok >= 0 && r4.prefillTok > 0);
+  assert.ok(r4.computeTok > r5.computeTok, '旧配置因更多历史重算而计算tokens更高，不是服务吞吐更高');
+  const served4 = rate4 * (123840 + 5160 + 200);
+  const served5 = rate5 * (123840 + 5160 + 200);
+  assert.ok(served5 > served4, '总服务token吞吐应随容量提升');
+  assert.ok(r5.effHit > r4.effHit, '有效命中提升');
 });
