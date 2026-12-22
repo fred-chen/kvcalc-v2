@@ -64,7 +64,7 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'renderKV, renderAlerts, renderMethod, computeAuto, renderGPU, ' +
     'evalCacheCoverage, evalCacheForCandidate, buildCacheTiers, convergeCacheHit, activeKvBytesPerInst, ' +
     'solvePlainShape, kvReadersOf, ' +
-    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer, kvHitFraction, kvNormCdf, TRACE_HIT_CURVE};'
+    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer, kvHitFraction, kvNormCdf, TRACE_HIT_CURVE, recommendG4N};'
   )();
 
   function setInputs(overrides = {}) {

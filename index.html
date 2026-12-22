@@ -268,7 +268,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.79 · 2026-12</span>
+    <span class="badge" id="ver">v2.80 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -402,7 +402,7 @@
         <div class="row three">
           <div><label title="持久化 KV 存储（统一 G3.5）单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
           <div><label>持久化存储单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
-          <div><label>设备台数</label><input type="number" id="g4N" value="6" min="0" max="1000"></div>
+          <div><label>设备台数</label><div style="display:flex;gap:6px;align-items:center"><input type="number" id="g4N" value="6" min="0" max="1000" style="min-width:0;flex:1"><button class="btn-mini" id="recoG4N" type="button" title="按当前参数计算达到理论全命中天花板所需的最少台数">推荐</button></div></div>
         </div>
         <div class="row two">
           <div><label>每计算节点存储带宽 <span class="q">GB/s</span></label><input type="number" id="nodeStoreBw" value="80" min="0" max="10000"></div>
@@ -2657,6 +2657,7 @@ function computeCoreWithPeak(cfg, noAlt){
     idealConc: modeConc(ideal), idealDecodeTok: ideal.decodeTok || 0,
     fullHitConc: (idealMixed && !idealMixed.error) ? modeConc(idealMixed) : null,
     fullHitRate: (idealMixed && !idealMixed.error) ? clusterReqRate(idealMixed) : null,
+    fullHitTok: (idealMixed && !idealMixed.error) ? (idealMixed.computeTok || 0) : null,
     histBytes, CfullCluster,
     actualCpoolCluster: peak ? uniqueCacheCapacity(peak.layers)
       * Math.max(1, actual.usePD ? (actual.pd && actual.pd.best ? actual.pd.best.pInstances : 1)
@@ -3456,6 +3457,8 @@ function render(){
       if(layer) el.disabled = layersDisabled || !cfg[layer];
       else el.disabled = layersDisabled;
     }
+    const recoBtn = $("recoG4N");
+    if(recoBtn) recoBtn.disabled = layersDisabled || !cfg.g4On;
   }
   const PCT_OPTS = [["95","P95"],["99","P99"],["75","P75"],["50","P50"],["mean","平均"]]
     .map(([v,t]) => `<option value="${v}"${v===cfg.slaPct?" selected":""}>${t}</option>`).join("");
@@ -3823,12 +3826,51 @@ function handleLoadInput(id){
 }
 function setTTFTManual(v){ ttftManual = !!v; }
 
+function recommendG4N(){
+  const cfg = readCfg();
+  if(!cfg.g4On) return;
+  const solve = c => c.pdMode === "auto" ? computeAuto(c) : compute(c);
+  // 先用最大台数求“当前场景全命中理论天花板”作为目标（独立于当前台数）
+  const ref = solve(Object.assign({}, cfg, {g4N: 1000}));
+  if(!ref || ref.error || !ref.peakModel) return;
+  const targetConc = ref.peakModel.fullHitConc;
+  const targetTok = ref.peakModel.fullHitTok;
+  if(targetConc == null) return;
+  const throughputObjective = cfg.objective === "throughput";
+  const metric = rr => throughputObjective
+    ? (rr.computeTok || 0)
+    : (rr.usePD ? (rr.pd && rr.pd.best ? rr.pd.best.conc : 0) : (rr.nopd ? rr.nopd.concurrency : 0));
+  const target = throughputObjective ? targetTok : targetConc;
+  const ok = n => {
+    const rr = solve(Object.assign({}, cfg, {g4N: n}));
+    if(!rr || rr.error) return false;
+    if(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false)) return false;
+    return metric(rr) >= target - 1e-6;
+  };
+  let answer = null;
+  if(ok(0)) answer = 0;
+  else {
+    let lo = 1, hi = 1000, best = null;
+    while(lo <= hi){
+      const mid = (lo + hi) >> 1;
+      if(ok(mid)){ best = mid; hi = mid - 1; }
+      else lo = mid + 1;
+    }
+    answer = best == null ? 1000 : best;
+  }
+  const el = $("g4N");
+  if(el){ el.value = String(answer); render(); }
+}
+
 function init(){
   fillSelects();
   renderGPU(GPUS[$("gpu").value]);
   renderModelHint();
   syncScenario();
   render();
+
+  const recoBtn = $("recoG4N");
+  if(recoBtn) recoBtn.addEventListener("click", recommendG4N);
 
   $("gpu").addEventListener("change", () => {
     renderGPU(GPUS[$("gpu").value]);

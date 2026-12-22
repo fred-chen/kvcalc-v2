@@ -2391,3 +2391,26 @@ test('指标卡片UI统一：KV指标卡与上方KPI共用同一格式/尺寸规
   assert.ok(html.includes('kv-kpi-grid'));
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（截图配置推荐6台）', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5,
+    freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg({...base, g4N:5});
+  api.recommendG4N();
+  assert.equal(String(h.document.getElementById('g4N').value), '6', '推荐应得到6台');
+  const r5 = h.compute({...base, g4N:5});
+  const r6 = h.compute({...base, g4N:6});
+  const target = r6.peakModel.fullHitConc;
+  assert.ok(target > 0);
+  assert.ok(r5.pd.best.conc < target - 0.5, '5台未达全命中理论天花板');
+  assert.ok(r6.pd.best.conc >= target - 1e-6, '6台达到全命中理论天花板');
+  h.cfg({...base, g4On:false});
+  api.render();
+  assert.equal(h.document.getElementById('recoG4N').disabled, true, 'G4关闭时推荐按钮禁用');
+});
