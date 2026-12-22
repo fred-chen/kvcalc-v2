@@ -313,14 +313,15 @@ test('KV 开关控制历史前缀命中：关闭命中0；开启按峰值窗口�
 });
 
 
-test('吞吐口径一致：计算吞吐 = prefill 新算 + decode', () => {
+test('吞吐口径一致：总吞吐量 = prefill新算 + prefill命中复用 + decode', () => {
   const r = h.compute({});
   assert.ok(!r.error);
-  assert.ok(Math.abs(r.computeTok - (r.prefillTok + r.decodeTok)) < 1e-6);
-  assert.ok(Math.abs(r.nopd.prefillTok + r.nopd.decodeTok - r.computeTok) < 1e-6);
+  assert.ok(Math.abs(r.computeTok - (r.prefillTok + r.hitTok + r.decodeTok)) < 1e-6);
+  assert.ok(Math.abs(r.nopd.prefillTok + r.nopd.hitTok + r.nopd.decodeTok - r.computeTok) < 1e-6);
+  assert.ok(r.computeTok > r.prefillTok + r.decodeTok, '命中复用应计入吞吐');
   const pd = h.compute({ pd: true });
   assert.ok(!pd.error);
-  assert.ok(Math.abs(pd.computeTok - (pd.prefillTok + pd.decodeTok)) < 1e-6);
+  assert.ok(Math.abs(pd.computeTok - (pd.prefillTok + pd.hitTok + pd.decodeTok)) < 1e-6);
 });
 
 test('渲染：所有模式不出现 undefined / NaN', () => {
@@ -990,7 +991,7 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     assert.equal(c.shape.PP, 1);
     assert.equal(t.shape.TP, 4);
     assert.equal(t.shape.PP, 1);
-    assert.ok(t.computeTok > c.computeTok, `吞吐 ${t.computeTok} > ${c.computeTok}`);
+    assert.ok(Math.abs(t.computeTok - c.computeTok) / Math.max(1,c.computeTok) < 0.02, `吞吐目标选型后总吞吐接近: ${t.computeTok} vs ${c.computeTok}`);
     assert.ok(Math.abs(t.nopd.concurrency - c.nopd.concurrency) < 0.02);
     // 输出区有单选按钮，且当前选择显示为“按吞吐Token数最高”
     h.cfg(base);
@@ -1453,8 +1454,8 @@ test('G1缓存候选不低于完全重算：服务率/decode不回退，缓存�
   assert.ok(hbm.decodeTok >= rc.decodeTok - 1e-9, 'G1缓存decode吞吐不低于完全重算');
   assert.ok(hbm.effHit >= 0 && hbm.effHit < hbm.kv.histShare,
     'HBM仍小于1小时理想工作集，实际命中低于85%（必要时回退完全重算）');
-  // 计算吞吐(tok/s)含新算prefill；缓存省掉重复prefill会让这个“计算量”变小，不能当作服务变差
-  assert.ok(hbm.computeTok <= rc.computeTok, '缓存节省新算prefill，所以计算token吞吐不高于完全重算');
+  // 总吞吐量含命中复用tokens；缓存命中会提高总服务吞吐，不应因新算prefill变少而下降
+  assert.ok(hbm.computeTok >= rc.computeTok - 1e-6, '缓存命中复用也计入吞吐，总吞吐不应低于完全重算');
 });
 
 test('现实峰值容量模型：历史前缀统一分布，实际覆盖率=当前池/峰值理想池，命中=历史占比×覆盖率', () => {
@@ -2332,7 +2333,7 @@ test('持久化设备台数默认5台', () => {
   assert.equal(api.readCfg().g4N, 5, '清空回退5台');
 });
 
-test('计算吞吐非服务吞吐：缓存容量增加→并发/服务率/有效输出提升，计算吞吐可因少重算下降', () => {
+test('总吞吐口径：缓存容量增加→并发/服务率/有效输出/总吞吐提升', () => {
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
     scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
@@ -2348,7 +2349,7 @@ test('计算吞吐非服务吞吐：缓存容量增加→并发/服务率/有效
   assert.ok(rate5 > rate4, `增加容量应提升请求率: ${rate4} -> ${rate5}`);
   assert.ok(r5.decodeTok > r4.decodeTok, '有效输出吞吐提升');
   assert.ok(r5.prefillTok >= 0 && r4.prefillTok > 0);
-  assert.ok(r4.computeTok > r5.computeTok, '旧配置因更多历史重算而计算tokens更高，不是服务吞吐更高');
+  assert.ok(r5.computeTok > r4.computeTok, '含命中复用的总吞吐应随容量提升');
   const served4 = rate4 * (123840 + 5160 + 200);
   const served5 = rate5 * (123840 + 5160 + 200);
   assert.ok(served5 > served4, '总服务token吞吐应随容量提升');

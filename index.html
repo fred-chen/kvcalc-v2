@@ -268,7 +268,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.77 · 2026-12</span>
+    <span class="badge" id="ver">v2.78 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -464,7 +464,7 @@
    口径：
      · prefill 是算力瓶颈，decode 是「逐层显存读取 + 每层 all-reduce」；
      · 常数由 ai4090（2×RTX4090, Qwen3.8-27B-INT4）实测校准；
-     · 推荐目标可选「SLA 达标下并发请求数最大」或「SLA 达标下计算吞吐最大」；TTFT / decode 目标为软约束 → 红字告警。
+     · 推荐目标可选「SLA 达标下并发请求数最大」或「SLA 达标下总吞吐量最大（含命中复用）」；TTFT / decode 目标为软约束 → 红字告警。
    ===================================================================== */
 
 /* ---------------- 精度字节 ---------------- */
@@ -1975,8 +1975,8 @@ function computeCore(cfg, noAlt){
     const cand = solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq,
                                  budget, m, wBytes, attnW, expertW, gpuTotal);
     if(!cand) continue;
-    // 与结果卡片一致的“计算吞吐”：prefill新算 + decode；吞吐目标用它比较，并发目标保留原排序。
-    cand.tput = cand.total * (ratio.inShare * (1 - cand.effHit) + ratio.outShare);
+    // 吞吐目标：总服务tokens（prefill含命中复用 + decode）；命中复用也计入吞吐。
+    cand.tput = cand.total;
     let better;
     if(!bestPlain) better = true;
     else if(cand.slaOk !== bestPlain.slaOk) better = cand.slaOk;
@@ -2142,7 +2142,7 @@ function computeCore(cfg, noAlt){
             const tot  = rate * (cfg.inLen + cfg.outLen);
             const slaOk = ps.slaOk && ds.slaOk;
             const slaMargin = Math.min(ps.slaMargin, ds.slaMargin);
-            const candTput = tot * (ratio.inShare * (1 - ps.eff) + ratio.outShare);
+            const candTput = tot; // 含命中复用的总服务tokens
             const cand = {nP, nD, rate, conc, tot, tput: candTput, slaOk, slaMargin,
                           P: nP * pIn, D: nD * dOut,
                           prefillTok: tot * ratio.inShare * (1 - ps.eff),
@@ -2204,7 +2204,7 @@ function computeCore(cfg, noAlt){
           const tot = rate * (cfg.inLen + cfg.outLen);
           const pEffW = pCap > 0 ? pm.reduce((a,x) => a + x.n * x.pReq * (x.eff || 0), 0) / pCap : 0;
           return {pCap, dCap, pNum, dNum, used, rate, tot, pEffW,
-                  tput: tot * (ratio.inShare * (1 - pEffW) + ratio.outShare),
+                  tput: tot, // 含命中复用的总服务tokens
                   conc: rate * (meanP + meanD)};
         };
         const cloneMix = (pm, dm) => ({
@@ -2368,8 +2368,9 @@ function computeCore(cfg, noAlt){
   const usePD = !!(cfg.pd && pd && pd.best);
   const activePerf  = usePD ? pd.pPerf : nopd.perf;
   const activeTok   = usePD ? pd.best.tot : nopd.totalTok;
-  const computeTok  = usePD ? pd.best.prefillTok + pd.best.decodeTok
-                            : nopd.prefillTok + nopd.decodeTok;
+  const computeTok  = usePD ? pd.best.prefillTok + pd.best.hitTok + pd.best.decodeTok
+                            : nopd.prefillTok + nopd.hitTok + nopd.decodeTok;
+  const hitTok      = usePD ? pd.best.hitTok : nopd.hitTok;
   const decTok      = usePD ? pd.best.decodeTok : nopd.decodeTok;
   const decPerStream = usePD ? pd.dPerf.decodePerStream : nopd.perf.decodePerStream;
   const extraMs      = usePD ? pd.xferMs : 0;
@@ -2390,9 +2391,9 @@ function computeCore(cfg, noAlt){
     busyTok: computeTok * cfg.busyLoad / 100,
     idleTok: computeTok * cfg.idleLoad / 100,
     avgTok:  computeTok * weighted,
-    busyPrefill: preTok * cfg.busyLoad / 100, busyDecode: decTok * cfg.busyLoad / 100,
-    idlePrefill: preTok * cfg.idleLoad / 100, idleDecode: decTok * cfg.idleLoad / 100,
-    avgPrefill:  preTok * weighted,           avgDecode:  decTok * weighted
+    busyPrefill: preTok * cfg.busyLoad / 100, busyHit: hitTok * cfg.busyLoad / 100, busyDecode: decTok * cfg.busyLoad / 100,
+    idlePrefill: preTok * cfg.idleLoad / 100, idleHit: hitTok * cfg.idleLoad / 100, idleDecode: decTok * cfg.idleLoad / 100,
+    avgPrefill:  preTok * weighted,           avgHit:  hitTok * weighted,           avgDecode:  decTok * weighted
   };
 
   /* ---------- HBM 内的 KV 布局（常驻部分） ---------- */
@@ -2491,6 +2492,7 @@ function computeCore(cfg, noAlt){
     tInst: usePD ? pd.best.tot : nopd.tInst,
     nInst: usePD ? (pd.best.pInstances + pd.best.dInstances) : nopd.nInst,
     prefillTok: usePD ? pd.best.prefillTok : nopd.prefillTok,
+    hitTok:     usePD ? pd.best.hitTok     : nopd.hitTok,
     decodeTok:  usePD ? pd.best.decodeTok  : nopd.decodeTok
   });
 
@@ -2988,9 +2990,9 @@ function renderDeploy(r){
       <div class="kpi"><div class="k">最大同时在途请求数</div>
         <div class="v">${fmt(n.concurrency, 0)}<span class="u">请求</span></div>
         <div class="s">每实例平均 ${fmt(n.concPerInst, 1)} 条，受 ${n.concBind} 约束（HBM 槽位 ${fmt(n.slots, 0)}，还可放 ${fmt(Math.max(0, n.slots - n.concPerInst), 0)} 条）；含排队/预填充/解码的在途请求</div></div>
-      <div class="kpi"><div class="k">计算吞吐</div>
-        <div class="v">${fmt(n.prefillTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode（仅新算tokens，不含命中复用；重算越多数值越大，非服务吞吐）</div></div>
+      <div class="kpi"><div class="k">总吞吐量</div>
+        <div class="v">${fmt(n.prefillTok + n.hitTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（含命中复用）</div></div>
       <div class="kpi"><div class="k">prefill（新算）</div>
         <div class="v">${fmt(n.prefillTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">总输入 token 命中 ${fmt(n.effHit * 100, 1)}%，其中 ${fmt(n.hitTok, 0)} tok/s 不重算（历史前缀覆盖率 ${fmt((n.cache && n.cache.coverage || 0) * 100, 1)}%）</div></div>
@@ -3035,9 +3037,9 @@ function renderDeploy(r){
       <div class="kpi"><div class="k">最大同时在途请求数</div>
         <div class="v">${fmt(best ? best.conc : 0, 0)}<span class="u">请求</span></div>
         <div class="s">P 池 ${best ? best.pInstances : 0} 实例 / ${best ? best.pMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡｜D 池 ${best ? best.dInstances : 0} 实例 / ${best ? best.dMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡；在途请求非在线/订阅人数</div></div>
-      <div class="kpi"><div class="k">计算吞吐</div>
-        <div class="v">${fmt(best ? best.prefillTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
-        <div class="s">prefill + decode（仅新算tokens，不含命中复用；重算越多数值越大，非服务吞吐）</div></div>
+      <div class="kpi"><div class="k">总吞吐量</div>
+        <div class="v">${fmt(best ? best.prefillTok + best.hitTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
+        <div class="s">prefill + decode（含命中复用）</div></div>
       <div class="kpi"><div class="k">P 集群 prefill</div>
         <div class="v">${fmt(best ? best.prefillTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">只算未命中部分</div></div>
@@ -3246,19 +3248,22 @@ function renderBusyIdle(r){
   </div>
   <table class="grid" style="margin:0 16px 16px">
     <thead><tr><th>时段</th><th class="num">时长 h</th><th class="num">GPU 负荷</th>
-      <th class="num">计算吞吐 tok/s</th><th class="num">prefill（新算）</th><th class="num">decode</th></tr></thead>
+      <th class="num">总吞吐量 tok/s</th><th class="num">prefill（新算）</th><th class="num">prefill（命中复用）</th><th class="num">decode</th></tr></thead>
     <tbody>
       <tr><td>忙时</td><td class="num">${fmt(b.busyHours, 1)}</td><td class="num">${cfg.busyLoad}%</td>
           <td class="num">${fmt(b.busyTok, 0)}</td>
           <td class="num">${fmt(b.busyPrefill, 0)}</td>
+          <td class="num">${fmt(b.busyHit, 0)}</td>
           <td class="num">${fmt(b.busyDecode, 0)}</td></tr>
       <tr><td>闲时</td><td class="num">${fmt(b.idleHours, 1)}</td><td class="num">${cfg.idleLoad}%</td>
           <td class="num">${fmt(b.idleTok, 0)}</td>
           <td class="num">${fmt(b.idlePrefill, 0)}</td>
+          <td class="num">${fmt(b.idleHit, 0)}</td>
           <td class="num">${fmt(b.idleDecode, 0)}</td></tr>
       <tr><td><b>日均加权</b></td><td class="num">24</td><td class="num">—</td>
           <td class="num"><b>${fmt(b.avgTok, 0)}</b></td>
           <td class="num">${fmt(b.avgPrefill, 0)}</td>
+          <td class="num">${fmt(b.avgHit, 0)}</td>
           <td class="num">${fmt(b.avgDecode, 0)}</td></tr>
     </tbody>
   </table>
@@ -3653,8 +3658,8 @@ function renderLayerCompare(r, cfg){
   rows.push(`<tr><td>推荐形态</td>${data.map((d,i) => metrics[i] ? `<td>${esc(metrics[i].shape)}</td>` : `<td>不可行</td>`).join("")}</tr>`);
   rows.push(`<tr><td>最大在途请求数</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.conc, 0))).join("")}</tr>`);
   rows.push(`<tr><td>并发相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].conc, base && base.conc)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
-  rows.push(`<tr><td>计算量 tok/s（新算prefill+decode）</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.tok, 0))).join("")}</tr>`);
-  rows.push(`<tr><td>计算量相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].tok, base && base.tok)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
+  rows.push(`<tr><td>总吞吐量 tok/s（prefill含命中复用+decode）</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.tok, 0))).join("")}</tr>`);
+  rows.push(`<tr><td>总吞吐量相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].tok, base && base.tok)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
   rows.push(`<tr><td>历史前缀覆盖率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.cov * 100, 1) + "%")).join("")}</tr>`);
   rows.push(`<tr><td>总输入 token 命中率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.eff * 100, 1) + "%")).join("")}</tr>`);
   rows.push(`<tr><td>TTFT（当前SLA口径）</td>${data.map((d,i) => cell(metrics[i], m => msf(m.ttft))).join("")}</tr>`);
