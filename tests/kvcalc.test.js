@@ -2325,12 +2325,12 @@ test('KV摘要胶囊：覆盖率未达100%或总命中低于理论值时标红',
   assert.ok(/class="pill ok">总输入命中/.test(html), '总命中达到理论上限保持绿色');
 });
 
-test('持久化设备台数默认5台', () => {
+test('持久化设备台数默认6台', () => {
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(/id="g4N"[^>]*value="5"/.test(page), 'UI默认g4N=5');
+  assert.ok(/id="g4N"[^>]*value="6"/.test(page), 'UI默认g4N=6');
   h.cfg({});
   h.document.getElementById('g4N').value='';
-  assert.equal(api.readCfg().g4N, 5, '清空回退5台');
+  assert.equal(api.readCfg().g4N, 6, '清空回退6台');
 });
 
 test('总吞吐口径：缓存容量增加→并发/服务率/有效输出/总吞吐提升', () => {
