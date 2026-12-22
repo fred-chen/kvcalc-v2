@@ -268,7 +268,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.80 · 2026-12</span>
+    <span class="badge" id="ver">v2.81 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3410,7 +3410,61 @@ function fold(title, pills, body, openOverride, attrs){
   </details>`;
 }
 
+let pendingRenderTimer = null;
+let lcToken = 0;
+let lastRenderState = null;
+
+function scheduleRender(delay = 140){
+  if(pendingRenderTimer) clearTimeout(pendingRenderTimer);
+  pendingRenderTimer = setTimeout(() => { pendingRenderTimer = null; render(); }, delay);
+}
+
+function flushLayerCompare(){
+  if(!lastRenderState) return;
+  lcToken++;
+  const {r,cfg} = lastRenderState;
+  const out = $("out");
+  if(out && out.innerHTML){
+    const table = renderLayerCompare(r,cfg);
+    const placeholder = '<div id="layerCompareSlot"></div>';
+    if(out.innerHTML.includes(placeholder)) out.innerHTML = out.innerHTML.replace(placeholder, table);
+  }
+}
+
+function scheduleLayerCompare(r,cfg,token){
+  const slot = $("layerCompareSlot");
+  if(!slot) return;
+  const states = layerCompareStates(cfg);
+  const data = [];
+  let idx = 0;
+  const step = () => {
+    if(token !== lcToken) return;
+    const el = $("layerCompareSlot");
+    if(!el) return;
+    if(idx >= states.length){
+      layerCompareMemo = {key:JSON.stringify(cfg), data};
+      el.innerHTML = renderLayerCompare(r,cfg);
+      return;
+    }
+    const st = states[idx++];
+    let res;
+    try{
+      const sameLayers = st.cfg.kvOn === cfg.kvOn && st.cfg.g2On === cfg.g2On && st.cfg.g25On === cfg.g25On && st.cfg.g4On === cfg.g4On;
+      if(sameLayers) res = r;
+      else res = st.cfg.pdMode === "auto" ? computeAuto(st.cfg) : compute(st.cfg, true);
+    }catch(e){ res = {error:String(e && e.message || e)}; }
+    data.push({label:st.label, r:res});
+    if(token !== lcToken) return;
+    const el2 = $("layerCompareSlot");
+    if(el2) el2.innerHTML = `<div class="note" style="padding:4px 16px">分层叠加收益对比计算中… ${idx}/${states.length}</div>`;
+    setTimeout(step, 0);
+  };
+  setTimeout(step, 250);
+}
+
 function render(){
+  if(pendingRenderTimer){ clearTimeout(pendingRenderTimer); pendingRenderTimer = null; }
+  lcToken++;
   syncLoadInputs();
   const cfg = readCfg();
   const pctEl = $("slaPct");
@@ -3498,7 +3552,7 @@ function render(){
     <section class="hero">
       ${renderDeploy(r)}
     </section>
-    ${cfg.kvOn ? fold("KV 分层缓存", kvPills, renderKV(r, cfg) + renderLayerCompare(r, cfg), allFoldOpen || kvFoldOpen, ' data-kv-fold="1"') : ""}
+    ${cfg.kvOn ? fold("KV 分层缓存", kvPills, renderKV(r, cfg) + `<div id="layerCompareSlot"></div>`, allFoldOpen || kvFoldOpen, ' data-kv-fold="1"') : ""}
     <section class="hero">${renderAllD(r)}</section>
     <section class="hero">${renderLatency(r, cfg)}</section>
     ${fold("容量与产能明细", capPills, renderTables(r) + `<div class="note">${inputNote}</div>`)}
@@ -3507,6 +3561,8 @@ function render(){
     ${fold("口径与实测校准", `<span class="pill">ai4090 标定</span>`, renderMethod())}
   `;
 
+  lastRenderState = {r, cfg};
+  if(cfg.kvOn) scheduleLayerCompare(r, cfg, lcToken);
   const sp = $("slaPct");
   if(sp) sp.addEventListener("change", render);
   if(out.querySelectorAll){
@@ -3622,15 +3678,16 @@ function layerCompareStates(cfg){
   }
   return states;
 }
-function getLayerCompare(cfg){
+function getLayerCompare(cfg, actualRes){
   const key = JSON.stringify(cfg);
   if(layerCompareMemo.key === key) return layerCompareMemo.data;
   const states = layerCompareStates(cfg);
   const data = states.map(st => {
     let res;
     try {
-      // 与主推荐入口一致：auto 走 computeAuto，普通形态走 compute。
-      res = st.cfg.pdMode === "auto" ? computeAuto(st.cfg) : compute(st.cfg, true);
+      const sameLayers = actualRes && st.cfg.kvOn === cfg.kvOn && st.cfg.g2On === cfg.g2On && st.cfg.g25On === cfg.g25On && st.cfg.g4On === cfg.g4On;
+      // 与主推荐入口一致：auto 走 computeAuto，普通形态走 compute；末态直接复用主结果。
+      res = sameLayers ? actualRes : (st.cfg.pdMode === "auto" ? computeAuto(st.cfg) : compute(st.cfg, true));
     } catch(e){ res = {error: String(e && e.message || e)}; }
     return {label:st.label, r:res};
   });
@@ -3648,7 +3705,7 @@ function layerMetric(r){
 }
 function renderLayerCompare(r, cfg){
   if(!cfg.kvOn) return "";
-  const data = getLayerCompare(cfg);
+  const data = getLayerCompare(cfg, r);
   const metrics = data.map(d => layerMetric(d.r));
   const base = metrics[0];
   const deltaText = (cur, baseV, pct) => {
@@ -3887,15 +3944,19 @@ function init(){
   for(const id of ids){
     const el = $(id);
     if(!el) continue;                     // 控件可能已被移除，跳过而不是抛错
-    el.addEventListener("input", render);
-    el.addEventListener("change", render);
+    const isDiscrete = el.tagName === "SELECT" || el.type === "checkbox" || el.type === "radio";
+    if(isDiscrete){
+      el.addEventListener("change", render);
+    } else {
+      el.addEventListener("input", () => scheduleRender(140));
+      el.addEventListener("change", render);
+    }
   }
   for(const id of ["histLen","newLen","outLen","ttftTarget","tpsTarget"]){
     const el = $(id);
     if(!el) continue;
-    const handler = () => { handleLoadInput(id); render(); };
-    el.addEventListener("input", handler);
-    el.addEventListener("change", handler);
+    el.addEventListener("input", () => { handleLoadInput(id); scheduleRender(140); });
+    el.addEventListener("change", () => { handleLoadInput(id); render(); });
   }
   for(const btn of document.querySelectorAll(".help-btn")){
     btn.addEventListener("click", () => {

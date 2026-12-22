@@ -1086,6 +1086,7 @@ test('KV 层独立开关与叠加收益对比：默认仅 HBM，按 HBM→G2→G
   h.cfg({ ...base, g2On:true, g4On:true, g25On:false, g2GB:512, g4N:10 });
   h.document.getElementById('slaPct').value = '95';
   api.render();
+  api.flushLayerCompare();
   let html = h.document.getElementById('out').innerHTML;
   let i = html.indexOf('分层叠加收益对比');
   let seg = html.slice(i, i + 5000);
@@ -1099,6 +1100,7 @@ test('KV 层独立开关与叠加收益对比：默认仅 HBM，按 HBM→G2→G
   h.cfg({ ...base, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024, g4N:10 });
   h.document.getElementById('slaPct').value = '95';
   api.render();
+  api.flushLayerCompare();
   html = h.document.getElementById('out').innerHTML;
   i = html.indexOf('分层叠加收益对比');
   seg = html.slice(i, i + 5000);
@@ -1127,6 +1129,7 @@ test('复核修复：共享层按实例份额、HBM布局与缓存余量一致�
   h.cfg(autoBase);
   h.document.getElementById('slaPct').value = '95';
   api.render();
+  api.flushLayerCompare();
   let html = h.document.getElementById('out').innerHTML;
   let i = html.indexOf('分层叠加收益对比');
   let seg = html.slice(i, i + 5000);
@@ -1528,6 +1531,7 @@ test('界面：移除固定并发/模式对比；KV输出卡片在D-only下方�
   h.cfg({g1On:true});
   h.document.getElementById('slaPct').value='95';
   api.render();
+  api.flushLayerCompare();
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(!html.includes('模式对比'), '输出不展示模式对比');
   const iAllD = html.indexOf('D-only 理论天花板');
@@ -2413,4 +2417,19 @@ test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（�
   h.cfg({...base, g4On:false});
   api.render();
   assert.equal(h.document.getElementById('recoG4N').disabled, true, 'G4关闭时推荐按钮禁用');
+});
+
+test('交互性能：主渲染异步分层对比占位，flushLayerCompare可同步补齐', () => {
+  h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'coding', histLen:123840, newLen:5160, outLen:200, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g4N:6,
+    freshSessionPct:5, wsHours:2 });
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('<div id="layerCompareSlot"></div>'), '先渲染主结果，分层对比异步占位');
+  api.flushLayerCompare();
+  html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('分层叠加收益对比'), 'flush后补齐分层对比');
+  assert.ok(!html.includes('<div id="layerCompareSlot"></div>'), '占位已替换');
 });
