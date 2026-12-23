@@ -134,6 +134,12 @@
   .chk input{width:16px;height:16px;accent-color:var(--model);cursor:pointer}
   .chk span{font-size:12.5px;font-weight:600}
 
+  .g4-progress{margin-top:7px;font-size:11.5px;color:var(--dim);line-height:1.4}
+  .g4-progress[hidden]{display:none}
+  .g4-progress-top{display:flex;justify-content:space-between;gap:8px;margin-bottom:4px}
+  .g4-progress-top span:last-child{font-family:var(--mono);color:var(--brand);font-weight:600}
+  .g4-progress-track{height:6px;border-radius:999px;background:#e4ecf5;overflow:hidden}
+  .g4-progress-fill{height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#5f8ff5,#2f9e6e);transition:width .18s ease}
   .gpuSpec{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;
     background:#f8fafc;border:1px solid var(--line);border-radius:8px;
     padding:8px 10px;font-size:11.5px;font-family:var(--mono)}
@@ -289,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.15 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.16 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -429,6 +435,10 @@
             <div class="kv-field-row"><label>设备台数</label><div class="g4n-ctl"><input type="number" id="g4N" value="6" min="0" max="1000"><button class="btn-mini" id="recoG4N" type="button" title="按当前参数计算达到全命中理论服务率所需的最少台数">推荐</button></div></div>
           </div>
           <div id="g4NRecNote"></div>
+          <div id="g4Progress" class="g4-progress" hidden role="status" aria-live="polite">
+            <div class="g4-progress-top"><span id="g4ProgressText">正在计算推荐台数…</span><span id="g4ProgressPct">0%</span></div>
+            <div class="g4-progress-track"><div id="g4ProgressFill" class="g4-progress-fill"></div></div>
+          </div>
           <div class="kv-group">
             <div class="kv-subhead">计算节点侧存储链路</div>
             <div class="kv-field-row"><label>每计算节点存储带宽 <span class="q">GB/s</span></label><input type="number" id="nodeStoreBw" value="80" min="0" max="10000"></div>
@@ -2589,7 +2599,7 @@ function computeCore(cfg, noAlt){
   }
 
   // D-only 理论诊断：与推荐求解完全独立，只附加到结果供比较。
-  const allD = computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerReq,
+  const allD = cfg._skipAllD ? null : computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerReq,
                                 actBytes, budget, gpuTotal, kvInstance, kPct);
 
   /* ---------- 当前模式 ---------- */
@@ -2842,7 +2852,7 @@ function clusterReqRate(r){
       实际配置总池容量 / C_full = 容量分数r；按KV命中分布F(r)→历史命中=histShare×F(r)；
       再用该实际命中重新求解SLA并发（形状/P-D可重新枚举）。
    G1不勾选或强制完全重算时跳过。 */
-function computeCoreWithPeak(cfg, noAlt){
+function computeCoreWithPeak(cfg, noAlt, peakRef){
   // C_full参考池使用“原始续会话请求基准”的R85/rawHistLen，不随fresh比例缩放：
   // fresh比例只折减有效历史/增加平均新增，避免因历史流量减少而虚增单请求命中覆盖率。
   const refRawHist = Number.isFinite(cfg._rawHistLen) ? cfg._rawHistLen : (cfg.histLen || 0);
@@ -2850,6 +2860,19 @@ function computeCoreWithPeak(cfg, noAlt){
   const refRawIn = cfg.inLen != null ? cfg.inLen : refRawHist + refRawNew;
   const refFreshPct = Number.isFinite(cfg.freshSessionPct) ? cfg.freshSessionPct : 0;
   const appliedCfg = applyFreshSession(cfg);
+  // 推荐台数扫描的快速路径：复用参考全命中模型，避免对每个n重算理想/全命中/fallback诊断。
+  if(peakRef && appliedCfg.kvOn && appliedCfg.histLen > 0 && !appliedCfg._idealCache && !appliedCfg._peakCfullCluster){
+    const actual = computeCore(Object.assign({}, appliedCfg, {_peakCfullCluster: peakRef.CfullCluster, _skipAllD: true}), noAlt);
+    if(actual.error) return actual;
+    const peak = actual.kv && actual.kv.cache;
+    actual.peakModel = Object.assign({}, peakRef, {
+      actualCpoolCluster: peak ? uniqueCacheCapacity(peak.layers) * Math.max(1, actual.usePD ? (actual.pd && actual.pd.best ? actual.pd.best.pInstances : 1) : (actual.nopd ? actual.nopd.nInst : 1)) : 0,
+      capacityFraction: peak ? (peak.capacityFraction != null ? peak.capacityFraction : peak.unifiedPeakRatio) : null,
+      hitDistributionFraction: peak ? (peak.coverage || 0) : null,
+      uniformLayerHit: (cfg.kvHitDist || 'uniform') === 'uniform'
+    });
+    return actual;
+  }
   if(!appliedCfg.kvOn || !(appliedCfg.histLen > 0) || appliedCfg._idealCache || appliedCfg._peakCfullCluster != null || appliedCfg._skipPeakDiscount)
     return computeCore(appliedCfg, noAlt);
   const rawRefCfg = Object.assign({}, appliedCfg, {
@@ -2941,8 +2964,8 @@ function computeCoreWithPeak(cfg, noAlt){
   return actual;
 }
 
-function compute(cfg, noAlt){
-  return computeCoreWithPeak(cfg, noAlt);
+function compute(cfg, noAlt, peakRef){
+  return computeCoreWithPeak(cfg, noAlt, peakRef);
 }
 
 /* ---------- 部署形态自动选择 ---------- */
@@ -2959,11 +2982,11 @@ function modeMargin(r, cfg){
   return Math.min(cfg.ttftTarget / Math.max(1e-9, r.sla.ttftVal),
                   r.sla.tpsVal / Math.max(1e-9, cfg.tpsTarget));
 }
-function computeAuto(cfg){
+function computeAuto(cfg, peakRef){
   const cfgS = Object.assign({}, cfg, {pd:false, pdMode:"split"});
   const cfgP = Object.assign({}, cfg, {pd:true,  pdMode:"pd"});
-  const s = compute(cfgS, true);
-  const p = compute(cfgP, true);
+  const s = compute(cfgS, true, peakRef);
+  const p = compute(cfgP, true, peakRef);
   const sFeas = !s.error;
   const pFeas = !!(p && !p.error && p.pdFeasible && p.usePD);
   const sConc = sFeas ? s.nopd.concurrency : 0;
@@ -4307,65 +4330,140 @@ function handleLoadInput(id){
 }
 function setTTFTManual(v){ ttftManual = !!v; }
 
-function recommendG4N(){
+async function recommendG4N(){
   const cfg = readCfg();
   if(!cfg.g4On) return;
-  const solve = c => c.pdMode === "auto" ? computeAuto(c) : compute(c);
-  // 先用最大台数求全命中理论服务率作为不可达时的参照目标
-  const ref = solve(Object.assign({}, cfg, {g4N: 1000}));
-  if(!ref || ref.error || !ref.peakModel) return;
-  const targetRate = ref.peakModel.fullHitRate;
-  if(targetRate == null) return;
-  // 节点存储带宽在节点侧有总上限，超过约satN台不会再增加G4有效读带宽；
-  // 同时容量只需覆盖C_full。搜索范围取到带宽/容量饱和点，避免盲目推到1000台。
-  const g4Bw = Math.max(1, cfg.g4Bw || 0);
-  const nodeStoreBw = cfg.nodeStoreBw != null && cfg.nodeStoreBw > 0 ? cfg.nodeStoreBw : 80;
-  const bwSat = Math.ceil(nodeStoreBw * cfg.nodes / g4Bw);
-  const cfullBytes = ref.peakModel.CfullCluster || 0;
-  const capNeed = cfullBytes > 0 ? Math.ceil(cfullBytes / Math.max(1, cfg.g4CapTB * 1000 * 1e9)) : 1;
-  const satN = Math.max(1, Math.min(1000, Math.max(capNeed, bwSat)));
-  const rateOf = rr => rr.usePD ? rr.pd.best.rate : (rr.nopd ? rr.nopd.tInst * rr.nopd.nInst / Math.max(1, rr.cfg.inLen + rr.cfg.outLen) : 0);
-  let bestSla = null, bestAny = null, capMin = null;
-  for(let n = 0; n <= satN; n++){
-    const rr = solve(Object.assign({}, cfg, {g4N: n}));
-    if(!rr || rr.error) continue;
-    const capOk = !!(rr.peakModel && rr.peakModel.capacityFraction >= 1 - 1e-5);
-    const g4Active = !rr.kvFallback && (rr.kv.cache.layers || []).some(l => /G3\.5/.test(l.name));
-    if(capOk && g4Active && capMin == null) capMin = n;
-    if(!rr.peakModel || !capOk || !g4Active) continue;
-    const rate = rateOf(rr), gap = Math.max(0, targetRate - rate);
-    const slaOk = !(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false));
-    const cand = {n, rate, gap, slaOk};
-    const better = (a,b) => !b || a.gap < b.gap - 1e-9 || (Math.abs(a.gap - b.gap) <= 1e-9 && a.n < b.n);
-    if(slaOk && better(cand, bestSla)) bestSla = cand;
-    if(better(cand, bestAny)) bestAny = cand;
+  const solve = (c, peakRef) => c.pdMode === "auto" ? computeAuto(c, peakRef) : compute(c, false, peakRef);
+  const progressEl = $("g4Progress"), progressText = $("g4ProgressText"), progressPct = $("g4ProgressPct"), progressFill = $("g4ProgressFill");
+  const recoBtn = $("recoG4N");
+  const uiTick = () => new Promise(resolve => setTimeout(resolve, 0));
+  function setProgress(pct, text){
+    if(progressEl) progressEl.hidden = false;
+    if(progressText && text != null) progressText.textContent = text;
+    if(progressPct) progressPct.textContent = `${Math.round(pct)}%`;
+    if(progressFill){ const w = `${Math.max(0, Math.min(100, pct))}%`; if(progressFill.style) progressFill.style.width = w; }
   }
-  let answer, note, good;
-  const chosen = bestSla || bestAny;
-  if(chosen){
-    answer = chosen.n;
-    const reached = chosen.gap <= 1e-3 * Math.max(1, targetRate);
-    good = reached && chosen.slaOk;
-    if(reached && chosen.slaOk){
+  function hideProgress(){ if(progressEl) progressEl.hidden = true; }
+  const oldBtnText = recoBtn ? recoBtn.textContent : "";
+  try {
+    if(recoBtn) recoBtn.disabled = true;
+    setProgress(2, "准备推荐计算…");
+    await uiTick();
+    // 参考目标只算一次；后续候选复用理想/全命中模型，只重算当前G4台数的实际服务率/SLA。
+    const ref = solve(Object.assign({}, cfg, {g4N: 1000}));
+    if(!ref || ref.error || !ref.peakModel){ hideProgress(); return; }
+    const targetRate = ref.peakModel.fullHitRate;
+    if(targetRate == null){ hideProgress(); return; }
+    const g4Bw = Math.max(1, cfg.g4Bw || 0);
+    const nodeStoreBw = cfg.nodeStoreBw != null && cfg.nodeStoreBw > 0 ? cfg.nodeStoreBw : 80;
+    const bwSat = Math.ceil(nodeStoreBw * cfg.nodes / g4Bw);
+    const cfullBytes = ref.peakModel.CfullCluster || 0;
+    const capNeed = cfullBytes > 0 ? Math.ceil(cfullBytes / Math.max(1, cfg.g4CapTB * 1000 * 1e9)) : 1;
+    const satN = Math.max(1, Math.min(1000, Math.max(capNeed, bwSat)));
+    const rateOf = rr => rr.usePD ? rr.pd.best.rate : (rr.nopd ? rr.nopd.tInst * rr.nopd.nInst / Math.max(1, rr.cfg.inLen + rr.cfg.outLen) : 0);
+    const cache = new Map();
+    let solvedCount = 0;
+    const maxSteps = 4 + Math.ceil(Math.log2(Math.max(2, satN + 1))) * 3;
+    function updateProgress(label){
+      solvedCount++;
+      const pct = Math.min(94, 4 + solvedCount / Math.max(1, maxSteps) * 90);
+      setProgress(pct, `${label}（已评估 ${solvedCount} 个候选 / 搜索 0–${satN} 台）`);
+    }
+    async function evalN(n, label = "评估候选"){
+      if(cache.has(n)) return cache.get(n);
+      const rr = solve(Object.assign({}, cfg, {g4N: n}), ref.peakModel);
+      const meta = (() => {
+        if(!rr || rr.error) return {n, rr:null, capOk:false, g4Active:false, rate:0, gap:targetRate, slaOk:false};
+        const capOk = !!(rr.peakModel && rr.peakModel.capacityFraction >= 1 - 1e-5);
+        const g4Active = !rr.kvFallback && (rr.kv.cache.layers || []).some(l => /G3\.5/.test(l.name));
+        const rate = rateOf(rr), gap = Math.max(0, targetRate - rate);
+        const slaOk = !(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false));
+        return {n, rr, capOk, g4Active, rate, gap, slaOk};
+      })();
+      cache.set(n, meta);
+      updateProgress(label);
+      await uiTick();
+      return meta;
+    }
+    async function firstTrue(lo, hi, pred, label){
+      let found = null;
+      while(lo <= hi){
+        const mid = (lo + hi) >> 1;
+        const m = await evalN(mid, label);
+        if(pred(m)){ found = mid; hi = mid - 1; }
+        else lo = mid + 1;
+      }
+      return found;
+    }
+    const capValid = m => m.capOk && m.g4Active;
+    const capMinN = await firstTrue(0, satN, capValid, "定位容量覆盖/生效门槛");
+    let bestSla = null, bestAny = null, capMin = capMinN;
+    if(capMinN == null){
+      // 未找到容量覆盖100%且G3.5生效的候选：仍沿用原兜底
+      const answer = capMinN != null ? capMinN : Math.max(capNeed, 1);
+      const note = `节点存储总带宽在约 ${satN} 台后饱和；未找到容量覆盖100%且G3.5生效的候选，推荐满足容量覆盖的最小 ${answer} 台。`;
+      const el = $("g4N");
+      if(el){ preserveRecNote = true; el.value = String(answer); render(); preserveRecNote = false; }
+      showRecNote(note, false);
+      return;
+    }
+    const fullTol = 1e-3 * Math.max(1, targetRate);
+    const fullPred = m => capValid(m) && m.slaOk && m.gap <= fullTol;
+    const fullN = await firstTrue(capMinN, satN, fullPred, "查找达到全命中理论的最小台数");
+    let chosen = null, answer = null, note = "", good = false;
+    if(fullN != null){
+      chosen = await evalN(fullN, "确认最小台数");
+      answer = fullN;
+      good = true;
       note = `已达到容量覆盖100% + 全命中理论服务率；推荐最小 ${answer} 台。`;
     } else {
-      note = `${chosen.slaOk ? 'SLA已达' : 'SLA未达'}；在搜索范围内 ${answer} 台的实际服务率最接近全命中理论 ${fmt(targetRate, 2)} req/s（约 ${fmt(chosen.rate, 2)} req/s，缺口 ${fmt(chosen.gap, 2)} req/s）${chosen.slaOk ? '' : '，已选最接近台数'}。`;
+      // 目标在搜索范围内不可达：按SLA优先找最接近者。吞吐随G4台数单调趋近平台，二分找最小达到平台缺口的台数。
+      const satM = await evalN(satN, "评估饱和点");
+      if(capValid(satM)){
+        const targetGap = satM.gap;
+        const plateauPred = m => capValid(m) && m.gap <= targetGap + 1e-9 && m.slaOk;
+        const plateauN = await firstTrue(capMinN, satN, plateauPred, "查找最接近理论值的最小台数");
+        if(plateauN != null){
+          chosen = await evalN(plateauN, "确认最接近台数");
+        } else if(satM.slaOk){
+          chosen = satM;
+        } else {
+          // SLA未达时沿用最佳SLA候选（若存在）或最接近候选
+          const anyPred = m => capValid(m) && m.gap <= targetGap + 1e-9;
+          const anyN = await firstTrue(capMinN, satN, anyPred, "查找无SLA候选中的最接近台数");
+          chosen = anyN != null ? await evalN(anyN, "确认最接近台数") : satM;
+        }
+      }
+      if(chosen){
+        answer = chosen.n;
+        bestSla = chosen.slaOk ? chosen : null;
+        bestAny = chosen;
+        const reached = chosen.gap <= fullTol;
+        good = reached && chosen.slaOk;
+        note = `${chosen.slaOk ? 'SLA已达' : 'SLA未达'}；在搜索范围内 ${answer} 台的实际服务率最接近全命中理论 ${fmt(targetRate, 2)} req/s（约 ${fmt(chosen.rate, 2)} req/s，缺口 ${fmt(chosen.gap, 2)} req/s）${chosen.slaOk ? '' : '，已选最接近台数'}。`;
+      } else {
+        answer = Math.max(capNeed, 1);
+        note = `未找到可用候选，回退到容量覆盖最小 ${answer} 台。`;
+      }
     }
-  } else {
-    answer = capMin != null ? capMin : Math.max(capNeed, 1);
-    note = `节点存储总带宽在约 ${satN} 台后饱和；未找到容量覆盖100%且G3.5生效的候选，推荐满足容量覆盖的最小 ${answer} 台。`;
-    good = false;
+    const el = $("g4N");
+    if(el){
+      preserveRecNote = true;
+      el.value = String(answer);
+      render();
+      preserveRecNote = false;
+    }
+    showRecNote(note, good);
+    setProgress(100, `推荐完成：${answer} 台`);
+    await uiTick();
+  } finally {
+    hideProgress();
+    if(recoBtn){
+      recoBtn.textContent = oldBtnText || "推荐";
+      recoBtn.disabled = !$("g4On").checked;
+    }
   }
-  const el = $("g4N");
-  if(el){
-    preserveRecNote = true;
-    el.value = String(answer);
-    render();
-    preserveRecNote = false;
-  }
-  showRecNote(note, good);
 }
-
 function init(){
   fillSelects();
   renderGPU(GPUS[$("gpu").value]);

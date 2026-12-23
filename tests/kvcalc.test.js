@@ -2463,7 +2463,7 @@ test('指标卡片UI统一：KV指标卡与上方KPI共用同一格式/尺寸规
   assert.ok(!/undefined|NaN/.test(html));
 });
 
-test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（截图配置推荐6台）', () => {
+test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（截图配置推荐6台）', async () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2473,7 +2473,7 @@ test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（�
     g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5,
     freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg({...base, g4N:5});
-  api.recommendG4N();
+  await api.recommendG4N();
   const rec = Number(h.document.getElementById('g4N').value);
   assert.ok(Number.isInteger(rec) && rec >= 1 && rec < 100, `推荐台数应最小且非1000: ${rec}`);
   const rRec = h.compute({...base, g4N:rec});
@@ -2508,7 +2508,7 @@ test('交互性能：主渲染异步分层对比占位，flushLayerCompare可同
   assert.ok(!html.includes('<div id="layerCompareSlot"></div>'), '占位已替换');
 });
 
-test('智能体场景：服务吞吐已达理论天花板时，推荐最小容量台数而不是为Q整数批次翻倍', () => {
+test('智能体场景：服务吞吐已达理论天花板时，推荐最小容量台数而不是为Q整数批次翻倍', async () => {
   const S = api.SCENARIOS.agent;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2521,7 +2521,7 @@ test('智能体场景：服务吞吐已达理论天花板时，推荐最小容�
   assert.ok(r6.peakModel);
   assert.ok(Math.abs(r6.pd.best.rate - r6.peakModel.fullHitRate) < 1e-6, '6台服务率已达全命中理论上限');
   h.cfg({...base, g4N:6});
-  api.recommendG4N();
+  await api.recommendG4N();
   const rec = Number(h.document.getElementById('g4N').value);
   assert.equal(rec, 3, '最小容量台数3，不是为Q整数批次跳到12');
   assert.ok(rec < 12);
@@ -2566,7 +2566,7 @@ test('27B持久化候选回退仍显示SSD寿命估算；1000台不再误报写�
   assert.ok(html.includes('class="pill ok">总输入命中 91.2%'), '命中率到理论与值时正常绿色');
 });
 
-test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最小容量台数并提示，而非1000台', () => {
+test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最小容量台数并提示，而非1000台', async () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2576,7 +2576,7 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
     g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base);
-  api.recommendG4N();
+  await api.recommendG4N();
   assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后按最接近服务率推荐25台');
   const note = h.document.getElementById('g4NRecNote').textContent;
   assert.ok(note.includes('SLA已达') && note.includes('最接近全命中理论'), '推荐说明应给出最接近理论服务率');
@@ -2917,7 +2917,7 @@ test('默认目标：1M前缀60s口径为0.06ms/token；超大模型decode50，�
   assert.ok(page.includes('function defaultDecodeTarget(modelKey)') && page.includes('m.total > 2000 ? TARGET_DECODE_TPS_LARGE : TARGET_DECODE_TPS'));
 });
 
-test('推荐算法：目标服务率不可达时推荐最接近台数（非退回容量最小值）', () => {
+test('推荐算法：目标服务率不可达时推荐最接近台数（非退回容量最小值）', async () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2927,7 +2927,7 @@ test('推荐算法：目标服务率不可达时推荐最接近台数（非退�
     g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:1.4, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base);
-  api.recommendG4N();
+  await api.recommendG4N();
   const rec = Number(h.document.getElementById('g4N').value);
   const note = h.document.getElementById('g4NRecNote').textContent;
   assert.equal(rec, 5, 'satN=5时选5台最接近目标（不是退回更小容量台数）');
@@ -3038,4 +3038,26 @@ test('ttftQueueMs小数混合分布：全分位表驱动与整数退化', () => 
     if(q === '75' || q === '95' || q === '99') assert.notEqual(r.pd.pConc, Math.round(r.pd.pConc), `q=${q} 应为小数B而非固定整数`);
     assert.ok(r.pd.pTtftQ <= 6000 + 1e-6, `q=${q} P Q≤6000`);
   }
+});
+
+test('推荐按钮进度条：计算期间显示、完成后隐藏并恢复按钮', async () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('id="g4Progress"') && page.includes('g4-progress-track') && page.includes('g4-progress-fill'), '页面含进度条结构/CSS');
+  const p = api.recommendG4N();
+  assert.equal(h.document.getElementById('g4Progress').hidden, false, '计算开始即显示进度条');
+  assert.ok(h.document.getElementById('g4ProgressText').textContent.includes('推荐计算') || h.document.getElementById('g4ProgressText').textContent.includes('候选') || h.document.getElementById('g4ProgressText').textContent.includes('定位') || h.document.getElementById('g4ProgressText').textContent.includes('准备'), '显示进度文字');
+  assert.equal(h.document.getElementById('recoG4N').disabled, true, '计算期间按钮禁用');
+  await p;
+  assert.equal(h.document.getElementById('g4Progress').hidden, true, '完成后隐藏进度条');
+  assert.equal(h.document.getElementById('recoG4N').disabled, false, '完成后恢复按钮');
+  assert.ok(h.document.getElementById('g4ProgressText').textContent.includes('推荐完成'), '完成文字');
 });
