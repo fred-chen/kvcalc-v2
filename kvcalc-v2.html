@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.28 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.29 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -355,7 +355,7 @@
         </div>
         <div class="row two">
           <div><label>TP 覆盖 <span class="q">0=自动；仅2的幂</span></label><input type="number" id="tpForce" value="0" min="0" max="64" step="1"></div>
-          <div><label>PP 覆盖 <span class="q">0=自动；需整除层数</span></label><input type="number" id="ppForce" value="0" min="0" max="64" step="1"></div>
+          <div><label>PP 覆盖 <span class="q">0=自动；1≤PP≤层数，允许不等层</span></label><input type="number" id="ppForce" value="0" min="0" max="64" step="1"></div>
         </div>
         <div class="row">
           <label>部署形态 <span class="q">默认PD分离；仅无法同时部署P+D实例时回退一体化</span></label>
@@ -388,8 +388,8 @@
           <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="80" min="0.1" max="1000" step="0.1" autocomplete="off"></div>
         </div>
         <div class="row two">
-          <div><label>忙时起 <span class="q">时</span></label><input type="number" id="busyFrom" value="10" min="0" max="23"></div>
-          <div><label>忙时止 <span class="q">时</span></label><input type="number" id="busyTo" value="17" min="0" max="24"></div>
+          <div><label title="支持跨午夜：止时小于起时按次日计算">忙时起 <span class="q">时</span></label><input type="number" id="busyFrom" value="10" min="0" max="23" title="支持跨午夜：止时小于起时按次日计算"></div>
+          <div><label title="支持跨午夜：止时小于起时按次日计算">忙时止 <span class="q">时</span></label><input type="number" id="busyTo" value="17" min="0" max="24" title="支持跨午夜：止时小于起时按次日计算"></div>
         </div>
         <div class="row two">
           <div><label>忙时负荷 <span class="q">%</span></label><input type="number" id="busyLoad" value="100" min="1" max="100"></div>
@@ -2127,6 +2127,13 @@ function computeAllDBound(g, cfg, tier, m, wBytes, attnW, expertW, kvTok, kvPerR
 /* =====================================================================
    主计算
    ===================================================================== */
+function busyWindowHours(from, to){
+  const f = clamp(from, 0, 24), t = clamp(to, 0, 24);
+  if(f === 0 && t === 24) return 24;
+  const d = t - f;
+  return d > 0 ? d : (d < 0 ? d + 24 : 0);
+}
+
 function computeCore(cfg, noAlt){
   cfg = applyFreshSession(cfg);
   const g = GPUS[cfg.gpu];
@@ -2176,6 +2183,16 @@ function computeCore(cfg, noAlt){
   const base = {cfg, g, m, tier, wb, kb, wBytes, actBytes, kvTok, kvBytesTok, idxBytesTok,
                 fixedBytes, fixedReqBytes, kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
   if(m.parallel && m.parallel.unsupportedReason) return Object.assign(base, {error:m.parallel.unsupportedReason, unsupportedModel:true});
+  if(cfg.tpForce){
+    const tpPowers = [1,2,4,8,16,32,64];
+    const tpMax = Math.min(cfg.gpuPerNode * cfg.nodesPerDomain, gpuTotal);
+    if(!tpPowers.includes(cfg.tpForce)) return Object.assign(base, {error:`TP覆盖 ${cfg.tpForce} 必须为2的幂（支持1/2/4/8/16/32/64）`});
+    if(cfg.tpForce > tpMax) return Object.assign(base, {error:`TP覆盖 ${cfg.tpForce} 超过单节点域最大TP ${tpMax}（跨域TP不可部署）；请降低TP或增加域内节点`});
+  }
+  if(cfg.ppForce){
+    if(m.layers && cfg.ppForce > m.layers) return Object.assign(base, {error:`PP覆盖 ${cfg.ppForce} 超过模型层数 ${m.layers}（合法范围1..${m.layers}，允许不等层分布）`});
+    if(cfg.ppForce > 1 && m.parallel && m.parallel.ppSupported === false) return Object.assign(base, {error:`模型${m.n}不支持PP>1（PP覆盖 ${cfg.ppForce}无效）`});
+  }
 
   let candidates = shapeCandidates(g, cfg, wBytes, kvInstance, gpuTotal);
   if(!candidates.length){
@@ -2621,7 +2638,7 @@ function computeCore(cfg, noAlt){
   ttft.ttftQ    = usePD ? (pd.pTtftQ    || 0) : (nopd.ttftQ    || 0);
 
   /* ---------- 忙闲 ---------- */
-  const busyHours = clamp(cfg.busyTo - cfg.busyFrom, 0, 24);
+  const busyHours = busyWindowHours(cfg.busyFrom, cfg.busyTo);
   const idleHours = 24 - busyHours;
   const weighted  = (busyHours * cfg.busyLoad + idleHours * cfg.idleLoad) / 24 / 100;
   const preTok = usePD ? pd.best.prefillTok : nopd.prefillTok;
@@ -2888,7 +2905,7 @@ function computeCoreWithPeak(cfg, noAlt, peakRef){
   // 当前场景（含新会话比例）的全命中理论天花板：用于判断实际并发是否受KV存储读回延迟/带宽限制。
   const idealMixed = computeCore(Object.assign({}, appliedCfg, {_idealCache: true}), true);
   // 全量工作集参考时间默认2小时，可在KV“高级”调整；与忙时窗口解耦，忙时窗口只用于忙闲负荷加权/SSD日写入。
-  const busyHours = clamp((appliedCfg.busyTo || 0) - (appliedCfg.busyFrom || 0), 0, 24);
+  const busyHours = busyWindowHours(appliedCfg.busyFrom || 0, appliedCfg.busyTo || 0);
   const wsHours = clamp(Number.isFinite(appliedCfg.wsHours) ? appliedCfg.wsHours : 2, 0.1, 72);
   const TpeakSec = wsHours * 3600;
   const histBytes = Math.max(0, refRawHist) * ideal.kvTok;
@@ -3203,6 +3220,30 @@ function autoNote(r){
   return `<div class="note" style="padding:2px 16px 8px">自动选择：${why}。</div>`;
 }
 
+function inputClampWarnings(){
+  const checks = [
+    ['nodes','节点总数',1,4096], ['gpuPerNode','每节点GPU数',1,32], ['nodesPerDomain','域节点数',1,64],
+    ['memUtil','显存利用率%',30,99], ['histLen','历史前缀tok',0,4194304], ['newLen','新增前缀tok',1,4194304],
+    ['outLen','输出长度tok',1,65536], ['ttftTarget','TTFT目标ms',1,600000], ['tpsTarget','decode目标tok/s',0.1,1000],
+    ['busyFrom','忙时起',0,23], ['busyTo','忙时止',0,24], ['busyLoad','忙时负荷%',1,100], ['idleLoad','闲时负荷%',1,100],
+    ['g4N','G3.5设备台数',0,1000], ['g4CapTB','G3.5单设备容量TB',0,65536], ['g4Bw','G3.5单设备带宽GB/s',0,10000],
+    ['g2GB','G2每节点容量GB',0,65536], ['g25GB','G2.5每节点容量GB',0,1048576], ['nodeStoreBw','每节点存储带宽GB/s',0,10000],
+    ['dwpd','DWPD',0.1,100], ['lifeYr','SSD目标寿命年',1,20], ['wsHours','全量工作集参考时间h',0.1,72],
+    ['freshSessionPct','新会话比例%',0,100]
+  ];
+  const warns = [];
+  for(const [id,label,min,max] of checks){
+    const el = $(id); if(!el) continue;
+    const raw = parseFloat(el.value);
+    if(!Number.isFinite(raw)) continue;
+    if(raw < min - 1e-9 || raw > max + 1e-9){
+      const val = Math.min(max, Math.max(min, raw));
+      warns.push(`${label} 输入 ${fmt(raw,2)} 超出 [${min}, ${max}]，本页按 ${fmt(val,2)} 计算`);
+    }
+  }
+  return warns;
+}
+
 function recHeader(r){
   const cfg = r.cfg;
   const used = r.usePD ? r.pd.best.gpusUsed : r.nopd.gpusUsed;
@@ -3213,12 +3254,13 @@ function recHeader(r){
   const idleWhy = r.usePD
     ? "剩余卡不足以装下最小合法 P/D 小实例，或补入后 SLA 不达标；可放宽 TTFT/decode 目标或减少单实例 GPU 数。"
     : "单形态按整实例复制，剩余卡不足以再放一个实例；如需用满 GPU，可切换到 PD 分离或放宽约束。";
+  const clampWarns = inputClampWarnings();
   return `<div class="t"><h3>推荐配置</h3>
     <span class="pill">${cfg.objective === "throughput" ? "SLA 达标下请求吞吐率最大" : "SLA 达标下平均并发最大"}</span>
     <span class="pill">${mode}</span>
     ${ratio ? `<span class="pill">${ratio}</span>` : ""}
     <span class="pill ${idle > 0 ? "red" : ""}">GPU 占用 ${used}/${gpuTotalOf(cfg)}${idle > 0 ? "（空闲 " + idle + "）" : ""}</span>
-  </div>${autoNote(r)}${idle > 0 ? `<div class="note" style="padding:2px 16px 8px">仍有 ${idle} 卡空闲：${idleWhy}</div>` : ""}`;
+  </div>${autoNote(r)}${idle > 0 ? `<div class="note" style="padding:2px 16px 8px">仍有 ${idle} 卡空闲：${idleWhy}</div>` : ""}${clampWarns.length ? `<div class="note" style="padding:4px 16px 8px;color:#b54708">输入校正：${esc(clampWarns.join('；'))}。</div>` : ""}`;
 }
 function renderRecCards(r){
   const cfg = r.cfg;
@@ -3237,11 +3279,11 @@ function renderRecCards(r){
     const dLine = pd.dMix.map(x => `${x.n} × ${x.shape.gpus}卡 · ${shapeLabel(x.shape)}`).join(" + ");
     const p = recCard("p", "推荐 P 池 · 吞", pNodes,
       pLine,
-      `prefill ${fmt(pPrefillMs, 1)} ms/请求 · 供给 ${fmt(pSupply, 0)} req/s`,
+      `prefill ${fmt(pPrefillMs, 1)} ms/请求 · 供给 ${fmt(pSupply, 2)} req/s`,
       `吞 ${fmt(best.P, 0)} tok/s`);
     const d = recCard("d", "推荐 D 池 · 吐", dNodes,
       dLine,
-      `decode ${fmt(decodeSec, 2)} s/请求 · 可服务 ${fmt(dSupply, 0)} req/s（满配 ${fmt(dInFlight, 0)} 条在途）`,
+      `decode ${fmt(decodeSec, 2)} s/请求 · 可服务 ${fmt(dSupply, 2)} req/s（满配 ${fmt(dInFlight, 0)} 条在途）`,
       `吐 ${fmt(best.D, 0)} tok/s · 每流 ${fmt(pd.dPerf.decodePerStream, 0)} tok/s`);
     return `<div class="rec-cards">${p}${d}</div>`;
   }
@@ -3895,7 +3937,7 @@ function render(){
   const inputNote = `当前输入：${esc(r.g.n)} × ${cfg.nodes} 节点（${r.gpuTotal} GPU）·
         ${esc(r.m.n)} · 权重 ${B_LABEL[cfg.wq]} / KV ${B_LABEL[cfg.kq]} ·
         输入 ${fmt(cfg.inLen, 0)} / 输出 ${fmt(cfg.outLen, 0)} tok ·
-        平均在途 ${fmt(r.inflightPerInst, 1)} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 历史前缀占比 ${cfg.hitRate}%`;
+        每实例平均在途 ${fmt(r.inflightPerInst, 1)} · 上下文 ${fmt(cfg.ctxLen, 0)} tok · 历史前缀占比 ${cfg.hitRate}%`;
   out.innerHTML = `
     <section class="hero">
       <div class="t"><h3>SLA 口径</h3>
@@ -3904,7 +3946,7 @@ function render(){
         </span>
         <span class="pill">${({mean:"平均", "50":"P50", "75":"P75", "95":"P95", "99":"P99"})[cfg.slaPct] || cfg.slaPct} 达标口径</span>
         <span class="pill">${cfg.objective === "throughput" ? "目标：请求吞吐率最大" : "目标：平均并发最大"}</span>
-        <span class="note" style="border:none;padding:0">切换后会重算平均并发与全部派生指标；仅计算时间平均在途请求数（稳态吞吐×平均滞留，含排队/prefill/decode），不换算在线/订阅/可卖人数</span>
+        <span class="note" style="border:none;padding:0">切换SLA分位后会重算平均并发与全部派生指标；若数值不变表示当前瓶颈/形态不受该分位约束；仅计算时间平均在途请求数（稳态吞吐×平均滞留，含排队/prefill/decode），不换算在线/订阅/可卖人数</span>
         <button class="btn-mini" id="toggleAll" type="button">${allFoldOpen ? "收起全部明细" : "展开全部明细"}</button>
       </div>
     </section>
@@ -4227,7 +4269,7 @@ function renderKV(r, cfg){
         <tr><td>预估寿命</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeText}</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
-        <tr><td>SSD 额定写入量</td><td class="num">${fmt(ssd.g4GB, 0)} GB</td><td class="num">—</td></tr>
+        <tr><td>SSD 额定写入量（容量×DWPD×${CAL.ssdLifeYr}年）</td><td class="num">${fmt(ssd.g4GB * cfg.dwpd * CAL.ssdLifeYr, 0)} GB</td><td class="num">—</td></tr>
         <tr><td>按容量需要G3.5台数</td><td class="num">${sizing.capNeed != null ? `${fmt(sizing.capNeed, 0)} 台` : '—'}</td><td>${sizing.capNeed != null ? `ceil(C_full ÷ (单设备容量 ${fmt(cfg.g4CapTB,0)} TB × 1000 GB))；当前配置 ${cfg.g4N} 台` : (sizing.capNote || '未启用G3.5')}</td></tr>
         <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每请求G3.5读回约${bytes(sizing.bwReqBytes || 0)} × 目标请求率 ${fmt(sizing.bwTargetRate || 0, 2)} reqs/s ⇒ 每P实例≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备有效带宽 ${fmt(sizing.bwEffDeviceBw || cfg.g4Bw*CAL.g4BwEff, 1)} GB/s（输入 ${fmt(cfg.g4Bw,0)}×80%）；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
 ${recRowHtml}

@@ -3170,3 +3170,55 @@ test('推荐读取当前SLA分位：P99结果与输出综合行匹配；推荐�
   const note=h.document.getElementById('g4NRecNote').textContent;
   assert.ok(note.includes('参数已变化') && note.includes('已丢弃'), '显示推荐期间参数变化提示');
 });
+
+test('用户反馈修复：跨午夜忙时窗口、PP/TP覆盖提示、每实例在途标签与输入clamp提示', () => {
+  // 跨午夜 20:00→05:00 =9h，不应清零
+  h.cfg({gpu:'s2000',gpuPerNode:4,busyFrom:20,busyTo:5,busyLoad:100,idleLoad:30});
+  h.document.getElementById('scenario').value='coding';
+  api.syncScenario();
+  const r=api.computeAuto(api.readCfg());
+  assert.ok(r && !r.error);
+  assert.equal(r.busyIdle.busyHours,9,'20→5跨午夜应9小时');
+  assert.ok(Math.abs(r.busyIdle.weighted - (9*100+15*30)/24/100)<1e-9,'日均加权按跨午夜权重');
+  // PP不等层支持与非法覆盖原因
+  const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('1≤PP≤层数，允许不等层') && !page.includes('0=自动；需整除层数'),'PP覆盖说明更新为允许不等层');
+  h.cfg({gpu:'s2000',gpuPerNode:4,ppForce:5});
+  h.document.getElementById('scenario').value='coding'; api.syncScenario();
+  const pp5=api.computeAuto(api.readCfg());
+  assert.ok(!pp5.error && pp5.shape.PP===5,'PP5合法（SGLang允许不等层）');
+  h.cfg({gpu:'s2000',gpuPerNode:4,ppForce:79});
+  h.document.getElementById('scenario').value='coding'; api.syncScenario();
+  const badPP=api.computeAuto(api.readCfg());
+  assert.ok(badPP.error && badPP.error.includes('超过模型层数'),'PP79给明确层数错误');
+  h.cfg({gpu:'s2000',gpuPerNode:4,tpForce:3});
+  h.document.getElementById('scenario').value='coding'; api.syncScenario();
+  const badTP=api.computeAuto(api.readCfg());
+  assert.ok(badTP.error && badTP.error.includes('2的幂'),'TP3给明确2的幂错误');
+  // 术语：底部每实例口径标注
+  h.cfg({});
+  api.render();
+  let html=h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('每实例平均在途'),'底部标明每实例平均在途');
+  assert.ok(!html.includes('平均在途 ${fmt(r.inflightPerInst') && !html.includes('平均在途 <'),'不再混淆集群平均并发与每实例在途');
+  // 越界输入clamp提示
+  h.cfg({dwpd:0});
+  api.render();
+  html=h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('输入校正') && html.includes('DWPD 输入 0') && html.includes('本页按 0.1 计算'),'DWPD0显示clamp提示');
+  h.cfg({wsHours:0});
+  api.render();
+  html=h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('全量工作集参考时间h 输入 0') && html.includes('本页按 0.1 计算'),'wsHours0显示clamp提示');
+});
+
+test('用户反馈修复：SSD额定写入量按容量×DWPD×目标寿命计算而非容量', () => {
+  h.cfg({gpu:'s2000',gpuPerNode:4,g4N:5,g4CapTB:384,dwpd:1,lifeYr:5});
+  const cfg=api.readCfg(); api.render();
+  const html=h.document.getElementById('out').innerHTML;
+  const g4GB=cfg.g4CapTB*1000*cfg.g4N; // GB capacity
+  const rated=g4GB*cfg.dwpd*api.CAL.ssdLifeYr;
+  assert.ok(html.includes(`SSD 额定写入量（容量×DWPD×${api.CAL.ssdLifeYr}年）`),'额定写入量标签含计算口径');
+  assert.ok(html.includes(`>${api.fmt(rated,0)} GB<`),'值=容量×DWPD×5年，不是容量');
+  assert.ok(!html.includes(`>${api.fmt(g4GB,0)} GB<`),'不再把容量当额定写入量');
+});
