@@ -2724,5 +2724,6 @@ test('页脚单独一行列出场景数据来源网站', () => {
   assert.ok(m[1].includes('场景数据来源网站：'), '页脚有场景数据来源标签');
   assert.ok(m[1].includes('https://arxiv.org/html/2612.11778v1'), '包含2612.11778场景trace来源');
   assert.ok(m[1].includes('https://arxiv.org/html/2608.00101v1'), '包含2608.00101 AI coding分位交叉参考');
+  assert.ok(m[1].includes('https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon'), '包含百炼trace数据链接');
   assert.ok(/margin-top:4px[^>]*>场景数据来源网站/.test(m[1]), '来源单独一行');
 });
