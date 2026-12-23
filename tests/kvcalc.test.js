@@ -1419,7 +1419,7 @@ test('负载输入：历史/新增/输出仅自定义场景可编辑；TTFT/deco
   // 切换场景重填该场景默认值
   const scEl = h.document.getElementById('scenario');
   scEl.value = 'chat'; api.syncScenario(); api.syncLoadInputs();
-  assert.equal(Number(h.document.getElementById('ttftTarget').value), Math.max(1, Math.round(api.SCENARIOS.chat.inLen * 0.04)), '切场景填TTFT默认');
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), Math.max(1, Math.round(api.SCENARIOS.chat.inLen * 0.06)), '切场景填TTFT默认');
   assert.equal(Number(h.document.getElementById('tpsTarget').value), 80, '切场景填decode默认');
 
   // 切到其它预设，由 syncScenario 填预设值；再切自定义保留上一场景数字并解锁
@@ -1434,15 +1434,15 @@ test('负载输入：历史/新增/输出仅自定义场景可编辑；TTFT/deco
   for(const id of ['histLen','newLen','outLen','ttftTarget','tpsTarget'])
     assert.equal(h.document.getElementById(id).disabled, false, `自定义场景 ${id} 可编辑`);
 
-  // 自定义下改历史/新增长度：默认 TTFT = 总前缀 / 25K tok/s = 总前缀 × 0.04 ms
+  // 自定义下改历史/新增长度：默认 TTFT = 总前缀 / 16.67K tok/s = 总前缀 × 0.06 ms
   h.cfg({ scenario:'custom', histLen:47600, newLen:8400, outLen:700, ttftTarget:999, tpsTarget:80 });
   api.setTTFTManual(false);
   api.handleLoadInput('histLen');
-  let expected = Math.max(1, Math.min(600000, Math.round((47600 + 8400) * 1000 / 25000)));
-  assert.equal(Number(h.document.getElementById('ttftTarget').value), expected, '默认按25K tok/s估算前缀prefill时间');
+  let expected = Math.max(1, Math.min(600000, Math.round((47600 + 8400) * 0.06)));
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), expected, '默认按60s/1M（约16.67K tok/s）估算前缀prefill时间');
   h.document.getElementById('newLen').value = '9000';
   api.handleLoadInput('newLen');
-  expected = Math.round((47600 + 9000) * 1000 / 25000);
+  expected = Math.round((47600 + 9000) * 0.06);
   assert.equal(Number(h.document.getElementById('ttftTarget').value), expected, '改新增长度也跟随更新');
   // 用户直接输入 TTFT 后，以用户输入为准，不再被自动公式覆盖
   h.document.getElementById('ttftTarget').value = '12345';
@@ -1670,7 +1670,7 @@ test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖�
 
 
 
-test('理论能力三视角默认展开，横向摘要显示地板/全命中/D-only数字', () => {
+test('理论能力四视角默认展开，横向摘要显示地板/全命中/D-only/请求吞吐率', () => {
   h.cfg({});
   h.document.getElementById('slaPct').value='95';
   api.render();
@@ -1679,7 +1679,12 @@ test('理论能力三视角默认展开，横向摘要显示地板/全命中/D-o
   assert.ok(html.includes('当前场景全命中'));
   assert.ok(html.includes('D-only'));
   assert.ok(html.includes('data-help="theoryHelp"'));
-  assert.ok(/<details class="fold" open>\s*<summary><span class="ft">理论能力三视角/.test(html), '理论能力三视角默认展开');
+  assert.ok(/<details class="fold" open>\s*<summary><span class="ft">理论能力四视角/.test(html), '理论能力四视角默认展开');
+  assert.ok(html.includes('<div class="cap">请求吞吐率</div>'), '第四个视角为请求吞吐率');
+  assert.ok(html.includes('<span class="u">req/s</span>'), '请求吞吐率单位为req/s');
+  const rr=h.compute({});
+  const rate=rr.usePD?rr.pd.best.rate:(rr.nopd?rr.nopd.tInst*rr.nopd.nInst/Math.max(1,rr.cfg.inLen+rr.cfg.outLen):0);
+  assert.ok(html.includes(`<div class="num">${api.fmt(rate,2)}<span class="u">req/s</span></div>`), '请求吞吐率显示当前实际服务率');
 });
 
 test('复制层唯一容量：持久化开启取G3.5主副本，关闭取最大单层；多副本不相加', () => {
@@ -2421,7 +2426,7 @@ test('总吞吐口径：缓存容量增加→并发/服务率/有效输出/总�
   assert.ok(r5.effHit > r4.effHit, '有效命中提升');
 });
 
-test('理论150 vs 实际128：G3.5读回延迟/带宽导致并发未达天花板，输出红字提示', () => {
+test('KV告警阈值30%：14.8%并发差距不再输出KV性能告警', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   h.cfg({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2432,17 +2437,11 @@ test('理论150 vs 实际128：G3.5读回延迟/带宽导致并发未达天花�
     freshSessionPct:5, wsHours:2, kvHitDist:'uniform', slaPct:'95' });
   api.render();
   const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('KV存储性能受限'), '全命中理论并发未达时应有红字提示');
-  assert.ok(html.includes('综合命中已达理论上限'), '命中已达理论上限但并发未达');
-  assert.ok(html.includes('并发未达全命中理论天花板'), '并发缺口原因');
+  assert.ok(!html.includes('KV存储性能受限'), '并发差距约14.8% < 30%，不告警');
   const rr = api.computeAuto(api.readCfg());
   const actQ = rr.usePD ? rr.pd.best.conc : rr.nopd.concurrency;
   const fullQ = rr.peakModel.fullHitConc;
-  assert.ok(actQ < fullQ - 0.5, '实际并发低于全命中理论并发');
-  assert.ok(html.includes(`当前 ${api.fmt(actQ,1)} 条 < 理论 ${api.fmt(fullQ,1)} 条`), '红字显示当前vs理论并发');
-  assert.ok(html.includes('G3.5 持久化存储'), '具体慢层');
-  assert.ok(html.includes('ms/请求（读带宽'), '读回延迟与读带宽');
-  assert.ok(html.includes('提升限制点'), '明确提升限制点');
+  assert.ok(actQ < fullQ - 0.5, '实际并发仍低于全命中理论并发（只是未超过30%不告警）');
 });
 
 test('指标卡片UI统一：KV指标卡与上方KPI共用同一格式/尺寸规范', () => {
@@ -2719,17 +2718,16 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
   } finally { api.setObjective('concurrency'); }
 });
 
-test('KV告警分级：>20%强红、10–20%琥珀、<10%浅灰轻微提示', () => {
+test('KV告警阈值：仅相对理论天花板差距超过30%才告警', () => {
   const sev = api.kvAlertSeverity;
-  assert.equal(sev(79,100,0,1), 'strong', '21%缺口→强告警');
-  assert.equal(sev(80,100,0,1), 'warn', '20%缺口→中等');
-  assert.equal(sev(90,100,0,1), 'warn', '10%缺口→中等');
-  assert.equal(sev(91,100,0,1), 'mild', '9%缺口→轻微');
-  assert.equal(sev(0,null,0.21,1), 'strong', '命中缺口21%→强告警（无并发数据时回退命中比）');
+  assert.equal(sev(69,100,0,1), 'strong', '31%缺口→告警');
+  assert.equal(sev(70,100,0,1), 'none', '30%缺口→不告警');
+  assert.equal(sev(80,100,0,1), 'none', '20%缺口→不告警');
+  assert.equal(sev(91,100,0,1), 'none', '9%缺口→不告警');
+  assert.equal(sev(0,null,0.31,1), 'strong', '命中缺口31%→告警');
+  assert.equal(sev(0,null,0.30,1), 'none', '命中缺口30%→不告警');
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(page.includes('.alert.warn{border-color:#fedf89;background:#fffaeb}'));
-  assert.ok(page.includes('.alert.mild .h .x{display:none}'));
-  assert.ok(page.includes('该差距较小，可忽略'));
+  assert.ok(page.includes('ratio > 0.30 + 1e-12'), '告警阈值30%');
 
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
@@ -2741,10 +2739,15 @@ test('KV告警分级：>20%强红、10–20%琥珀、<10%浅灰轻微提示', ()
     wsHours:2, kvHitDist:'uniform', slaPct:'95' });
   api.render();
   const html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('class="alert warn"'), '截图14.8%缺口应降级为琥珀色中等告警');
-  assert.ok(html.includes('KV存储性能受限：接近理论天花板'));
-  assert.ok(!html.includes('class="alert strong"'), '14.8%不应使用强烈红色告警');
-});
+  assert.ok(!html.includes('KV存储性能受限'), '14.8%缺口不显示KV告警');
+  // 容量严重受限（命中缺口约99%）仍应强告警
+  h.cfg({ gpu:'h200', gpuPerNode:8, nodes:64, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+    scenario:'custom', histLen:5000000, newLen:2000, outLen:700, ttftTarget:200000, tpsTarget:80,
+    pdMode:'split', g1On:true, freshSessionPct:0 });
+  api.render();
+  assert.ok(h.document.getElementById('out').innerHTML.includes('class="alert strong"'), '严重受限仍显示强告警');
+});;
 
 
 test('页脚单独一行列出场景数据来源网站', () => {
@@ -2855,7 +2858,7 @@ test('KPI增加请求吞吐率卡：位于并发数之前，请求吞吐率=服�
   assert.ok(html.includes(`<div class="v">${api.fmt(splitRate*60,0)}<span class="u">req/min</span></div>`), '请求吞吐率数值=不分离实际服务率×60');
 });
 
-test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单流decode', () => {
+test('qwen38默认512GPU纯D未达80 tok/s时，理论四视角显示最高单流decode与请求吞吐率', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2880,5 +2883,51 @@ test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单�
   assert.ok(html.includes(`<div class="num">${api.fmt(r.allD.bestDecodePerStream,1)}<span class="u">tok/s</span></div>`), '显示最高可达值');
   assert.ok(html.includes('目标 80 tok/s') && html.includes('缺口'), '显示目标与缺口');
   assert.ok(html.includes('全部重算理论地板') && html.includes('当前场景全命中理论天花板'), '另外两视角仍显示');
+  assert.ok(html.includes('<div class="cap">请求吞吐率</div>') && html.includes('<span class="u">req/s</span>'), '第四视角请求吞吐率req/s');
   assert.ok(!html.includes('D-only理论天花板暂无可用值'), '不再显示暂无可用值');
+});
+
+test('默认目标：1M前缀60s口径为0.06ms/token；超大模型decode50，其余含Flash为80', () => {
+  const sc = h.document.getElementById('scenario');
+  h.cfg({ model:'glm53', scenario:'coding' });
+  sc.value='coding'; api.syncScenario(); api.syncLoadInputs();
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), Math.round(api.SCENARIOS.coding.inLen * 0.06), 'coding默认TTFT按60s/1M');
+  assert.equal(Number(h.document.getElementById('tpsTarget').value), 80, 'glm53默认decode80');
+  assert.equal(api.defaultDecodeTarget('glm53flash'), 80, 'Flash默认80');
+  assert.equal(api.defaultDecodeTarget('dsv41'), 80, 'DSV Flash默认80');
+  assert.equal(api.defaultDecodeTarget('qwen38'), 50, '2.4T超大模型默认50');
+  assert.equal(api.defaultDecodeTarget('kimi31'), 50, '2.78T超大模型默认50');
+  h.document.getElementById('model').value='qwen38';
+  api.syncModelWeight(); api.syncModelKv(); api.syncDecodeTarget();
+  assert.equal(Number(h.document.getElementById('tpsTarget').value), 50, '切到qwen38自动填decode50');
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), Math.round(api.SCENARIOS.coding.inLen * 0.06), 'TTFT默认按60s/1M');
+  h.document.getElementById('model').value='glm53flash';
+  api.syncModelWeight(); api.syncModelKv(); api.syncDecodeTarget();
+  assert.equal(Number(h.document.getElementById('tpsTarget').value), 80, '切回Flash自动填decode80');
+  const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 60);'), 'TTFT比例常量60s/1M');
+  assert.ok(page.includes('function defaultDecodeTarget(modelKey)') && page.includes('m.total > 2000 ? TARGET_DECODE_TPS_LARGE : TARGET_DECODE_TPS'));
+});
+
+test('推荐算法：目标服务率不可达时推荐最接近台数（非退回容量最小值）', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:1.4, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  api.recommendG4N();
+  const rec = Number(h.document.getElementById('g4N').value);
+  const note = h.document.getElementById('g4NRecNote').textContent;
+  assert.equal(rec, 5, 'satN=5时选5台最接近目标（不是退回更小容量台数）');
+  assert.ok(note.includes('SLA已达') && note.includes('最接近全命中理论'), '提示最接近服务率');
+  assert.ok(!note.includes('已达到容量覆盖100% + 全命中理论服务率'), '目标不可达不谎称已达到');
+  const r = h.compute({...base, g4N:rec});
+  const full = r.peakModel.fullHitRate;
+  const rate = r.usePD ? r.pd.best.rate : (r.nopd ? r.nopd.tInst * r.nopd.nInst / Math.max(1,r.cfg.inLen+r.cfg.outLen) : 0);
+  assert.ok(rate < full - 1e-3 * Math.max(1, full), '该配置确实未达理论服务率');
+  assert.ok(r.sla.ttftOk && r.sla.tpsOk, '推荐台数仍满足SLA');
 });

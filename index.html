@@ -289,7 +289,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.04 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.06 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -368,7 +368,7 @@
       <div class="hd"><div class="no">3</div><h2>负载</h2><span class="tag" id="loadTag">SLA / 忙闲</span><button class="help-btn" type="button" data-help="loadHint" aria-label="负载输入说明" aria-expanded="false" title="说明">?</button></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
-        <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每请求新增 / 输出长度 / TTFT 目标 / decode 目标由预设锁定，不可编辑；切到“自定义”后解锁并保留上一场景数值。高级中的“新会话比例”全局统一（默认5%，不再按场景区分），请求级比例，不是在线人数/会话数；新会话无历史前缀可复用、全部重算；有效历史前缀=(1-新会话比例)×续会话历史前缀，平均新增=newLen+新会话比例×histLen。自定义下修改历史/新增长度时，TTFT 目标默认按总前缀 ÷ 25,000 tok/s 估算（1M 前缀约 40s）；直接输入 TTFT 后以手工值为准。</div>
+        <div class="hint help-body" id="loadHint" hidden>非“自定义”场景：历史前缀 / 每请求新增 / 输出长度由预设锁定；TTFT 目标与 decode 目标始终可编辑，场景切换时重填默认值。场景默认 TTFT 按总前缀 × 0.06 ms（1M 前缀约60s；约16.67K tok/s）估算；2T以上超大模型默认 decode 50 tok/s，其余模型（含Flash）80 tok/s。高级中的“新会话比例”全局统一（默认5%，不再按场景区分），请求级比例，不是在线人数/会话数；新会话无历史前缀可复用、全部重算；有效历史前缀=(1-新会话比例)×续会话历史前缀，平均新增=newLen+新会话比例×histLen。自定义下修改历史/新增长度时，TTFT 目标按60s/1M口径自动估算；直接输入 TTFT 后以手工值为准。</div>
         <div class="row two">
           <div><label>历史前缀 <span class="q">tok（续会话可复用）</span></label><input type="number" id="histLen" value="47600" min="0" max="4194304"></div>
           <div><label>每请求新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="8400" min="1" max="4194304"></div>
@@ -378,7 +378,7 @@
           <div><label>历史前缀占比 <span class="q">%</span></label><input type="text" id="hitShow" value="85%" readonly style="background:#f6f8fb"></div>
         </div>
         <div class="row two">
-          <div><label>TTFT 目标 <span class="q">ms / 流</span></label><input type="number" id="ttftTarget" value="1680" min="1" max="600000"></div>
+          <div><label>TTFT 目标 <span class="q">ms / 流</span></label><input type="number" id="ttftTarget" value="7740" min="1" max="600000"></div>
           <div><label>decode 目标 <span class="q">tok/s / 流</span></label><input type="number" id="tpsTarget" value="80" min="0.1" max="1000" step="0.1"></div>
         </div>
         <div class="row two">
@@ -662,9 +662,14 @@ const SCENARIOS = {
 };
 
 /* ---------------- 实测校准常数（ai4090，2026-12） ---------------- */
-// 目标口径：1M token prefill 40s 内完成 → 25,000 tok/s；TTFT 目标 = inLen × 0.04 ms
-const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 40);   // 0.04 ms/token（1M前缀冷算40s）
-const TARGET_DECODE_TPS = 80;
+// 目标口径：1M token prefill 60s 内完成 → 16,667 tok/s；TTFT 目标 = inLen × 0.06 ms
+const TARGET_PREFILL_TPS_RATIO = 1000 / (1e6 / 60);   // 0.06 ms/token（1M前缀冷算60s）
+const TARGET_DECODE_TPS = 80;       // Flash/常规模型默认 decode 目标
+const TARGET_DECODE_TPS_LARGE = 50; // 2T以上超大模型（qwen38 / kimi31）默认 decode 目标
+function defaultDecodeTarget(modelKey){
+  const m = MODELS[modelKey];
+  return m && m.total > 2000 ? TARGET_DECODE_TPS_LARGE : TARGET_DECODE_TPS;
+}
 
 let ttftManual = false; // 用户直接输入 TTFT 后，自动公式不再覆盖
 
@@ -3012,9 +3017,9 @@ function kvAlertSeverity(actualConc, fullHitConc, hitGap, theoreticalMax){
   let ratio = 0;
   if(Number.isFinite(fullHitConc) && fullHitConc > 0) ratio = Math.max(0, (fullHitConc - actualConc) / fullHitConc);
   if(Number.isFinite(theoreticalMax) && theoreticalMax > 0) ratio = Math.max(ratio, Math.max(0, hitGap) / theoreticalMax);
-  if(ratio > 0.20 + 1e-12) return 'strong';
-  if(ratio >= 0.10 - 1e-12) return 'warn';
-  return 'mild';
+  // 仅当相对理论天花板的差距超过30%才告警；≤30%不显示KV性能告警
+  if(ratio > 0.30 + 1e-12) return 'strong';
+  return 'none';
 }
 
 /* KV存储容量/带宽受限时在输出区提示，按理论差距分级；明确理论命中与提升限制点 */
@@ -3071,23 +3076,10 @@ function renderKvAlerts(r){
     ? `综合命中理论上限 = (1 - 新会话比例 ${fmt(p * 100, 1)}%) × 场景历史前缀占比 ${fmt(rawHistShare * 100, 1)}% = ${fmt(theoreticalMax * 100, 1)}%；当前实际输入命中 ${fmt(actualHit * 100, 1)}%，缺口 ${fmt(hitGap * 100, 1)} 个百分点。`
     : `综合命中已达理论上限 ${fmt(theoreticalMax * 100, 1)}%，但实际并发 ${fmt(actualConc, 1)} 条仍低于当前场景全命中理论天花板 ${fmt(fullHitConc, 1)} 条（缺口 ${fmt(concGap, 1)} 条）。`;
   const tier = kvAlertSeverity(actualConc, fullHitConc, hitGap, theoreticalMax);
-  if(tier === 'mild'){
-    const slow = layers.filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
-    const slowText = slow.slice(0,2).map(l => `${l.name}约${fmt(l.readMs || 0, 1)}ms/请求`).join('、') || 'KV层';
-    const pct = fullHitConc > 0 ? concGap / fullHitConc * 100 : (hitGap > 0 ? hitGap / Math.max(1e-9, theoreticalMax) * 100 : 0);
-    return `<div class="alert mild">
-      <div class="h">KV存储性能受限：未达到理论天花板（轻微，可忽略）</div>
-      <div class="mild-body">当前${concGap > 0.05 ?
-        `并发 ${fmt(actualConc,1)} 条较理论 ${fmt(fullHitConc,1)} 条低 ${fmt(pct,1)}%，主要读回：${slowText}；容量/命中已达理论上限`
-        : `命中较理论上限低 ${fmt(pct,1)}%`}。该差距较小，可忽略。</div>
-    </div>`;
-  }
-  const bodyColor = tier === 'warn' ? '#93370d' : '#b42318';
-  const bodyWeight = tier === 'warn' ? 550 : 650;
-  const title = tier === 'warn' ? 'KV存储性能受限：接近理论天花板' : 'KV存储性能受限：未达到理论天花板';
-  return `<div class="alert ${tier}">
-    <div class="h"><span class="x">!</span>${title}</div>
-    <div style="margin-top:6px;font-size:${tier === 'warn' ? 11.5 : 12}px;color:${bodyColor};font-weight:${bodyWeight};line-height:1.65">
+  if(tier !== 'strong') return "";
+  return `<div class="alert strong">
+    <div class="h"><span class="x">!</span>KV存储性能受限：未达到理论天花板</div>
+    <div style="margin-top:6px;font-size:12px;color:#b42318;font-weight:650;line-height:1.65">
       ${hitLine}<br>
       ${reasons.join('<br>')}
     </div>
@@ -3289,7 +3281,7 @@ function renderDeploy(r){
     </div></details>`;
 }
 
-/* 理论能力三视角：全部重算地板 / 当前场景全命中天花板 / D-only理论天花板（仅诊断，不参与推荐选择）。 */
+/* 理论能力四视角：全部重算地板 / 当前场景全命中天花板 / D-only理论天花板（仅诊断，不参与推荐选择）。 */
 function renderAllD(r){
   const a = r.allD;
   const cfg = r.cfg;
@@ -3316,6 +3308,13 @@ function renderAllD(r){
       <div class="sub">历史前缀全命中（${fmt((cfg.hitRate || 0), 0)}%）· 新增提示词仍重算</div>
       <div class="sub">请求率 ${fmt(idealRate, 2)} req/s · decode ${fmt(idealDecode, 0)} tok/s</div>
     </div>`;
+  const actualRate = clusterReqRate(r);
+  const rateCard = `<div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
+      <div class="cap">请求吞吐率</div>
+      <div class="num">${fmt(actualRate, 2)}<span class="u">req/s</span></div>
+      <div class="sub">当前配置实际服务率（P/D或一体化按匹配口径）</div>
+      <div class="sub">理论对照：全部重算 ${fmt(floorRate, 2)} · 全命中 ${fmt(idealRate, 2)} req/s；RPM=×60</div>
+    </div>`;
   if(!a || !a.valid){
     const best = a && Number.isFinite(a.bestDecodePerStream) ? a.bestDecodePerStream : 0;
     const gap = Math.max(0, cfg.tpsTarget - best);
@@ -3326,14 +3325,14 @@ function renderAllD(r){
       <div class="sub">全节点纯D最高可达；目标 ${fmt(cfg.tpsTarget, 0)} tok/s，未达（缺口 ${fmt(gap, 1)} tok/s）</div>
       <div class="sub">${shapeText} · 每实例 ${fmt(a && a.bestDecodeGpus || 0, 0)} 卡 · 单条 batch；无SLA可达的纯D并发天花板</div>
     </div>`;
-    return fold("理论能力三视角",
-      `<span class="pill red">全节点纯D未达 decode SLA</span><span class="pill">最高单流 ${fmt(best, 1)} tok/s</span><span class="pill">目标 ${fmt(cfg.tpsTarget, 0)} tok/s</span>`,
-      `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}</div>
+    return fold("理论能力四视角",
+      `<span class="pill red">全节点纯D未达 decode SLA</span><span class="pill">最高单流 ${fmt(best, 1)} tok/s</span><span class="pill">目标 ${fmt(cfg.tpsTarget, 0)} tok/s</span><span class="pill">请求吞吐率 ${fmt(actualRate, 2)} req/s</span>`,
+      `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}${rateCard}</div>
       <div class="note" style="margin:0 16px 12px">${esc((a && a.note) || "无可用纯D形态")}。即使decode SLA不可达，仍保留最高单流decode诊断值。</div>
       <div class="help-body" id="theoryHelp" hidden>
         <b>全部重算地板：</b>无前缀缓存、所有前缀重算，在默认PD优先部署中求满足SLA的最大并发；
         <b>当前场景全命中天花板：</b>假设历史前缀全部命中（仅新增提示词重算）的理想并发，不含KV容量折扣。<br>
-        <b>D-only最高单流decode：</b>${fmt(best, 1)} tok/s（目标${fmt(cfg.tpsTarget,0)} tok/s，缺口${fmt(gap,1)} tok/s）；最佳单流形态：${shapeText}（每实例${fmt(a && a.bestDecodeGpus || 0, 0)}卡，batch=1）。
+        <b>请求吞吐率：</b>当前实际服务率 ${fmt(actualRate,2)} req/s（RPM=×60）；理论对照：全部重算 ${fmt(floorRate,2)} req/s、全命中 ${fmt(idealRate,2)} req/s。<br><b>D-only最高单流decode：</b>${fmt(best, 1)} tok/s（目标${fmt(cfg.tpsTarget,0)} tok/s，缺口${fmt(gap,1)} tok/s）；最佳单流形态：${shapeText}（每实例${fmt(a && a.bestDecodeGpus || 0, 0)}卡，batch=1）。
         没有纯D形态达到decode SLA，因此不定义满足SLA的纯D并发天花板；更多GPU或更多实例只能增加聚合吞吐，不能把单流decode抬到目标。
         <br><span style="color:var(--dim)">说明：D-only理论值假设所有节点只做decode、没有P池、不做前缀缓存，并假设请求KV已就绪；它不是可独立部署的方案。无论是否勾选G1 HBM缓存，都不使用前缀命中来抬高D-only天花板。</span>
       </div>`, true);
@@ -3353,7 +3352,7 @@ function renderAllD(r){
   const compareText = currentDekOk
     ? `当前${label}：${fmt(active, 1)} 条（为理论 decode 上界的 ${fmt(pct, 1)}%；两侧口径不同，不能把天花板当作整集群总在途请求数）`
     : `当前${label}：${fmt(active, 1)} 条（当前 decode SLA 未达标，不能与满足 SLA 的纯D天花板直接比较）`;
-  const theoryPills = `<span class="pill">全部重算 ${fmt(floorQ, 0)} 条</span><span class="pill">当前场景全命中 ${fmt(idealQ, 0)} 条</span><span class="pill">D-only ${fmt(a.maxConc, 0)} 条</span>`;
+  const theoryPills = `<span class="pill">全部重算 ${fmt(floorQ, 0)} 条</span><span class="pill">当前场景全命中 ${fmt(idealQ, 0)} 条</span><span class="pill">D-only ${fmt(a.maxConc, 0)} 条</span><span class="pill">请求吞吐率 ${fmt(actualRate, 2)} req/s</span>`;
   const dCard = `<div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
         <div class="cap">D-only 理论天花板</div>
         <div class="num">${fmt(a.maxConc, 0)}<span class="u">条</span></div>
@@ -3364,11 +3363,11 @@ function renderAllD(r){
     <div style="display:flex;justify-content:flex-end;padding:10px 16px 0">
       <button class="help-btn" type="button" data-help="theoryHelp" aria-label="理论能力说明" aria-expanded="false" title="说明">?</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}</div>
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}${rateCard}</div>
     <div class="help-body" id="theoryHelp" hidden>
       <b>全部重算地板：</b>无前缀缓存、所有前缀重算，在默认PD优先部署中求满足SLA的最大并发；
       <b>当前场景全命中天花板：</b>假设历史前缀全部命中（仅新增提示词重算）的理想并发，不含KV容量折扣。<br>
-      <b>D-only详情：</b>纯D组合（最大并发）：${mix}　
+      <b>请求吞吐率：</b>当前配置实际服务率 ${fmt(actualRate,2)} req/s（RPM=×60）；理论对照：全部重算 ${fmt(floorRate,2)} req/s、全命中 ${fmt(idealRate,2)} req/s。<br><b>D-only详情：</b>纯D组合（最大并发）：${mix}　
       GPU 使用：${fmt(a.gpusUsed, 0)} / ${fmt(r.gpuTotal, 0)}（空闲 ${fmt(a.gpusIdle, 0)}）<br>
       ${thrMix ? `最高吞吐纯D组合（按吞吐峰batch，不一定是最大活跃批）：${thrMix}　GPU ${fmt(a.throughputGpusUsed || 0, 0)} / ${fmt(r.gpuTotal, 0)}<br>` : ""}
       HBM 槽位：${fmt(a.maxSlots, 0)}，活跃占用 ${fmt(a.usedSlots, 0)}，剩余 ${bytes(Math.max(0, a.residualHbm))}；
@@ -3377,7 +3376,7 @@ function renderAllD(r){
       <br>
       <span style="color:var(--dim)">说明：D-only理论值假设所有节点只做decode、没有P池、不做前缀缓存，并假设请求KV已就绪；它不是可独立部署的方案。无论是否勾选G1 HBM缓存，都不使用前缀命中来抬高D-only天花板。</span>
     </div>`;
-  return fold("理论能力三视角", theoryPills, theoryBody, true);
+  return fold("理论能力四视角", theoryPills, theoryBody, true);
 }
 
 /* 明细表 */
@@ -4152,6 +4151,10 @@ function syncModelKv(){
   const m = MODELS[$("model").value];
   if(m && m.defaultKq && $("kq")) $("kq").value = m.defaultKq;
 }
+function syncDecodeTarget(){
+  const el = $("tpsTarget");
+  if(el) el.value = defaultDecodeTarget($("model").value);
+}
 
 function fillSelects(){
   $("gpu").innerHTML = Object.entries(GPUS)
@@ -4162,6 +4165,7 @@ function fillSelects(){
   $("model").value = "glm53";
   syncModelWeight();
   syncModelKv();
+  syncDecodeTarget();
   $("scenario").innerHTML = Object.entries(SCENARIOS)
     .map(([k, v]) => `<option value="${k}">${v.n}</option>`).join("");
   $("scenario").value = "coding";
@@ -4177,9 +4181,9 @@ function syncScenario(){
   $("histLen").value = hist;
   $("newLen").value  = Math.max(1, s.inLen - hist);
   $("outLen").value  = s.outLen;
-  // 场景预设的默认 TTFT 目标：整个前缀长度 ÷ 25,000 tok/s（1M 前缀约 40s）
+  // 场景预设的默认 TTFT 目标：整个前缀长度 × 0.06ms（1M 前缀约 60s）
   $("ttftTarget").value = Math.max(1, Math.round(s.inLen * TARGET_PREFILL_TPS_RATIO));
-  $("tpsTarget").value   = TARGET_DECODE_TPS;
+  $("tpsTarget").value   = defaultDecodeTarget($("model").value);
   ttftManual = false;
 }
 
@@ -4229,12 +4233,8 @@ function recommendG4N(){
   const cfullBytes = ref.peakModel.CfullCluster || 0;
   const capNeed = cfullBytes > 0 ? Math.ceil(cfullBytes / Math.max(1, cfg.g4CapTB * 1000 * 1e9)) : 1;
   const satN = Math.max(1, Math.min(1000, Math.max(capNeed, bwSat)));
-  const rateOk = rr => {
-    const rate = rr.usePD ? rr.pd.best.rate : (rr.nopd ? rr.nopd.tInst * rr.nopd.nInst / Math.max(1, rr.cfg.inLen + rr.cfg.outLen) : 0);
-    return rate >= targetRate - 1e-3 * Math.max(1, targetRate);
-  };
-  let bestPerf = null;
-  let capMin = null;
+  const rateOf = rr => rr.usePD ? rr.pd.best.rate : (rr.nopd ? rr.nopd.tInst * rr.nopd.nInst / Math.max(1, rr.cfg.inLen + rr.cfg.outLen) : 0);
+  let bestSla = null, bestAny = null, capMin = null;
   for(let n = 0; n <= satN; n++){
     const rr = solve(Object.assign({}, cfg, {g4N: n}));
     if(!rr || rr.error) continue;
@@ -4242,18 +4242,27 @@ function recommendG4N(){
     const g4Active = !rr.kvFallback && (rr.kv.cache.layers || []).some(l => /G3\.5/.test(l.name));
     if(capOk && g4Active && capMin == null) capMin = n;
     if(!rr.peakModel || !capOk || !g4Active) continue;
-    if(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false)) continue;
-    if(rateOk(rr)){ bestPerf = n; break; }
+    const rate = rateOf(rr), gap = Math.max(0, targetRate - rate);
+    const slaOk = !(rr.sla && (rr.sla.ttftOk === false || rr.sla.tpsOk === false));
+    const cand = {n, rate, gap, slaOk};
+    const better = (a,b) => !b || a.gap < b.gap - 1e-9 || (Math.abs(a.gap - b.gap) <= 1e-9 && a.n < b.n);
+    if(slaOk && better(cand, bestSla)) bestSla = cand;
+    if(better(cand, bestAny)) bestAny = cand;
   }
   let answer, note, good;
-  if(bestPerf != null){
-    answer = bestPerf;
-    note = `已达到容量覆盖100% + 全命中理论服务率；推荐最小 ${answer} 台。`;
-    good = true;
+  const chosen = bestSla || bestAny;
+  if(chosen){
+    answer = chosen.n;
+    const reached = chosen.gap <= 1e-3 * Math.max(1, targetRate);
+    good = reached && chosen.slaOk;
+    if(reached && chosen.slaOk){
+      note = `已达到容量覆盖100% + 全命中理论服务率；推荐最小 ${answer} 台。`;
+    } else {
+      note = `${chosen.slaOk ? 'SLA已达' : 'SLA未达'}；在搜索范围内 ${answer} 台的实际服务率最接近全命中理论 ${fmt(targetRate, 2)} req/s（约 ${fmt(chosen.rate, 2)} req/s，缺口 ${fmt(chosen.gap, 2)} req/s）${chosen.slaOk ? '' : '，已选最接近台数'}。`;
+    }
   } else {
-    // 理论服务率受G3.5读回延迟/节点存储带宽限制，无法仅靠增加台数达到；退回满足容量覆盖的最小台数
     answer = capMin != null ? capMin : Math.max(capNeed, 1);
-    note = `节点存储总带宽在约 ${satN} 台后饱和；即使达到饱和台数，G3.5读回延迟/节点存储带宽仍使服务率低于全命中理论 ${fmt(targetRate, 2)} req/s，无法仅靠增加台数达到。已推荐满足容量覆盖的最小 ${answer} 台；提升需提高每节点存储带宽或降低读回延迟。`;
+    note = `节点存储总带宽在约 ${satN} 台后饱和；未找到容量覆盖100%且G3.5生效的候选，推荐满足容量覆盖的最小 ${answer} 台。`;
     good = false;
   }
   const el = $("g4N");
@@ -4280,7 +4289,7 @@ function init(){
     renderGPU(GPUS[$("gpu").value]);
     render();
   });
-  $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); renderModelHint(); render(); });
+  $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); syncDecodeTarget(); renderModelHint(); render(); });
   $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); render(); });
   $("pdMode").addEventListener("change", render);
   const ids = ["gpuPerNode","nodes","nodesPerDomain","rdmaBW","nvBW","pcieBW","ddrBW","memUtil",
