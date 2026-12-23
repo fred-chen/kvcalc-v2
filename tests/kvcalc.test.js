@@ -2935,7 +2935,7 @@ test('推荐算法：目标服务率不可达时推荐最接近台数（非退�
 test('默认SLA口径正确；TTFT单位ms，5秒=5000ms时GLM5.3可达标', () => {
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('id="ttftTarget" value="7740" min="1" max="600000" autocomplete="off"'), '默认编码TTFT=7740');
-  assert.ok(page.includes('5秒填5000') && page.includes('5秒请输入5000'), 'UI明确5秒请输入5000ms');
+  assert.ok(page.includes('TTFT 目标 <span class="q">ms / 流</span>') && !page.includes('5秒填5000'), 'TTFT标签只保留单位ms/流，去掉括号提示');
   const S = api.SCENARIOS.coding; const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
