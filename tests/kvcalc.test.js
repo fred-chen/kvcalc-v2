@@ -2580,10 +2580,11 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
   assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率'), '推荐台数确实达到理论性能上限');
 });
 
-test('设备台数输入框加宽，支持3位以上数字不被遮挡', () => {
+test('设备台数输入框随列宽拉伸，支持3位以上数字且推荐按钮不挤压', () => {
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(page.includes('.row.three.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.45fr)}'), '台数列加宽');
-  assert.ok(page.includes('.g4n-row input{min-width:78px;font-size:12px}'), '输入框最小宽度支持1000');
+  assert.ok(page.includes('.row.two.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}'), '两列均衡布局');
+  assert.ok(page.includes('.g4n-ctl input{flex:1;min-width:0}'), '台数输入随列宽拉伸，不再固定78px挤压');
+  assert.ok(page.includes('.g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}'), '推荐按钮不换行不收缩');
 });
 
 test('覆盖≠容量比例：qwen27b推荐25台容量比例100%且HBM直用后有效覆盖100%，KPI副标题明确区分', () => {
@@ -2797,4 +2798,17 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
     assert.equal(s2.capNeed, 5, `fresh${pct}% 按容量仍为5台`);
     assert.equal(s2.bwNeed, bwExpect, `fresh${pct}% 按带宽需${bwExpect}台（P形态切换）`);
   }
+});
+
+test('KV持久化设置两行两列均衡布局，设备台数与推荐按钮不挤压', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(!/row three g4n-row/.test(page), '不再使用三列拥挤行');
+  const rows = page.match(/<div class="row two g4n-row">/g) || [];
+  assert.equal(rows.length, 2, '两行g4n设置均为两列');
+  assert.ok(page.includes('.row.two.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}'));
+  assert.ok(page.includes('.g4n-ctl{display:flex;gap:6px;align-items:center}'));
+  assert.ok(page.includes('.g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}'));
+  const m = page.match(/<div class="row two g4n-row">([\s\S]*?每计算节点存储带宽[\s\S]*?)<\/div>\s*<div id="g4NRecNote">/);
+  assert.ok(m, '第二行同时放设备台数与每节点存储带宽');
+  assert.ok(m[1].includes('id="g4N"') && m[1].includes('id="recoG4N"'), '台数与推荐按钮同组');
 });
