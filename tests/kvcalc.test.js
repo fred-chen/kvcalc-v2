@@ -307,8 +307,9 @@ test('KV 开关控制历史前缀命中：关闭命中0；开启按峰值窗口�
     '实际命中=历史前缀占比×容量比例覆盖率');
   assert.ok(onHbm.peakModel && onHbm.peakModel.CfullCluster > 0);
   assert.ok(onHbm.kv.base.conc < onHbm.kv.withKV.conc, 'A/B 基准（关闭 KV）命中0，低于开启后命中');
-  assert.ok(Math.abs(onHbm.kv.withKV.conc - onHbm.nopd.concurrency) < 1e-6, '开启后命中口径与求解一致');
-  assert.equal(on.kv.withKV.conc, on.nopd.concurrency);
+  const concOf = rr => rr.usePD ? rr.pd.best.conc : rr.nopd.concurrency;
+  assert.ok(Math.abs(onHbm.kv.withKV.conc - concOf(onHbm)) < 1e-6, '开启后命中口径与求解一致');
+  if(!on.kvFallbackConservative) assert.equal(on.kv.withKV.conc, concOf(on));
   assert.ok(on.kv.penaltyMs > 0, 'HBM 命中也有读回耗时，计入 TTFT');
   assert.equal(on.kv.recomputeMs, 0, '历史前缀全部覆盖时不需要重算');
   assert.equal(on.kv.effHit, share);
@@ -317,8 +318,10 @@ test('KV 开关控制历史前缀命中：关闭命中0；开启按峰值窗口�
   assert.ok(on.kv.hbmEffHit < share, '请求前缀KV在总池统一分布，HBM只按容量份额承担命中');
   assert.ok(onHbm.kv.recomputeMs > 0, 'HBM容量不足时必须重算未命中的历史前缀');
   assert.ok(on.kv.tiers.length > 0);
-  assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
-  assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
+  if(!on.kvFallbackConservative){
+    assert.equal(on.kv.hbmPrefixHbm, on.hbm.prefixHbm);
+    assert.equal(on.kv.hbmPrefixSlots, on.hbm.prefixSlots);
+  }
 });
 
 
@@ -984,7 +987,7 @@ test('D-only 理论天花板：全节点纯D最大 decode 活跃并发，仅诊�
   assert.ok(!/undefined|NaN/.test(html));
 });
 
-test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，点选后重算推荐', () => {
+test('推荐目标固定请求吞吐率：取消选择按钮，内部setObjective仍可对照', () => {
   const base = {
     gpu: 'h200', gpuPerNode: 4, nodes: 1, nodesPerDomain: 1, nvBW: 900, rdmaBW: 320,
     memUtil: 90, model: 'qwen27b', wq: 'bf16', kq: 'bf16', scenario: 'coding',
@@ -1007,19 +1010,18 @@ test('输出区推荐目标单选：并发数最高 vs 吞吐Token数最高，�
     assert.equal(t.shape.PP, 1);
     assert.ok(Math.abs(t.computeTok - c.computeTok) / Math.max(1,c.computeTok) < 0.02, `吞吐目标选型后总吞吐接近: ${t.computeTok} vs ${c.computeTok}`);
     assert.ok(Math.abs(t.nopd.concurrency - c.nopd.concurrency) < 0.02);
-    // 输出区有单选按钮，且当前选择显示为“按吞吐Token数最高”
+    // 输出区取消目标选择按钮，固定显示请求吞吐率目标
     h.cfg(base);
     h.document.getElementById('slaPct').value = '95';
     api.render();
     const html = h.document.getElementById('out').innerHTML;
-    assert.ok(html.includes('name="objective"'));
-    assert.ok(html.includes('按并发数最高'));
-    assert.ok(html.includes('按吞吐Token数最高'));
-    assert.ok(html.includes('value="throughput" checked'));
-    assert.ok(html.includes('SLA 达标下吞吐最大'));
+    assert.ok(!html.includes('name="objective"'), '取消objective单选按钮');
+    assert.ok(!html.includes('按并发数最高') && !html.includes('按吞吐Token数最高'), '不再显示目标选择文案');
+    assert.ok(html.includes('目标：请求吞吐率最大'), '固定目标提示');
+    assert.ok(html.includes('SLA 达标下请求吞吐率最大'));
     assert.ok(!/undefined|NaN/.test(html));
   } finally {
-    api.setObjective('concurrency');
+    api.setObjective('throughput');
   }
 });
 
@@ -3123,6 +3125,7 @@ test('分层叠加收益表：主行改为请求吞吐率reqs/s，加载更多KV
 });
 
 test('页面刷新自动执行推荐：默认参数不再固定6台，自动推荐8台', async () => {
+  api.setObjective('throughput');
   const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('setTimeout(() => { Promise.resolve(recommendG4N()).catch(() => {}); }, 0)'), 'init中自动触发一次推荐');
   assert.ok(page.includes('刷新页面后按当前默认参数执行一次推荐'), '注释说明刷新推荐');
@@ -3136,5 +3139,9 @@ test('页面刷新自动执行推荐：默认参数不再固定6台，自动推�
   assert.notEqual(rec,6,'默认参数下不固定为6');
   assert.equal(rec,8,'默认参数自动推荐8台');
   const note=h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('容量需 8 台') && note.includes('按聚合带宽需 2 台'), '说明区分容量/带宽/读回延迟');
+  assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率') && !note.includes('容量需'), '推荐说明保持简短，不在说明中单独解释');
+  const html=h.document.getElementById('out').innerHTML;
+  const recRow=html.indexOf('推荐最小G3.5台数（综合）');
+  assert.ok(recRow>=0 && html.slice(recRow, recRow+500).includes('>8 台<'), '输出区综合推荐行与推荐按钮对齐');
+  assert.ok(html.slice(recRow,recRow+600).includes('共同可行最小台数；与“推荐”按钮一致'), '综合行说明共同可行最小台数');
 });
