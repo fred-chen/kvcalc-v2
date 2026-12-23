@@ -2580,10 +2580,10 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
   assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率'), '推荐台数确实达到理论性能上限');
 });
 
-test('设备台数输入框随列宽拉伸，支持3位以上数字且推荐按钮不挤压', () => {
+test('设备台数输入框随字段行控件列拉伸，支持3位以上数字且推荐按钮不挤压', () => {
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(page.includes('.row.two.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}'), '两列均衡布局');
-  assert.ok(page.includes('.g4n-ctl input{flex:1;min-width:0}'), '台数输入随列宽拉伸，不再固定78px挤压');
+  assert.ok(page.includes('.kv-field-row{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:10px;align-items:center}'), '统一字段行');
+  assert.ok(page.includes('.g4n-ctl input{flex:1;min-width:0}'), '台数输入随控件列拉伸');
   assert.ok(page.includes('.g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}'), '推荐按钮不换行不收缩');
 });
 
@@ -2800,15 +2800,22 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   }
 });
 
-test('KV持久化设置两行两列均衡布局，设备台数与推荐按钮不挤压', () => {
+test('KV存储输入区统一分组：设备参数与计算节点带宽不混排、无空白半行', () => {
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(!/row three g4n-row/.test(page), '不再使用三列拥挤行');
-  const rows = page.match(/<div class="row two g4n-row">/g) || [];
-  assert.equal(rows.length, 2, '两行g4n设置均为两列');
-  assert.ok(page.includes('.row.two.g4n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}'));
-  assert.ok(page.includes('.g4n-ctl{display:flex;gap:6px;align-items:center}'));
-  assert.ok(page.includes('.g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}'));
-  const m = page.match(/<div class="row two g4n-row">([\s\S]*?每计算节点存储带宽[\s\S]*?)<\/div>\s*<div id="g4NRecNote">/);
-  assert.ok(m, '第二行同时放设备台数与每节点存储带宽');
-  assert.ok(m[1].includes('id="g4N"') && m[1].includes('id="recoG4N"'), '台数与推荐按钮同组');
+  assert.ok(!/g4n-row/.test(page), '不再使用旧拼配行');
+  assert.ok(!/<div class="row two">\s*<div>.*?设备台数/.test(page), '设备台数不与节点带宽成对');
+  const groups = page.match(/<div class="kv-group">/g) || [];
+  assert.equal(groups.length, 4, '四组字段：G2/G2.5容量、G3.5设备、节点链路、SSD寿命');
+  assert.ok(page.includes('G2 / G2.5 每计算节点缓存容量'));
+  assert.ok(page.includes('G3.5 持久化存储设备'));
+  assert.ok(page.includes('计算节点侧存储链路'));
+  assert.ok(page.includes('SSD 写入寿命'));
+  const g4Start = page.indexOf('G3.5 持久化存储设备');
+  const nodeStart = page.indexOf('计算节点侧存储链路');
+  const g4Seg = page.slice(g4Start, nodeStart);
+  assert.ok(g4Seg.includes('id="g4CapTB"') && g4Seg.includes('id="g4Bw"') && g4Seg.includes('id="g4N"') && g4Seg.includes('id="recoG4N"'), 'G3.5设备三项同组');
+  assert.ok(!g4Seg.includes('id="nodeStoreBw"'), '节点存储带宽不在设备组');
+  const nodeEnd = page.indexOf('SSD 写入寿命');
+  const nodeSeg = page.slice(nodeStart, nodeEnd);
+  assert.ok(nodeSeg.includes('id="nodeStoreBw"'), '节点带宽单独成组');
 });
