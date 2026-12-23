@@ -280,7 +280,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.92 · 2026-12</span>
+    <span class="badge" id="ver">v2.93 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3942,6 +3942,61 @@ function renderLayerCompare(r, cfg){
   </table>`;
 }
 
+/* G3.5 sizing decomposition: capacity-only device count and bandwidth/latency-driven count */
+function g4SizingInfo(r, cfg){
+  const info = {capNeed:null, bwNeed:null, bwReqPerP:null, bwAggregate:null, capNote:"", bwNote:""};
+  const enabled = !!(cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && cfg.g4Bw > 0);
+  const cfull = r.peakModel ? r.peakModel.CfullCluster : 0;
+  if(enabled && cfull > 0) info.capNeed = Math.ceil(cfull / Math.max(1, cfg.g4CapTB * 1000 * 1e9));
+  else info.capNote = enabled ? "缺 C_full" : "未启用G3.5";
+  if(!enabled || !r.peakModel || !r.peakModel.fullHitRate || !r.kv || !r.kv.cache) return info;
+  const layers = r.kv.cache.layers || [];
+  const g4 = layers.find(l => /G3\.5|持久化/.test(l.name));
+  if(!g4 || !(g4.cap > 0)){ info.bwNote = "当前G3.5候选未生效"; return info; }
+  let shape = null, nInst = 1, mode = null, eff = r.effHit, xfer = 0;
+  if(r.usePD && r.pd && r.pd.best && r.pd.pMix && r.pd.pMix.length === 1){
+    shape = r.pd.pShape; nInst = Math.max(1, r.pd.best.pInstances);
+    mode = "pd"; eff = Number.isFinite(r.pd.pEffHit) ? r.pd.pEffHit : r.effHit; xfer = r.pd.xferMs || 0;
+  } else if(!r.usePD && r.nopd && r.nopd.shape){
+    shape = r.nopd.shape; nInst = Math.max(1, r.nopd.nInst); mode = "plain"; eff = r.effHit; xfer = 0;
+  } else {
+    info.bwNote = r.usePD ? "混合P形态未单独估算" : "缺形态数据"; return info;
+  }
+  const targetRate = r.peakModel.fullHitRate;
+  const targetTokPerInst = targetRate / nInst * (mode === "pd" ? r.cfg.inLen : (r.cfg.inLen + r.cfg.outLen));
+  const maxB = Math.min(128, (mode === "pd" ? (r.pd.best.slots || 128) : (r.nopd.slots || 128)));
+  let pp = null, bTarget = 1;
+  for(let b = 1; b <= maxB; b++){
+    const inst = instancePerf(r.g, r.cfg, r.tier, shape, r.kvTok, r.actBytes, b,
+                              mode === "pd" ? 0 : b * r.kvPerReq, mode);
+    const capTok = mode === "pd"
+      ? throughputOf(inst, {inShare:1, outShare:0}, eff)
+      : throughputOf(inst, r.ratio, eff);
+    if(b === 1 || capTok >= targetTokPerInst){ pp = inst; bTarget = b; }
+    if(capTok >= targetTokPerInst) break;
+  }
+  if(!pp) return info;
+  const qFactor = ttftQueueMs(1, bTarget, cfg.slaPct);
+  const fill = pp.prefillFillMs || 0;
+  const reqServiceMs = (cfg.ttftTarget - fill - xfer) / Math.max(1e-9, qFactor);
+  const missMs = (cfg.inLen * (1 - eff)) / Math.max(1, pp.prefillTps) * 1000;
+  const otherMs = layers.filter(l => l !== g4).reduce((a, l) => a + (l.readMs || 0), 0);
+  const reqG4ReadMs = reqServiceMs - missMs - otherMs;
+  if(!(reqG4ReadMs > 0)){ info.bwNote = "当前SLA下无需G3.5读回预算"; return info; }
+  const rawH = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : (r.cfg.histLen || 0);
+  const histBytes = rawH * r.kvTok;
+  const sumCap = layers.reduce((a, l) => a + (l.cap || 0), 0);
+  const desiredShare = Math.max(0, g4.cap) / Math.max(1, sumCap);
+  const reqBytes = desiredShare * histBytes;
+  const perPBw = reqBytes / (reqG4ReadMs / 1000) / 1e9; // GB/s per P instance
+  const agg = perPBw * nInst;
+  const nodeCap = Math.max(1, (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80) * Math.max(1, cfg.nodes || 1));
+  info.bwReqPerP = perPBw; info.bwAggregate = agg;
+  if(agg > nodeCap){ info.bwNote = "节点存储总带宽不足以支撑"; info.bwNeed = null; }
+  else info.bwNeed = Math.ceil(agg / Math.max(1, cfg.g4Bw || 240));
+  return info;
+}
+
 function renderKV(r, cfg){
   const k = r.kv; if(!k) return "";
   const ssd = ssdEstimate(r, cfg);
@@ -3949,6 +4004,8 @@ function renderKV(r, cfg){
   const lifeBad = life.bad;
   const lifeText = life.text;
   const hasSsd = !!ssd;
+  const sizing = g4SizingInfo(r, cfg);
+  const rawHistLen = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : (r.cfg.histLen || 0);
   const cacheInstances = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
   const cacheTimeText = kvRetainText(r);
   const rows = [];
@@ -3999,6 +4056,10 @@ function renderKV(r, cfg){
         <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>原始续会话基准：参考时间内不重复请求数 × 续会话历史前缀 × 每token KV（不随新会话比例缩放）</td></tr>
         <tr><td>当前配置总池（去重后） C_pool</td><td class="num">${bytes(r.peakModel.actualCpoolCluster)}</td><td>持久化开启时以G3.5主副本容量为唯一池，未开启时取最大单层副本；再按缓存实例数换算集群总池；不把重复副本容量相加</td></tr>
         <tr><td>容量比例 r</td><td class="num">${fmt((r.peakModel.capacityFraction || 0) * 100, 2)}%</td><td>按KV命中分布F(r)映射；有效覆盖率再受层读回/带宽/慢层约束</td></tr>
+        <tr><td>每token KV容量</td><td class="num">${bytes(r.kvTok)} / token</td><td>当前模型与 KV 精度下每 token 输入 KV 容量（不含线性状态临时槽）</td></tr>
+        <tr><td>每请求历史前缀KV容量</td><td class="num">${bytes(rawHistLen * r.kvTok)}</td><td>原始续会话 histLen ${fmt(rawHistLen, 0)} tok × 每token KV；不随新会话比例缩放</td></tr>
+        <tr><td>按容量需要G3.5台数</td><td class="num">${sizing.capNeed != null ? `${fmt(sizing.capNeed, 0)} 台` : '—'}</td><td>${sizing.capNeed != null ? `ceil(C_full ÷ (单设备容量 ${fmt(cfg.g4CapTB,0)} TB × 1000 GB))；当前配置 ${cfg.g4N} 台` : (sizing.capNote || '未启用G3.5')}</td></tr>
+        <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每P实例G3.5读带宽≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备带宽 ${fmt(cfg.g4Bw,0)} GB/s；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
         <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>有效历史占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
       </tbody>
     </table>` : ""}
@@ -4009,7 +4070,7 @@ function renderKV(r, cfg){
       <tbody>
         ${ssd.fallback ? `<tr><td colspan="3" style="color:#b42318">持久化层候选退化，已回退到更快基线；此处仍按当前已配置的G3.5容量与当前结果生成写入量估算SSD寿命，用于寿命/容量评估。</td></tr>` : ""}
         <tr><td>每日 KV 写入量（新增提示词+decode+未命中历史重算）</td><td class="num">${bytes(ssd.daily * 1e9)}/天</td><td class="num">—</td></tr>
-        <tr><td>每请求写入量</td><td class="num">${fmt(k.writeTok || 0, 1)} tok / 请求</td><td class="num">—</td></tr>
+        <tr><td>每请求写入量</td><td class="num">${bytes(Number.isFinite(k.writeBytesPerReq) ? k.writeBytesPerReq : (k.writeTok || 0) * r.kvTok)}</td><td class="num">${fmt(k.writeTok || 0, 1)} tok / 请求</td></tr>
         <tr><td>其中重算历史前缀</td><td class="num">${fmt(k.recomputeHistTok || 0, 1)} tok / 请求</td><td class="num">—</td></tr>
         <tr><td>预估寿命</td>
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeText}</td>

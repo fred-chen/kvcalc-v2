@@ -2727,3 +2727,36 @@ test('页脚单独一行列出场景数据来源网站', () => {
   assert.ok(m[1].includes('https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon'), '包含百炼trace数据链接');
   assert.ok(/margin-top:4px[^>]*>场景数据来源网站/.test(m[1]), '来源单独一行');
 });
+
+test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、带宽台数、写入量容量换算', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  h.document.getElementById('slaPct').value='95';
+  const cfg = api.readCfg();
+  const r = api.computeAuto(cfg);
+  const sizing = api.g4SizingInfo(r, cfg);
+  assert.equal(sizing.capNeed, 5, '默认配置按容量需5台');
+  assert.equal(sizing.bwNeed, 8, '默认配置按带宽/读回需8台');
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('每token KV容量'));
+  assert.ok(html.includes(`<td class="num">${api.bytes(r.kvTok)} / token</td>`), '每token KV容量展示');
+  const rawH = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : r.cfg.histLen;
+  assert.ok(html.includes('每请求历史前缀KV容量'));
+  assert.ok(html.includes(`<td class="num">${api.bytes(rawH * r.kvTok)}</td>`), '每请求历史前缀容量展示');
+  const capIdx = html.indexOf('按容量需要G3.5台数');
+  assert.ok(capIdx >= 0 && html.slice(capIdx, capIdx + 300).includes('>5 台<'), '容量台数5');
+  const bwIdx = html.indexOf('按带宽需要G3.5台数');
+  assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('>8 台<'), '带宽台数8');
+  const wrIdx = html.indexOf('每请求写入量');
+  const wrSeg = html.slice(wrIdx, wrIdx + 300);
+  assert.ok(wrSeg.includes(api.bytes(r.kv.writeBytesPerReq)), '每请求写入量转容量');
+  assert.ok(wrSeg.includes(`${api.fmt(r.kv.writeTok,1)} tok / 请求`), '保留token换算说明');
+});
