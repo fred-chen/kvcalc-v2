@@ -1395,12 +1395,29 @@ test('G1 HBM缓存勾选计算前缀命中；不勾选=完全重算，命中0并
     '1小时工作集下HBM命中带来实际并发提升');
 });
 
-test('负载输入：仅自定义场景可编辑，切自定义保留前一场景数值；TTFT目标随前缀自动估算，手输覆盖', () => {
-  // 非自定义：图中负载参数全部冻结，历史占比始终只读
+test('负载输入：历史/新增/输出仅自定义场景可编辑；TTFT/decode目标始终可编辑，场景切换填默认，手改生效', () => {
+  // 非自定义：历史前缀/新增/输出长度冻结；TTFT/decode目标始终可编辑
   h.cfg({ scenario:'coding' });
   api.render();
-  for(const id of ['histLen','newLen','outLen','ttftTarget','tpsTarget'])
+  for(const id of ['histLen','newLen','outLen'])
     assert.equal(h.document.getElementById(id).disabled, true, `预设场景下 ${id} 冻结`);
+  for(const id of ['ttftTarget','tpsTarget'])
+    assert.equal(h.document.getElementById(id).disabled, false, `预设场景下 ${id} 始终可编辑`);
+
+  // 预设场景下手改目标应直接生效，不被 handleLoadInput 的 custom 守卫丢弃
+  h.document.getElementById('ttftTarget').value = '7000';
+  h.document.getElementById('tpsTarget').value = '65';
+  api.handleLoadInput('ttftTarget');
+  api.handleLoadInput('tpsTarget');
+  let edited = api.readCfg();
+  assert.equal(edited.ttftTarget, 7000, '预设场景下手改TTFT生效');
+  assert.equal(edited.tpsTarget, 65, '预设场景下手改decode目标生效');
+
+  // 切换场景重填该场景默认值
+  const scEl = h.document.getElementById('scenario');
+  scEl.value = 'chat'; api.syncScenario(); api.syncLoadInputs();
+  assert.equal(Number(h.document.getElementById('ttftTarget').value), Math.max(1, Math.round(api.SCENARIOS.chat.inLen * 0.04)), '切场景填TTFT默认');
+  assert.equal(Number(h.document.getElementById('tpsTarget').value), 80, '切场景填decode默认');
 
   // 切到其它预设，由 syncScenario 填预设值；再切自定义保留上一场景数字并解锁
   const sc = h.document.getElementById('scenario');
