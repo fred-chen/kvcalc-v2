@@ -3121,3 +3121,20 @@ test('分层叠加收益表：主行改为请求吞吐率reqs/s，加载更多KV
     prev=rate;
   }
 });
+
+test('页面刷新自动执行推荐：默认参数不再固定6台，自动推荐8台', async () => {
+  const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('setTimeout(() => { Promise.resolve(recommendG4N()).catch(() => {}); }, 0)'), 'init中自动触发一次推荐');
+  assert.ok(page.includes('刷新页面后按当前默认参数执行一次推荐'), '注释说明刷新推荐');
+  h.cfg({gpu:'s2000',gpuPerNode:4});
+  h.document.getElementById('scenario').value='coding';
+  api.syncScenario();
+  const cfg=api.readCfg();
+  assert.equal(cfg.g4N,6,'初始输入框仍先填6，推荐异步覆盖');
+  await api.recommendG4N();
+  const rec=Number(h.document.getElementById('g4N').value);
+  assert.notEqual(rec,6,'默认参数下不固定为6');
+  assert.equal(rec,8,'默认参数自动推荐8台');
+  const note=h.document.getElementById('g4NRecNote').textContent;
+  assert.ok(note.includes('容量需 8 台') && note.includes('按聚合带宽需 2 台'), '说明区分容量/带宽/读回延迟');
+});
