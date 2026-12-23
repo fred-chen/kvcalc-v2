@@ -2783,7 +2783,12 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   assert.ok(html.includes(`<td class="num">${api.bytes(rawH * r.kvTok)}</td>`), '每请求历史前缀容量展示');
   const capIdx = html.indexOf('按容量需要G3.5台数');
   assert.ok(capIdx >= 0 && html.slice(capIdx, capIdx + 300).includes('>5 台<'), '容量台数5');
+  const ssdIdx = html.indexOf('全闪持久化层');
   const bwIdx = html.indexOf('按带宽需要G3.5台数');
+  assert.ok(capIdx > ssdIdx && bwIdx > ssdIdx, '容量/带宽台数两行应位于下方全闪持久化层');
+  const realityEnd = html.indexOf('全闪持久化层');
+  assert.ok(!html.slice(0, realityEnd).includes('按容量需要G3.5台数'), '现实工作集表不再包含容量台数行');
+  assert.ok(!html.slice(0, realityEnd).includes('按带宽需要G3.5台数'), '现实工作集表不再包含带宽台数行');
   assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('>8 台<'), '带宽台数8');
   const wrIdx = html.indexOf('每请求写入量');
   const wrSeg = html.slice(wrIdx, wrIdx + 300);
