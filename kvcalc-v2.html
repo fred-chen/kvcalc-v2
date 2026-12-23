@@ -289,7 +289,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.14 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.15 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -1276,10 +1276,12 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
   }
   // 全局P95口径：整数B之上按时间混合相邻B，B_eff允许小数
   if(Bsla > 0 && Bsla < hiB){
-    const qRaw = String(c.q === undefined ? c.slaPct : c.slaPct);
     const qNum = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[String(c.slaPct)];
     const hiNext = Math.min(hiB, Bsla + 1);
-    let candB = qNum ? Math.min(hiNext, Math.ceil(qNum * Bsla) / qNum) : hiNext;
+    const jLo = qNum ? Math.ceil(qNum * Bsla) : 0;
+    let candB = qNum ? Math.min(hiNext, jLo / qNum) : hiNext;
+    // 若 q*B恰好是该分位的整数完成序位，B+ε会跳到下一条；仍尝试到下一个分位阈值，不能直接停在整数B
+    if(qNum && candB <= Bsla + 1e-12) candB = Math.min(hiNext, (jLo + 1) / qNum);
     let evC = evalAt(candB);
     if(!evC.slaOk){
       let lo = Bsla, hi = candB;
@@ -2290,10 +2292,11 @@ function computeCore(cfg, noAlt){
           // 全局P95口径：允许在相邻整数批之间按时间比例混合，B_eff可为小数。
           // q分位下，B∈(b,b+1)时第b+1条请求权重为frac/B；只要超阈值请求占比≤1-q仍满足全请求P95。
           if(b > 0 && b < Math.min(slots, 4096)){
-            const qRaw = String(cfg.slaPct);
-            const qNum = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[qRaw];
+            const qNum = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[String(cfg.slaPct)];
             const hiNext = Math.min(slots, b + 1);
-            let candB = qNum ? Math.min(hiNext, Math.ceil(qNum * b) / qNum) : hiNext;
+            const jLo = qNum ? Math.ceil(qNum * b) : 0;
+            let candB = qNum ? Math.min(hiNext, jLo / qNum) : hiNext;
+            if(qNum && candB <= b + 1e-12) candB = Math.min(hiNext, (jLo + 1) / qNum);
             let evC = evalP(candB);
             if(!evC.slaOk){ // 缓存/读回随B变化时保守二分出最大可行小数B
               let lo = b, hi = candB;
@@ -2541,7 +2544,7 @@ function computeCore(cfg, noAlt){
           oscillated: finalMix.p.some(x => x.cache && x.cache.oscillated)
         });
         cacheP = mixCache;
-        let pTsum = 0, p95sum = 0, p99sum = 0, pqsum = 0, pWorstQ = 0;
+        let pTsum = 0, pW = 0, p95max = 0, p99max = 0, pqmax = 0, pWorstQ = 0;
         for(const x of finalMix.p){
           const perf = x.perf || pPerf;
           const serviceMs = cfg.inLen * (1 - (x.eff || 0)) / Math.max(1, perf.prefillTps) * 1000
@@ -2551,13 +2554,15 @@ function computeCore(cfg, noAlt){
           const t95 = ttftQueueMs(serviceMs, x.conc, "95") + perf.prefillFillMs + xferMs;
           const t99 = ttftQueueMs(serviceMs, x.conc, "99") + perf.prefillFillMs + xferMs;
           const tq = ttftQueueMs(serviceMs, x.conc, cfg.slaPct) + perf.prefillFillMs + xferMs;
-          pTsum += w * tm; p95sum += w * t95; p99sum += w * t99; pqsum += w * tq;
+          pTsum += w * tm; pW += w;
+          p95max = Math.max(p95max, t95); p99max = Math.max(p99max, t99); pqmax = Math.max(pqmax, tq);
           pWorstQ = Math.max(pWorstQ, tq);
         }
-        pTtftMean = pTsum / Math.max(1e-9, pReqTotalMix);
-        pTtftP95 = p95sum / Math.max(1e-9, pReqTotalMix);
-        pTtftP99 = p99sum / Math.max(1e-9, pReqTotalMix);
-        pTtftQ = pqsum / Math.max(1e-9, pReqTotalMix);
+        pTtftMean = pTsum / Math.max(1e-9, pW);
+        // 混合P实例之间不取分位加权平均（会低估尾部）；展示最坏实例的P95/P99/Q作为保守上界
+        pTtftP95 = p95max;
+        pTtftP99 = p99max;
+        pTtftQ = pqmax;
         pSlaOk = pAllSla;
         best.rate = finalSt.rate; best.conc = conc; best.tot = tot; best.tput = finalSt.tput;
         best.P = pCapTok; best.D = dCapTok;
@@ -3242,9 +3247,9 @@ function renderRateAlert(r){
     const pSupply = pMix.reduce((s,x) => s + x.n * (x.pReq || 0), 0);
     const dSupply = dMix.reduce((s,x) => s + x.n * (x.dReq || 0), 0);
     const pInst = pMix.reduce((s,x) => s + x.n, 0), dInst = dMix.reduce((s,x) => s + x.n, 0);
-    const pConc = pMix.length ? pMix[0].conc : 0;
     if(pSupply < dSupply - 1e-6){
-      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} reqs/s < D池能力 ${fmt(dSupply,2)} reqs/s；P池 ${pInst} 实例，每实例并发 ${pConc} 条（整数档位），P池TTFT约 ${fmt(r.pd.pTtftQ,0)}ms（目标 ${fmt(r.cfg.ttftTarget,0)}ms），prefill/TP-PP形态与并发步进共同限制`);
+      const pConcText = pMix.length ? pMix.map(x => fmt(x.conc, 2)).join('/') : '—';
+      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} reqs/s < D池能力 ${fmt(dSupply,2)} reqs/s；P池 ${pInst} 实例，每实例平均批次 ${pConcText} 条（小数B为时间混合相邻整数批，实际峰值取ceil），P池TTFT约 ${fmt(r.pd.pTtftQ,0)}ms（目标 ${fmt(r.cfg.ttftTarget,0)}ms），prefill/TP-PP形态与混合批次共同限制`);
     } else if(dSupply < pSupply - 1e-6){
       factors.push(`D侧decode受限：D池能力 ${fmt(dSupply,2)} reqs/s < P供给 ${fmt(pSupply,2)} reqs/s；每流 decode ${fmt(r.pd.dPerf && r.pd.dPerf.decodePerStream || 0,1)} tok/s × ${dInst} 个D实例 ÷ outLen ${fmt(r.cfg.outLen,0)}，受decode目标 ${fmt(r.cfg.tpsTarget,0)} tok/s限制`);
     } else {

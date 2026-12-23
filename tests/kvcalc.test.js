@@ -3008,3 +3008,34 @@ test('全局P95混合批次：TTFT6000下7台G4达到理论全命中吞吐且B�
   assert.equal(api.ttftQueueMs(1000, 7.3684, '95'), 7000);
   assert.equal(api.ttftQueueMs(1000, 7.5, '95'), 8000);
 });
+
+test('ttftQueueMs小数混合分布：全分位表驱动与整数退化', () => {
+  // 独立按权重CDF核对 P50/P75/P95/P99/mean（B=7.5：低批权重0.5，高批1/1.5；每请求低批0.5/B，高批0.5/B）
+  assert.equal(api.ttftQueueMs(1000, 7, '50'), 4000);
+  assert.equal(api.ttftQueueMs(1000, 7, '95'), 7000);
+  assert.equal(api.ttftQueueMs(1000, 7, '99'), 7000);
+  assert.equal(api.ttftQueueMs(1000, 7, 'mean'), 4000);
+  assert.equal(api.ttftQueueMs(1000, 7.5, '50'), 4000);
+  assert.equal(api.ttftQueueMs(1000, 7.5, '75'), 6000);
+  assert.equal(api.ttftQueueMs(1000, 7.5, '95'), 8000);
+  assert.equal(api.ttftQueueMs(1000, 7.5, '99'), 8000);
+  assert.ok(Math.abs(api.ttftQueueMs(1000, 7.5, 'mean') - 1000 * (3.5 * 4 + 4 * 4.5) / 7.5) < 1e-6);
+  assert.equal(api.ttftQueueMs(1000, 7.3684, '95'), 7000);
+  // 各分位求解路径均允许小数B（或受slots/解码约束的整数上限），且均满足SLA
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  for(const q of ['50','75','95','99','mean']){
+    h.cfg({...base, slaPct:q});
+    const r=h.compute({...base, slaPct:q});
+    assert.ok(!r.error && r.pd && r.pd.pSlaOk, `q=${q} SLA应达标`);
+    assert.ok(r.pd.pConc >= 1 && r.pd.pConc <= r.pd.pSlots + 1e-9, `q=${q} B不超过槽位`);
+    if(q === '75' || q === '95' || q === '99') assert.notEqual(r.pd.pConc, Math.round(r.pd.pConc), `q=${q} 应为小数B而非固定整数`);
+    assert.ok(r.pd.pTtftQ <= 6000 + 1e-6, `q=${q} P Q≤6000`);
+  }
+});
