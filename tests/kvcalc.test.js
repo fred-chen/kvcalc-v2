@@ -2992,14 +2992,14 @@ test('未达理论最大吞吐率时输出区给出差距与限制因素，满�
   assert.ok(!h.document.getElementById('out').innerHTML.includes('>未达理论最大吞吐率</div>'), '达到理论最大吞吐率时不提示');
 });
 
-test('全局P95混合批次：TTFT6000下7台G4达到理论全命中吞吐且B可为小数', () => {
+test('全局P95混合批次：TTFT6000下10台G4（80%带宽折算）达到理论全命中吞吐且B可为小数', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
   const r=api.computeAuto(api.readCfg());
@@ -3036,7 +3036,7 @@ test('ttftQueueMs小数混合分布：全分位表驱动与整数退化', () => 
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   for(const q of ['50','75','95','99','mean']){
     h.cfg({...base, slaPct:q});
@@ -3070,23 +3070,27 @@ test('推荐按钮进度条：计算期间显示、完成后隐藏并恢复按�
   assert.ok(h.document.getElementById('g4ProgressText').textContent.includes('推荐完成'), '完成文字');
 });
 
-test('吞吐已达理论最大但平均并发低于全命中理论均值时给出中性口径说明且不告警', () => {
+;
+
+
+test('G3.5全闪设备带宽按80%有效折算：带宽台数与缓存带宽均用有效值', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:10, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
-  const r=api.computeAuto(api.readCfg()); const rate=r.pd.best.rate, q=r.pd.best.conc;
+  const cfg=api.readCfg(); const r=api.computeAuto(cfg); const sizing=api.g4SizingInfo(r,cfg);
+  assert.equal(api.CAL.g4BwEff, 0.8, '有效带宽折算系数80%');
+  assert.equal(sizing.bwEffDeviceBw, 192, '240GB/s物理带宽→192GB/s有效带宽');
+  assert.equal(sizing.bwNeed, Math.ceil(sizing.bwAggregate / 192), '带宽台数按有效单设备带宽计算');
+  const g4=r.kv.cache.layers.find(l=>/G3\.5/.test(l.name));
+  assert.ok(g4 && g4.readBw <= 240 * 0.8 * 1e9 * 1e-9 * 1e9, 'G4有效读带宽不超过物理240×80%');
   const html=h.document.getElementById('out').innerHTML;
-  assert.ok(rate >= r.peakModel.fullHitRate - 1e-3*r.peakModel.fullHitRate, '吞吐已达标');
-  assert.ok(q < r.peakModel.fullHitConc - 1e-3*r.peakModel.fullHitConc, '平均并发低于理论均值');
-  assert.ok(!html.includes('>未达理论最大吞吐率</div>'), '不应触发吞吐未达标告警');
-  assert.ok(html.includes('平均并发口径说明：'), '显示中性口径说明');
-  assert.ok(html.includes(`当前平均并发 ${api.fmt(q,1)} 条`) && html.includes(`全命中理论平均 ${api.fmt(r.peakModel.fullHitConc,1)} 条`), '说明含实际与理论并发');
-  assert.ok(html.includes('吞吐相同而并发更低，表示在途/排队更少，不是吞吐未达标'), '解释同吞吐下并发更低不是性能缺口');
-  assert.ok(html.includes(`当前平均请求停留时间更短（${api.fmt(q/rate,2)}s vs 理论 ${api.fmt(r.peakModel.fullHitConc/r.peakModel.fullHitRate,2)}s）`), '给出平均停留对比');
+  assert.ok(html.includes('单设备有效带宽 192 GB/s（输入 240×80%）'), '带宽行显示有效带宽及折算');
+  const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('g4BwEff: 0.8'), '模型常量记录80%效率');
 });

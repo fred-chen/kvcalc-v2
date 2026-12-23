@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.19 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.21 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -431,7 +431,7 @@
           <div class="kv-group">
             <div class="kv-subhead">G3.5 持久化存储设备</div>
             <div class="kv-field-row"><label title="持久化 KV 存储（统一 G3.5）单设备容量">单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="65536"></div>
-            <div class="kv-field-row"><label title="持久化 KV 存储（统一 G3.5）单设备带宽">单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
+            <div class="kv-field-row"><label title="持久化 KV 存储（统一 G3.5）单设备物理带宽；计算按80%折算为有效带宽">单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="10000"></div>
             <div class="kv-field-row"><label>设备台数</label><div class="g4n-ctl"><input type="number" id="g4N" value="6" min="0" max="1000"><button class="btn-mini" id="recoG4N" type="button" title="按当前参数计算达到全命中理论服务率所需的最少台数">推荐</button></div></div>
           </div>
           <div id="g4NRecNote"></div>
@@ -694,6 +694,7 @@ const CAL = {
   mambaSlotsPerReq: 5,         // 混合线性注意力：每个运行请求需覆盖 5 个 mamba 状态槽（每 rank）
   kTP: 0.035,           // TP 通信效率（以 NVLink 900GB/s 为基准）
   nvRef: 900,
+  g4BwEff: 0.8, // G3.5全闪设备物理带宽→模型有效带宽的持续效率（输入带宽按80%折算）
   latencyNV: 6,         // 节点内每层两次 all-reduce 延迟 µs
   latencyRDMA: 25,      // 跨节点（同一 NV 域仍按 RDMA 级）µs
   handoffRDMA: 0.30,    // 跨节点 PP 交接 ms/级
@@ -1087,7 +1088,7 @@ function makeKVTiers(cfg, nInst, kvPerReq, readers){
   const rdmaInput = cfg.rdmaBW != null ? cfg.rdmaBW : 320;
   const rdmaBw = Math.max(0, rdmaInput) * CAL.rdmaEff;
   const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
-  const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
+  const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240) * CAL.g4BwEff;
   const g4Total = cfg.g4CapTB > 0 && cfg.g4N > 0 ? cfg.g4CapTB * 1000 * cfg.g4N : 0;
   const pcieBw = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
   const ddrBw = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
@@ -1871,7 +1872,7 @@ function evalPMixedCache(cfg, m, pMix, kvPerReq, kvTok, wBytes, attnW, expertW, 
   const pcie = Math.max(0, cfg.pcieBW != null ? cfg.pcieBW : 120);
   const ddr = Math.max(0, cfg.ddrBW != null ? cfg.ddrBW : 960);
   const rdmaInput = Math.max(0, cfg.rdmaBW != null ? cfg.rdmaBW : 320);
-  const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
+  const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240) * CAL.g4BwEff;
   const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
   const g2NodeBw = Math.min(ddr, pcie * gpuPerNode);
   const g2On = cfg.g2On && cfg.g2GB > 0 && g2NodeBw > 0 && pcie > 0;
@@ -2784,7 +2785,7 @@ function computeCore(cfg, noAlt){
     const coverage = cache ? cache.coverage || 0 : 0;
     // 现实写入口径：每请求新增提示词+decode输出都写入；未命中历史前缀重算KV也写入。
     // 持久化开启时按write-through主副本承接生成写入，SSD寿命按该写入量计算（忙闲加权折算日写入）。
-    const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240);
+    const g4DeviceBw = Math.max(0, cfg.g4Bw != null ? cfg.g4Bw : 240) * CAL.g4BwEff;
     const nodeStoreBw = Math.max(0, cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80);
     const g4OnlyGB = (cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && g4DeviceBw > 0 && nodeStoreBw > 0) ? cfg.g4CapTB * 1000 * cfg.g4N : 0;
     const hHistEff = cache ? (cache.coverage || 0) : 0;
@@ -3299,24 +3300,6 @@ function renderRateAlert(r){
   </div>`;
 }
 
-/* 吞吐已达标但平均并发低于全命中理论均值时的中性口径说明（不是吞吐告警） */
-function renderConcurrencyNote(r){
-  if(!r || r.error || !r.peakModel) return "";
-  const fullRate = r.peakModel.fullHitRate, fullQ = r.peakModel.fullHitConc;
-  if(!(Number.isFinite(fullRate) && fullRate > 0 && Number.isFinite(fullQ) && fullQ > 0)) return "";
-  const rate = clusterReqRate(r), q = modeConc(r);
-  if(!(rate > 0 && q > 0)) return "";
-  if(rate < fullRate * (1 - 1e-3)) return "";
-  const gapQ = fullQ - q;
-  if(!(gapQ > 1e-3 * fullQ)) return "";
-  const gapPct = gapQ / fullQ * 100;
-  const w = q / rate, wFull = fullQ / fullRate;
-  return `<div class="note" style="padding:8px 0 2px;color:#5b6678">
-    <b>平均并发口径说明：</b>请求吞吐率已达到全命中理论最大值 ${fmt(rate,2)} reqs/s；当前平均并发 ${fmt(q,1)} 条低于全命中理论平均 ${fmt(fullQ,1)} 条（差 ${fmt(gapQ,1)} 条，约 ${fmt(gapPct,1)}%），但当前平均请求停留时间更短（${fmt(w,2)}s vs 理论 ${fmt(wFull,2)}s）。<br>
-    平均并发 = 请求吞吐率 × 平均停留时间；吞吐相同而并发更低，表示在途/排队更少，不是吞吐未达标，因此不触发“未达理论最大吞吐率”告警。天花板均值按全命中理想状态计算，不要求实际平均并发必须相等。
-  </div>`;
-}
-
 /* 部署方案卡 */
 function renderDeploy(r){
   const {cfg, g, shape, perf, usePD} = r;
@@ -3344,7 +3327,7 @@ function renderDeploy(r){
         <div class="s">${B_LABEL[cfg.kq]} · 单请求 ${bytes(r.kvPerReq)}</div></div>
     </div>
     ${cfg.pd ? `<div class="note" style="color:var(--warn);font-weight:600;padding-top:2px">已勾选 PD 分离，但当前 GPU 数/显存下 P、D 无法同时装下，已自动回退到一体化方案。</div>` : ""}
-    <div class="alerts">${renderAlerts(r)}${renderRateAlert(r)}${renderKvAlerts(r)}${renderConcurrencyNote(r)}</div>
+    <div class="alerts">${renderAlerts(r)}${renderRateAlert(r)}${renderKvAlerts(r)}</div>
     <details class="fold flat"${allFoldOpen ? " open" : ""}><summary><span class="ft">部署规格与单实例指标</span><span class="chev">▾</span></summary><div class="fbody"><div class="two-col">
       <div class="mini"><h4>实例规格</h4>
         <div class="kv"><span>并行切分</span><b>${shapeLabel(shape)}（${(cfg.tpForce || cfg.ppForce) ? "手动指定" : "自动推荐"}）</b></div>
@@ -3390,7 +3373,7 @@ function renderDeploy(r){
         <div class="v">${bytes(r.kvTok)}</div>
         <div class="s">${B_LABEL[cfg.kq]} · 单请求 ${bytes(r.kvPerReq)}</div></div>
     </div>
-    <div class="alerts">${renderAlerts(r)}${renderRateAlert(r)}${renderKvAlerts(r)}${renderConcurrencyNote(r)}</div>
+    <div class="alerts">${renderAlerts(r)}${renderRateAlert(r)}${renderKvAlerts(r)}</div>
     <details class="fold flat"${allFoldOpen ? " open" : ""}><summary><span class="ft">部署规格与单实例指标</span><span class="chev">▾</span></summary><div class="fbody"><div class="two-col">
       <div class="mini"><h4>P 实例（prefill 节点）</h4>
         <div class="kv"><span>主形态</span><b>${shapeLabel(pShape)}</b></div>
@@ -4130,7 +4113,7 @@ function renderLayerCompare(r, cfg){
 
 /* G3.5 sizing decomposition: capacity-only device count and bandwidth/latency-driven count */
 function g4SizingInfo(r, cfg){
-  const info = {capNeed:null, bwNeed:null, bwReqPerP:null, bwAggregate:null, capNote:"", bwNote:""};
+  const info = {capNeed:null, bwNeed:null, bwReqPerP:null, bwAggregate:null, bwEffDeviceBw:null, capNote:"", bwNote:""};
   const enabled = !!(cfg.kvOn && cfg.g4On && cfg.g4CapTB > 0 && cfg.g4N > 0 && cfg.g4Bw > 0);
   const cfull = r.peakModel ? r.peakModel.CfullCluster : 0;
   if(enabled && cfull > 0) info.capNeed = Math.ceil(cfull / Math.max(1, cfg.g4CapTB * 1000 * 1e9));
@@ -4161,7 +4144,11 @@ function g4SizingInfo(r, cfg){
   info.bwReqBytes = reqBytes; info.bwTargetRate = targetRate;
   const nodeCap = Math.max(1, (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80) * Math.max(1, cfg.nodes || 1));
   if(agg > nodeCap){ info.bwNote = "节点存储总带宽不足以支撑"; info.bwNeed = null; }
-  else info.bwNeed = Math.ceil(agg / Math.max(1, cfg.g4Bw || 240));
+  else {
+    const g4EffBw = Math.max(1, cfg.g4Bw || 240) * CAL.g4BwEff;
+    info.bwEffDeviceBw = g4EffBw;
+    info.bwNeed = Math.ceil(agg / g4EffBw);
+  }
   return info;
 }
 
@@ -4243,7 +4230,7 @@ function renderKV(r, cfg){
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
         <tr><td>SSD 额定写入量</td><td class="num">${fmt(ssd.g4GB, 0)} GB</td><td class="num">—</td></tr>
         <tr><td>按容量需要G3.5台数</td><td class="num">${sizing.capNeed != null ? `${fmt(sizing.capNeed, 0)} 台` : '—'}</td><td>${sizing.capNeed != null ? `ceil(C_full ÷ (单设备容量 ${fmt(cfg.g4CapTB,0)} TB × 1000 GB))；当前配置 ${cfg.g4N} 台` : (sizing.capNote || '未启用G3.5')}</td></tr>
-        <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每请求G3.5读回约${bytes(sizing.bwReqBytes || 0)} × 目标请求率 ${fmt(sizing.bwTargetRate || 0, 2)} reqs/s ⇒ 每P实例≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备带宽 ${fmt(cfg.g4Bw,0)} GB/s；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
+        <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每请求G3.5读回约${bytes(sizing.bwReqBytes || 0)} × 目标请求率 ${fmt(sizing.bwTargetRate || 0, 2)} reqs/s ⇒ 每P实例≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备有效带宽 ${fmt(sizing.bwEffDeviceBw || cfg.g4Bw*CAL.g4BwEff, 1)} GB/s（输入 ${fmt(cfg.g4Bw,0)}×80%）；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
       </tbody>
     </table>` : ""}
     <div class="help-body" id="kvOutputHelp" hidden>
@@ -4352,7 +4339,7 @@ async function recommendG4N(){
     if(!ref || ref.error || !ref.peakModel){ hideProgress(); return; }
     const targetRate = ref.peakModel.fullHitRate;
     if(targetRate == null){ hideProgress(); return; }
-    const g4Bw = Math.max(1, cfg.g4Bw || 0);
+    const g4Bw = Math.max(1, (cfg.g4Bw || 0) * CAL.g4BwEff);
     const nodeStoreBw = cfg.nodeStoreBw != null && cfg.nodeStoreBw > 0 ? cfg.nodeStoreBw : 80;
     const bwSat = Math.ceil(nodeStoreBw * cfg.nodes / g4Bw);
     const cfullBytes = ref.peakModel.CfullCluster || 0;
