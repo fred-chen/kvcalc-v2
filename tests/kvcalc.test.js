@@ -2759,4 +2759,13 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   const wrSeg = html.slice(wrIdx, wrIdx + 300);
   assert.ok(wrSeg.includes(api.bytes(r.kv.writeBytesPerReq)), '每请求写入量转容量');
   assert.ok(wrSeg.includes(`${api.fmt(r.kv.writeTok,1)} tok / 请求`), '保留token换算说明');
+  // fresh比例改变时，按容量恒5台；按带宽会随P形态切换（8/3/9台）而非单调
+  for(const [pct, bwExpect] of [[15,3],[25,9]]){
+    h.cfg({...base, freshSessionPct:pct, g4N:5});
+    const c2 = api.readCfg();
+    const r2 = api.computeAuto(c2);
+    const s2 = api.g4SizingInfo(r2,c2);
+    assert.equal(s2.capNeed, 5, `fresh${pct}% 按容量仍为5台`);
+    assert.equal(s2.bwNeed, bwExpect, `fresh${pct}% 按带宽需${bwExpect}台（P形态切换）`);
+  }
 });
