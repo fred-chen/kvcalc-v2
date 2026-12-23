@@ -2981,7 +2981,7 @@ test('未达理论最大吞吐率时输出区给出差距与限制因素，满�
   assert.ok(html.includes('KV读回：G3.5') || html.includes('G3.5持久化存储'), '指出KV读回');
   // 默认5台达到全命中吞吐时不应出现该提示
   h.cfg({...base, ttftTarget:7740, g4N:5}); api.render();
-  assert.ok(!h.document.getElementById('out').innerHTML.includes('未达理论最大吞吐率'), '达到理论最大吞吐率时不提示');
+  assert.ok(!h.document.getElementById('out').innerHTML.includes('>未达理论最大吞吐率</div>'), '达到理论最大吞吐率时不提示');
 });
 
 test('全局P95混合批次：TTFT6000下7台G4达到理论全命中吞吐且B可为小数', () => {
@@ -3002,7 +3002,7 @@ test('全局P95混合批次：TTFT6000下7台G4达到理论全命中吞吐且B�
   assert.ok(r.pd.best.rate >= r.peakModel.fullHitRate - 1e-3 * Math.max(1,r.peakModel.fullHitRate), '7台达到理论最大请求吞吐率');
   assert.ok(Math.abs(r.pd.best.conc / (r.pd.best.rate * 1)) > 0 && r.pd.best.conc % 1 !== 0, '平均并发可为小数');
   const html=h.document.getElementById('out').innerHTML;
-  assert.ok(!html.includes('未达理论最大吞吐率'), '达到理论最大吞吐率时不告警');
+  assert.ok(!html.includes('>未达理论最大吞吐率</div>'), '达到理论最大吞吐率时不告警');
   // ttftQueue混合分位：整数7的P95取第7条；7.368约等于阈值仍取7；7.5超过5%请求落第8条，取8
   assert.equal(api.ttftQueueMs(1000, 7, '95'), 7000);
   assert.equal(api.ttftQueueMs(1000, 7.3684, '95'), 7000);
@@ -3060,4 +3060,25 @@ test('推荐按钮进度条：计算期间显示、完成后隐藏并恢复按�
   assert.equal(h.document.getElementById('g4Progress').hidden, true, '完成后隐藏进度条');
   assert.equal(h.document.getElementById('recoG4N').disabled, false, '完成后恢复按钮');
   assert.ok(h.document.getElementById('g4ProgressText').textContent.includes('推荐完成'), '完成文字');
+});
+
+test('吞吐已达理论最大但平均并发低于全命中理论均值时给出中性口径说明且不告警', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
+  const r=api.computeAuto(api.readCfg()); const rate=r.pd.best.rate, q=r.pd.best.conc;
+  const html=h.document.getElementById('out').innerHTML;
+  assert.ok(rate >= r.peakModel.fullHitRate - 1e-3*r.peakModel.fullHitRate, '吞吐已达标');
+  assert.ok(q < r.peakModel.fullHitConc - 1e-3*r.peakModel.fullHitConc, '平均并发低于理论均值');
+  assert.ok(!html.includes('>未达理论最大吞吐率</div>'), '不应触发吞吐未达标告警');
+  assert.ok(html.includes('平均并发口径说明：'), '显示中性口径说明');
+  assert.ok(html.includes(`当前平均并发 ${api.fmt(q,1)} 条`) && html.includes(`全命中理论平均 ${api.fmt(r.peakModel.fullHitConc,1)} 条`), '说明含实际与理论并发');
+  assert.ok(html.includes('吞吐相同而并发更低，表示在途/排队更少，不是吞吐未达标'), '解释同吞吐下并发更低不是性能缺口');
+  assert.ok(html.includes(`当前平均请求停留时间更短（${api.fmt(q/rate,2)}s vs 理论 ${api.fmt(r.peakModel.fullHitConc/r.peakModel.fullHitRate,2)}s）`), '给出平均停留对比');
 });
