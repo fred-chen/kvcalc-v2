@@ -2951,3 +2951,28 @@ test('默认SLA口径正确；TTFT单位ms，5秒=5000ms时GLM5.3可达标', () 
   assert.ok(r5.sla.ttftVal <= 5000 && r5.sla.tpsVal >= 80, '5000ms目标下实际TTFT/decode满足');
   assert.ok(r5.usePD, '默认PD推荐仍可行');
 });
+
+test('未达理论最大吞吐率时输出区给出差距与限制因素，满吞吐不提示', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
+  const html=h.document.getElementById('out').innerHTML;
+  const r=api.computeAuto(api.readCfg()); const rate=r.usePD?r.pd.best.rate:(r.nopd?.tInst*r.nopd?.nInst/Math.max(1,r.cfg.inLen+r.cfg.outLen)||0);
+  const full=r.peakModel.fullHitRate; const gap=full-rate;
+  assert.ok(gap>1e-4*full, '当前配置确实未达理论最大吞吐率');
+  assert.ok(html.includes('>未达理论最大吞吐率</div>'), '显示未达到理论最大吞吐率');
+  assert.ok(html.includes(`当前请求吞吐率 ${api.fmt(rate,2)} req/s`) && html.includes(`全命中理论最大 ${api.fmt(full,2)} req/s`), '显示当前与理论值');
+  assert.ok(html.includes(`缺口 ${api.fmt(gap,2)} req/s`), '显示缺口req/s');
+  assert.ok(html.includes('限制因素：') && html.includes('P侧受限'), '指出P侧受限');
+  assert.ok(html.includes('KV读回：G3.5') || html.includes('G3.5持久化存储'), '指出KV读回');
+  assert.ok(html.includes(`约 ${api.fmt(gap*60,2)} reqs/m`), '缺口每分钟值');
+  // 默认5台达到全命中吞吐时不应出现该提示
+  h.cfg({...base, ttftTarget:7740, g4N:5}); api.render();
+  assert.ok(!h.document.getElementById('out').innerHTML.includes('未达理论最大吞吐率'), '达到理论最大吞吐率时不提示');
+});
