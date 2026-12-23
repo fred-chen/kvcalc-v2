@@ -242,7 +242,7 @@ test('PD 分离：由 Little\'s law 给出在途用户，P/D 形态合法', () =
   assert.equal(pd.best.gpusUsed + pd.best.gpusIdle, 1024);
 });
 
-test('自动模式：默认PD优先；PD可部署时即便SLA未达也保留PD，仅PD装不下才回退', () => {
+test('自动模式：SLA达标优先；PD与split都达标时优先PD，PD不达而split达时选split', () => {
   // 页面默认工况：H200 / GLM-5.3 / BF16，PD 并发更高
   let r = h.compute({ gpu: 'h200', wq: 'bf16', kq: 'fp8',
                       ttftTarget: 1680, nvBW: 900, pdMode: 'auto' });
@@ -260,16 +260,19 @@ test('自动模式：默认PD优先；PD可部署时即便SLA未达也保留PD�
   assert.equal(r.auto.pick, 'pd');
   assert.ok(r.usePD);
 
-  // 数学短提示 + H200：PD 未达 TTFT SLA，但按“默认PD优先”仍保留PD并告警
+  // 数学短提示 + H200：PD未达TTFT SLA，但split达标 → 自动选split，不保留不达标的PD
   r = h.compute({ gpu: 'h200', model: 'glm53', scenario: 'math',
                   nodes: 8, gpuPerNode: 8, nodesPerDomain: 32, nvBW: 900,
                   histLen: 40, newLen: 360, outLen: 4000,
                   ttftTarget: 16, tpsTarget: 80, pdMode: 'auto' });
   assert.ok(!r.error);
-  assert.ok(r.usePD, 'PD可部署时默认保留PD，即使TTFT不达标');
-  assert.equal(r.auto.pick, 'pd');
+  assert.equal(r.auto.pdFeasible, true);
   assert.equal(r.auto.pdSlaOk, false);
-  assert.ok(r.auto.pdConc > r.auto.splitConc);
+  assert.equal(r.auto.splitSlaOk, true);
+  assert.equal(r.auto.pick, 'split', 'PD不达SLA且split达标时应选split');
+  assert.ok(!r.usePD, '自动模式返回SLA达标的不分离形态');
+  assert.ok(r.sla.ttftOk && r.sla.tpsOk, '推荐形态实际满足TTFT与decode SLA');
+  assert.ok(r.auto.pdConc > r.auto.splitConc, '原PD并发更高但不达SLA，不采用');
 });
 
 test('部署形态可手动固定，自动模式不会覆盖手动选择', () => {
@@ -1530,12 +1533,21 @@ test('添油算法：HBM缓存容量增加可提高批内命中，下层按容�
   assert.ok(g25Layer && g25Layer.cover > 0, 'G2.5层按容量份额承担命中');
 });
 
-test('默认PD优先：PD可部署时即使SLA未达也保留PD；仅PD装不下才回退split', () => {
+test('自动模式SLA达标优先：PD不达标但split达标时选split；仅PD装不下才回退split', () => {
   const mathAuto = h.compute({ gpu:'h200', model:'glm53', scenario:'math',
     nodes:8, gpuPerNode:8, nodesPerDomain:32, nvBW:900, histLen:40, newLen:360,
     outLen:4000, ttftTarget:16, tpsTarget:80, pdMode:'auto' });
-  assert.ok(mathAuto.usePD && mathAuto.auto.pick === 'pd' && !mathAuto.auto.pdSlaOk,
-    'PD可部署但SLA不达标时仍推荐PD并告警');
+  assert.ok(!mathAuto.error && !mathAuto.usePD && mathAuto.auto.pick === 'split'
+    && !mathAuto.auto.pdSlaOk && mathAuto.auto.splitSlaOk,
+    'PD可部署但SLA不达标、split达标时应选split');
+  assert.ok(mathAuto.sla.ttftOk && mathAuto.sla.tpsOk, '数学推理默认场景应推荐SLA达标的形态');
+
+  // 页面默认S2000工况下的数学推理同样应命中SLA达标的split
+  const mathS2000 = h.compute({ gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32,
+    nvBW:900, model:'glm53', wq:'fp8', kq:'fp8', scenario:'math',
+    histLen:40, newLen:360, outLen:4000, ttftTarget:16, tpsTarget:80, pdMode:'auto' });
+  assert.ok(!mathS2000.error && !mathS2000.usePD && mathS2000.auto.pick === 'split');
+  assert.ok(mathS2000.sla.ttftOk && mathS2000.sla.tpsOk, 'S2000数学推理推荐形态应SLA达标');
 
   const tiny = h.compute({ gpu:'h200', gpuPerNode:8, nodes:1, nodesPerDomain:1,
     model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding', ttftTarget:2240,tpsTarget:80,
