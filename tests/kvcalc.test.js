@@ -1685,7 +1685,8 @@ test('理论能力三视角默认展开，取消单独请求吞吐率卡；地�
   assert.ok(html.includes('data-help="theoryHelp"'));
   assert.ok(/<details class="fold" open>\s*<summary><span class="ft">理论能力三视角/.test(html), '理论能力三视角默认展开');
   assert.ok(!html.includes('<div class="cap">请求吞吐率</div>'), '取消独立的请求吞吐率小卡片');
-  assert.ok(html.includes('reqs/s'), '天花板卡内请求吞吐率单位为reqs/s');
+  assert.ok(html.includes('reqs/s'), '天花板卡主值单位为reqs/s');
+  assert.ok(html.includes('<span class="u">reqs/s</span>'), '天花板最大数字显示reqs/s');
   assert.ok(!html.includes('reqs/m'), '不再显示每分钟吞吐');
   assert.ok((html.match(/<div class="cap">全部重算理论地板<\/div>/g)||[]).length===1);
 });;
@@ -2787,6 +2788,8 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   assert.ok(html.includes(`<td class="num">${api.bytes(r.kvTok)} / token</td>`), '每token KV容量展示');
   const rawH = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : r.cfg.histLen;
   assert.ok(html.includes('每请求历史前缀KV容量'));
+  const distIdx = html.indexOf('KV命中分布');
+  assert.ok(distIdx >= 0 && html.slice(distIdx, distIdx + 240).includes('<td class="num">统一分布</td>'), 'KV命中分布文本值与其他数值统一右对齐');
   assert.ok(html.includes(`<td class="num">${api.bytes(rawH * r.kvTok)}</td>`), '每请求历史前缀容量展示');
   const capIdx = html.indexOf('按容量需要G3.5台数');
   assert.ok(capIdx >= 0 && html.slice(capIdx, capIdx + 300).includes('>5 台<'), '容量台数5');
@@ -2832,7 +2835,7 @@ test('KV存储输入区统一分组：设备参数与计算节点带宽不混排
   assert.ok(nodeSeg.includes('id="nodeStoreBw"'), '节点带宽单独成组');
 });
 
-test('KPI简化：并发请求置首并合入吞吐reqs/s，取消独立请求吞吐率卡', () => {
+test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明；无独立并发卡', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2845,14 +2848,14 @@ test('KPI简化：并发请求置首并合入吞吐reqs/s，取消独立请求�
   h.document.getElementById('slaPct').value='95';
   api.render();
   let html = h.document.getElementById('out').innerHTML;
-  assert.ok(html.includes('<div class="k">并发请求</div>'), '主卡标题改为并发请求');
-  assert.ok(html.indexOf('<div class="k">并发请求</div>') < html.indexOf('<div class="k">总吞吐量</div>'), '并发请求卡在最前');
-  assert.ok(!html.includes('class="kpi"><div class="k">请求吞吐率</div>'), '取消独立请求吞吐率KPI卡');
+  assert.ok(html.includes('<div class="k">请求吞吐率</div>'), '首卡标题请求吞吐率');
+  assert.ok(html.indexOf('<div class="k">请求吞吐率</div>') < html.indexOf('<div class="k">总吞吐量</div>'), '请求吞吐率卡在最前');
+  assert.ok(!html.includes('class="kpi"><div class="k">并发请求</div>'), '不再以平均并发为主卡');
   let r=h.compute(base);
-  assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.conc,1)}<span class="u">条</span></div>`), '并发请求显示平均并发一位小数');
-  assert.ok(html.includes(`吞吐 ${api.fmt(r.pd.best.rate,2)} reqs/s`), '吞吐合并在并发请求说明文字');
+  assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.rate,2)}<span class="u">reqs/s</span></div>`), '主值=实际请求吞吐率reqs/s');
+  assert.ok(html.includes(`平均并发 ${api.fmt(r.pd.best.conc,1)} 条`), '说明文字中保留平均并发');
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(page.includes('.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}'), 'KPI网格恢复5列');
+  assert.ok(page.includes('.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}'), 'KPI网格5列');
   assert.ok(!page.includes('reqs/m'), '页面不再使用reqs/m');
 
   h.cfg({...base, pdMode:'split'});
@@ -2861,10 +2864,10 @@ test('KPI简化：并发请求置首并合入吞吐reqs/s，取消独立请求�
   html = h.document.getElementById('out').innerHTML;
   r=h.compute({...base, pdMode:'split'});
   const splitRate = r.nopd.nInst * r.nopd.tInst / Math.max(1,r.cfg.inLen+r.cfg.outLen);
-  assert.ok(html.includes('<div class="k">并发请求</div>'), '不分离也使用并发请求卡');
-  assert.ok(html.includes(`吞吐 ${api.fmt(splitRate,2)} reqs/s`), '不分离吞吐合并在并发请求说明');
-  assert.ok(!html.includes('class="kpi"><div class="k">请求吞吐率</div>'));
-});;
+  assert.ok(html.includes('<div class="k">请求吞吐率</div>'), '不分离首卡请求吞吐率');
+  assert.ok(html.includes(`<div class="v">${api.fmt(splitRate,2)}<span class="u">reqs/s</span></div>`), '不分离主值=请求吞吐率reqs/s');
+  assert.ok(html.includes(`平均并发 ${api.fmt(r.nopd.concurrency,1)} 条`), '不分离说明中保留平均并发');
+});;;
 
 test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单流decode', () => {
   const S = api.SCENARIOS.coding;
