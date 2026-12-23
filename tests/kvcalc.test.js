@@ -2854,3 +2854,31 @@ test('KPI增加请求吞吐率卡：位于并发数之前，请求吞吐率=服�
   assert.ok(html.includes('class="kpi"><div class="k">请求吞吐率</div>'), '不分离模式有请求吞吐率卡');
   assert.ok(html.includes(`<div class="v">${api.fmt(splitRate*60,0)}<span class="u">req/min</span></div>`), '请求吞吐率数值=不分离实际服务率×60');
 });
+
+test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单流decode', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen38', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  h.document.getElementById('slaPct').value='95';
+  const cfg=api.readCfg(); const r=api.computeAuto(cfg);
+  assert.ok(!r.auto.pdSlaOk && !r.auto.splitSlaOk, '默认SLA确实未达');
+  assert.equal(r.allD.valid, false, '无纯D形态达到decode SLA');
+  assert.ok(r.allD.bestDecodePerStream > 70 && r.allD.bestDecodePerStream < 80,
+    '纯D最高单流decode约74.4 tok/s，仍低于80');
+  assert.equal(r.allD.bestDecodeShape.TP, 16);
+  assert.equal(r.allD.bestDecodeShape.PP, 4);
+  assert.ok(r.sla.tpsVal < 80, '默认PD decode未达80');
+  api.render();
+  const html=h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('D-only 最高单流 decode'), '理论三视角第三卡改为最高单流decode');
+  assert.ok(html.includes(`<div class="num">${api.fmt(r.allD.bestDecodePerStream,1)}<span class="u">tok/s</span></div>`), '显示最高可达值');
+  assert.ok(html.includes('目标 80 tok/s') && html.includes('缺口'), '显示目标与缺口');
+  assert.ok(html.includes('全部重算理论地板') && html.includes('当前场景全命中理论天花板'), '另外两视角仍显示');
+  assert.ok(!html.includes('D-only理论天花板暂无可用值'), '不再显示暂无可用值');
+});
