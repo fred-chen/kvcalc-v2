@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.18 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.19 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -4149,37 +4149,17 @@ function g4SizingInfo(r, cfg){
     info.bwNote = r.usePD ? "混合P形态未单独估算" : "缺形态数据"; return info;
   }
   const targetRate = r.peakModel.fullHitRate;
-  const targetTokPerInst = targetRate / nInst * (mode === "pd" ? r.cfg.inLen : (r.cfg.inLen + r.cfg.outLen));
-  const maxB = Math.min(128, (mode === "pd" ? (r.pd.best.slots || 128) : (r.nopd.slots || 128)));
-  let pp = null, bTarget = 1;
-  for(let b = 1; b <= maxB; b++){
-    const inst = instancePerf(r.g, r.cfg, r.tier, shape, r.kvTok, r.actBytes, b,
-                              mode === "pd" ? 0 : b * r.kvPerReq, mode);
-    const capTok = mode === "pd"
-      ? throughputOf(inst, {inShare:1, outShare:0}, eff)
-      : throughputOf(inst, r.ratio, eff);
-    const acceptTok = targetTokPerInst * (1 - 1e-3);
-    if(b === 1 || capTok >= acceptTok){ pp = inst; bTarget = b; }
-    if(capTok >= acceptTok) break;
-  }
-  if(!pp) return info;
-  const qFactor = ttftQueueMs(1, bTarget, cfg.slaPct);
-  const fill = pp.prefillFillMs || 0;
-  const reqServiceMs = (cfg.ttftTarget - fill - xfer) / Math.max(1e-9, qFactor);
-  const missMs = (cfg.inLen * (1 - eff)) / Math.max(1, pp.prefillTps) * 1000;
-  const otherMs = layers.filter(l => l !== g4).reduce((a, l) => a + (l.readMs || 0), 0);
-  const reqG4ReadMs = reqServiceMs - missMs - otherMs;
-  if(!(reqG4ReadMs > 0)){ info.bwNote = "当前SLA下无需G3.5读回预算"; return info; }
-  // 读取容量按有效历史 H_eff（fresh已折减）；原始rawH只用于C_full/缓存池条数
-  const effHistLen = Number.isFinite(r.cfg.histLen) ? r.cfg.histLen : (cfg.histLen || 0);
-  const histBytes = effHistLen * r.kvTok;
-  const sumCap = layers.reduce((a, l) => a + (l.cap || 0), 0);
-  const desiredShare = Math.max(0, g4.cap) / Math.max(1, sumCap);
-  const reqBytes = desiredShare * histBytes;
-  const perPBw = reqBytes / (reqG4ReadMs / 1000) / 1e9; // GB/s per P instance
-  const agg = perPBw * nInst;
-  const nodeCap = Math.max(1, (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80) * Math.max(1, cfg.nodes || 1));
+  // 带宽需求必须按“目标请求率 × 每请求实际从G3.5读取的字节”计算，
+  // 不能用单个请求的TTFT预算读回时长反推带宽（那只是延迟约束，不含并发请求的持续读入量）。
+  const reqBytes = (Number.isFinite(g4.readBytes) && g4.readBytes > 0)
+    ? g4.readBytes
+    : Math.max(0, g4.cover || 0) * (Number.isFinite(r.cfg.histLen) ? r.cfg.histLen : 0) * r.kvTok;
+  const perPInstRate = targetRate / Math.max(1, nInst);
+  const perPBw = perPInstRate * reqBytes / 1e9; // GB/s per P instance
+  const agg = perPBw * nInst; // GB/s aggregate by target rate
   info.bwReqPerP = perPBw; info.bwAggregate = agg;
+  info.bwReqBytes = reqBytes; info.bwTargetRate = targetRate;
+  const nodeCap = Math.max(1, (cfg.nodeStoreBw != null ? cfg.nodeStoreBw : 80) * Math.max(1, cfg.nodes || 1));
   if(agg > nodeCap){ info.bwNote = "节点存储总带宽不足以支撑"; info.bwNeed = null; }
   else info.bwNeed = Math.ceil(agg / Math.max(1, cfg.g4Bw || 240));
   return info;
@@ -4263,7 +4243,7 @@ function renderKV(r, cfg){
             <td class="num"${lifeBad ? ' style="color:#b42318"' : ""}>${lifeBad ? "低于期待 " + cfg.lifeYr + " 年" : "满足期待 " + cfg.lifeYr + " 年"}</td></tr>
         <tr><td>SSD 额定写入量</td><td class="num">${fmt(ssd.g4GB, 0)} GB</td><td class="num">—</td></tr>
         <tr><td>按容量需要G3.5台数</td><td class="num">${sizing.capNeed != null ? `${fmt(sizing.capNeed, 0)} 台` : '—'}</td><td>${sizing.capNeed != null ? `ceil(C_full ÷ (单设备容量 ${fmt(cfg.g4CapTB,0)} TB × 1000 GB))；当前配置 ${cfg.g4N} 台` : (sizing.capNote || '未启用G3.5')}</td></tr>
-        <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每P实例G3.5读带宽≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备带宽 ${fmt(cfg.g4Bw,0)} GB/s；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
+        <tr><td>按带宽需要G3.5台数</td><td class="num">${sizing.bwNeed != null ? `${fmt(sizing.bwNeed, 0)} 台` : '—'}</td><td>${sizing.bwNeed != null ? `按当前P形态达到全命中理论服务率所需：每请求G3.5读回约${bytes(sizing.bwReqBytes || 0)} × 目标请求率 ${fmt(sizing.bwTargetRate || 0, 2)} reqs/s ⇒ 每P实例≈${fmt(sizing.bwReqPerP, 1)} GB/s，聚合≈${fmt(sizing.bwAggregate / 1000, 2)} TB/s ÷ 单设备带宽 ${fmt(cfg.g4Bw,0)} GB/s；当前 ${cfg.g4N} 台` : (sizing.bwNote || '—')}</td></tr>
       </tbody>
     </table>` : ""}
     <div class="help-body" id="kvOutputHelp" hidden>

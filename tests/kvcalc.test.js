@@ -2780,8 +2780,12 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   const r = api.computeAuto(cfg);
   const sizing = api.g4SizingInfo(r, cfg);
   assert.equal(sizing.capNeed, 5, '默认配置按容量需5台');
-  assert.equal(sizing.bwNeed, null, '全局P95小数B后当前SLA下无需额外按带宽读回预算');
-  assert.ok(sizing.bwNote.includes('无需G3.5读回预算'));
+  assert.equal(sizing.bwNeed, 1, '按目标请求率×每请求G3.5读入量，需1台带宽');
+  assert.equal(sizing.bwNote, '');
+  const g4Layer=r.kv.cache.layers.find(l=>/G3\.5/.test(l.name));
+  assert.ok(g4Layer && g4Layer.readBytes>0);
+  assert.ok(Math.abs(sizing.bwAggregate - r.peakModel.fullHitRate*g4Layer.readBytes/1e9) < 1e-6, '聚合读带宽=目标请求率×每请求G3.5读回字节');
+  assert.ok(Math.abs(sizing.bwReqPerP - sizing.bwAggregate/Math.max(1,r.pd.best.pInstances)) < 1e-6);
   api.render();
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('每token KV容量'));
@@ -2799,7 +2803,8 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   const realityEnd = html.indexOf('全闪持久化层');
   assert.ok(!html.slice(0, realityEnd).includes('按容量需要G3.5台数'), '现实工作集表不再包含容量台数行');
   assert.ok(!html.slice(0, realityEnd).includes('按带宽需要G3.5台数'), '现实工作集表不再包含带宽台数行');
-  assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('—'), '按带宽台数显示—');
+  assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('>1 台<'), '按带宽台数1');
+  assert.ok(html.slice(bwIdx,bwIdx+600).includes(`每请求G3.5读回约${api.bytes(sizing.bwReqBytes)}`) && html.slice(bwIdx,bwIdx+600).includes(`聚合≈${api.fmt(sizing.bwAggregate/1000,2)} TB/s`), '带宽行显示读入量/聚合修正值');
   const wrIdx = html.indexOf('每请求写入量');
   const wrSeg = html.slice(wrIdx, wrIdx + 300);
   assert.ok(wrSeg.includes(api.bytes(r.kv.writeBytesPerReq)), '每请求写入量转容量');
