@@ -176,7 +176,7 @@
   .alert.mild .h .x{display:none}
   .alert.mild .mild-body{margin-top:2px;font-size:11px;color:#667085;font-weight:400;line-height:1.5}
 
-  .kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;padding:14px 16px}
+  .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}
   @media (max-width:1250px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
   @media (max-width:900px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
   input:disabled,select:disabled{background:#f2f4f7 !important;color:#98a2b3 !important;
@@ -289,7 +289,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.12 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.13 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3189,17 +3189,17 @@ function renderRateAlert(r){
     const pInst = pMix.reduce((s,x) => s + x.n, 0), dInst = dMix.reduce((s,x) => s + x.n, 0);
     const pConc = pMix.length ? pMix[0].conc : 0;
     if(pSupply < dSupply - 1e-6){
-      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} req/s < D池能力 ${fmt(dSupply,2)} req/s；P池 ${pInst} 实例，每实例并发 ${pConc} 条（整数档位），P池TTFT约 ${fmt(r.pd.pTtftQ,0)}ms（目标 ${fmt(r.cfg.ttftTarget,0)}ms），prefill/TP-PP形态与并发步进共同限制`);
+      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} reqs/s < D池能力 ${fmt(dSupply,2)} reqs/s；P池 ${pInst} 实例，每实例并发 ${pConc} 条（整数档位），P池TTFT约 ${fmt(r.pd.pTtftQ,0)}ms（目标 ${fmt(r.cfg.ttftTarget,0)}ms），prefill/TP-PP形态与并发步进共同限制`);
     } else if(dSupply < pSupply - 1e-6){
-      factors.push(`D侧decode受限：D池能力 ${fmt(dSupply,2)} req/s < P供给 ${fmt(pSupply,2)} req/s；每流 decode ${fmt(r.pd.dPerf && r.pd.dPerf.decodePerStream || 0,1)} tok/s × ${dInst} 个D实例 ÷ outLen ${fmt(r.cfg.outLen,0)}，受decode目标 ${fmt(r.cfg.tpsTarget,0)} tok/s限制`);
+      factors.push(`D侧decode受限：D池能力 ${fmt(dSupply,2)} reqs/s < P供给 ${fmt(pSupply,2)} reqs/s；每流 decode ${fmt(r.pd.dPerf && r.pd.dPerf.decodePerStream || 0,1)} tok/s × ${dInst} 个D实例 ÷ outLen ${fmt(r.cfg.outLen,0)}，受decode目标 ${fmt(r.cfg.tpsTarget,0)} tok/s限制`);
     } else {
-      factors.push(`P/D双侧供给接近：P ${fmt(pSupply,2)} req/s、D ${fmt(dSupply,2)} req/s；受限当前并行形态与SLA离散档位`);
+      factors.push(`P/D双侧供给接近：P ${fmt(pSupply,2)} reqs/s、D ${fmt(dSupply,2)} reqs/s；受限当前并行形态与SLA离散档位`);
     }
     const slow = ((r.kv && r.kv.cache && r.kv.cache.layers) || []).filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
     if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs,1)}ms/请求（读带宽${fmt((l.readBw||0)/1e9,1)}GB/s）`).join('、')}`);
   } else if(r.nopd){
     const n = r.nopd;
-    factors.push(`一体化形态：${n.nInst || 0} 实例 × 单实例 ${fmt(n.tInst || 0,2)} req/s；活跃批 ${fmt(n.concPerInst || 0,1)} 条/实例，受 ${n.concBind || 'SLA/HBM'} 约束（HBM槽位 ${fmt(n.slots||0,0)}）`);
+    factors.push(`一体化形态：${n.nInst || 0} 实例 × 单实例 ${fmt(n.tInst || 0,2)} reqs/s；活跃批 ${fmt(n.concPerInst || 0,1)} 条/实例，受 ${n.concBind || 'SLA/HBM'} 约束（HBM槽位 ${fmt(n.slots||0,0)}）`);
     const slow = ((r.kv && r.kv.cache && r.kv.cache.layers) || []).filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
     if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs,1)}ms/请求`).join('、')}`);
   }
@@ -3210,7 +3210,7 @@ function renderRateAlert(r){
   return `<div class="alert warn">
     <div class="h"><span class="x">!</span>未达理论最大吞吐率</div>
     <div style="margin-top:6px;font-size:12px;color:#93370d;font-weight:550;line-height:1.65">
-      当前请求吞吐率 ${fmt(actualRate,2)} req/s（${fmt(actualRate*60,2)} reqs/m），全命中理论最大 ${fmt(fullRate,2)} req/s（${fmt(fullRate*60,2)} reqs/m）；缺口 ${fmt(gap,2)} req/s（${fmt(gapPct,2)}%，约 ${fmt(gap*60,2)} reqs/m）。<br>
+      当前请求吞吐率 ${fmt(actualRate,2)} reqs/s，全命中理论最大 ${fmt(fullRate,2)} reqs/s；缺口 ${fmt(gap,2)} reqs/s（${fmt(gapPct,2)}%）。<br>
       <b>限制因素：</b>${factors.join('；')}
     </div>
   </div>`;
@@ -3226,12 +3226,9 @@ function renderDeploy(r){
     ${recHeader(r)}
     ${renderRecCards(r)}
     <div class="kpis">
-      ${(() => { const rate = n.nInst * n.tInst / Math.max(1, cfg.inLen + cfg.outLen); return `<div class="kpi"><div class="k">请求吞吐率</div>
-        <div class="v">${fmt(rate * 60, 0)}<span class="u">reqs/m</span></div>
-        <div class="s">每分钟完成请求数 = 实际服务率 ${fmt(rate, 2)} req/s × 60</div></div>`; })()}
-      <div class="kpi"><div class="k">平均并发请求数</div>
+      ${(() => { const rate = n.nInst * n.tInst / Math.max(1, cfg.inLen + cfg.outLen); return `<div class="kpi"><div class="k">并发请求</div>
         <div class="v">${fmt(n.concurrency, 1)}<span class="u">条</span></div>
-        <div class="s">时间平均在途 = 请求吞吐率 × 平均停留时间；每实例平均 ${fmt(n.concPerInst, 1)} 条，受 ${n.concBind} 约束（HBM 槽位 ${fmt(n.slots, 0)}）；含排队/预填充/解码</div></div>
+        <div class="s">吞吐 ${fmt(rate, 2)} reqs/s · ${n.nInst} 实例 × ${fmt(n.concPerInst, 1)} 条/实例（${n.concBind} 约束）</div></div>`; })()}
       <div class="kpi"><div class="k">总吞吐量</div>
         <div class="v">${fmt(n.prefillTok + n.hitTok + n.decodeTok, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（含命中复用）</div></div>
@@ -3276,12 +3273,9 @@ function renderDeploy(r){
     ${recHeader(r)}
     ${renderRecCards(r)}
     <div class="kpis">
-      <div class="kpi"><div class="k">请求吞吐率</div>
-        <div class="v">${fmt((best ? best.rate : 0) * 60, 0)}<span class="u">reqs/m</span></div>
-        <div class="s">每分钟处理的请求条数 = 实际服务率 ${fmt(best ? best.rate : 0, 2)} req/s × 60</div></div>
-      <div class="kpi"><div class="k">平均并发请求数</div>
+      <div class="kpi"><div class="k">并发请求</div>
         <div class="v">${fmt(best ? best.conc : 0, 1)}<span class="u">条</span></div>
-        <div class="s">时间平均在途 = 请求吞吐率 × 平均停留时间；P 池 ${best ? best.pInstances : 0} 实例 / ${best ? best.pMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡｜D 池 ${best ? best.dInstances : 0} 实例 / ${best ? best.dMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡；非在线/订阅人数</div></div>
+        <div class="s">吞吐 ${fmt(best ? best.rate : 0, 2)} reqs/s · P ${best ? best.pInstances : 0} 实例/${best ? best.pMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡 · D ${best ? best.dInstances : 0} 实例/${best ? best.dMix.reduce((a,x)=>a+x.n*x.shape.gpus,0) : 0} 卡</div></div>
       <div class="kpi"><div class="k">总吞吐量</div>
         <div class="v">${fmt(best ? best.prefillTok + best.hitTok + best.decodeTok : 0, 0)}<span class="u">tok/s</span></div>
         <div class="s">prefill + decode（含命中复用）</div></div>
@@ -3325,7 +3319,7 @@ function renderDeploy(r){
     </div></details>`;
 }
 
-/* 理论能力四视角：全部重算地板 / 当前场景全命中天花板 / D-only理论天花板（仅诊断，不参与推荐选择）。 */
+/* 理论能力三视角：全部重算地板 / 当前场景全命中天花板 / D-only理论天花板（仅诊断，不参与推荐选择）。 */
 function renderAllD(r){
   const a = r.allD;
   const cfg = r.cfg;
@@ -3344,20 +3338,13 @@ function renderAllD(r){
       <div class="cap">全部重算理论地板</div>
       <div class="num">${fmt(floorQ, 1)}<span class="u">条</span></div>
       <div class="sub">所有前缀重算 · 无KV缓存 · 平均并发（吞吐×平均停留）</div>
-      <div class="sub">请求吞吐率 ${fmt(floorRate, 2)} req/s（${fmt(floorRate * 60, 2)} reqs/m）· decode ${fmt(floorDecode, 0)} tok/s</div>
+      <div class="sub">请求吞吐率 ${fmt(floorRate, 2)} reqs/s · decode ${fmt(floorDecode, 0)} tok/s</div>
     </div>`;
   const idealCard = `<div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
       <div class="cap">当前场景全命中理论天花板</div>
       <div class="num">${fmt(idealQ, 1)}<span class="u">条</span></div>
       <div class="sub">历史前缀全命中（${fmt((cfg.hitRate || 0), 0)}%）· 新增提示词仍重算</div>
-      <div class="sub">请求吞吐率 ${fmt(idealRate, 2)} req/s（${fmt(idealRate * 60, 2)} reqs/m）· decode ${fmt(idealDecode, 0)} tok/s</div>
-    </div>`;
-  const actualRate = clusterReqRate(r);
-  const rateCard = `<div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
-      <div class="cap">请求吞吐率</div>
-      <div class="num">${fmt(actualRate * 60, 2)}<span class="u">reqs/m</span></div>
-      <div class="sub">每分钟处理请求数 = 当前实际服务率 ${fmt(actualRate, 2)} req/s × 60</div>
-      <div class="sub">理论对照：全部重算 ${fmt(floorRate * 60, 2)} · 全命中 ${fmt(idealRate * 60, 2)} reqs/m</div>
+      <div class="sub">请求吞吐率 ${fmt(idealRate, 2)} reqs/s · decode ${fmt(idealDecode, 0)} tok/s</div>
     </div>`;
   if(!a || !a.valid){
     const best = a && Number.isFinite(a.bestDecodePerStream) ? a.bestDecodePerStream : 0;
@@ -3369,14 +3356,14 @@ function renderAllD(r){
       <div class="sub">全节点纯D最高可达；目标 ${fmt(cfg.tpsTarget, 0)} tok/s，未达（缺口 ${fmt(gap, 1)} tok/s）</div>
       <div class="sub">${shapeText} · 每实例 ${fmt(a && a.bestDecodeGpus || 0, 0)} 卡 · 单条 batch；无SLA可达的纯D并发天花板</div>
     </div>`;
-    return fold("理论能力四视角",
-      `<span class="pill red">全节点纯D未达 decode SLA</span><span class="pill">最高单流 ${fmt(best, 1)} tok/s</span><span class="pill">目标 ${fmt(cfg.tpsTarget, 0)} tok/s</span><span class="pill">请求吞吐率 ${fmt(actualRate * 60, 2)} reqs/m</span>`,
-      `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}${rateCard}</div>
+    return fold("理论能力三视角",
+      `<span class="pill red">全节点纯D未达 decode SLA</span><span class="pill">最高单流 ${fmt(best, 1)} tok/s</span><span class="pill">目标 ${fmt(cfg.tpsTarget, 0)} tok/s</span>`,
+      `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}</div>
       <div class="note" style="margin:0 16px 12px">${esc((a && a.note) || "无可用纯D形态")}。即使decode SLA不可达，仍保留最高单流decode诊断值。</div>
       <div class="help-body" id="theoryHelp" hidden>
         <b>全部重算地板：</b>无前缀缓存、所有前缀重算，在默认PD优先部署中求满足SLA的平均并发（吞吐率×平均停留时间）；
         <b>当前场景全命中天花板：</b>假设历史前缀全部命中（仅新增提示词重算）的理想并发，不含KV容量折扣。<br>
-        <b>请求吞吐率：</b>当前配置 ${fmt(actualRate*60,2)} reqs/m（=实际服务率 ${fmt(actualRate,2)} req/s ×60）；理论对照：全部重算 ${fmt(floorRate*60,2)} reqs/m、全命中 ${fmt(idealRate*60,2)} reqs/m。<br><b>D-only最高单流decode：</b>${fmt(best, 1)} tok/s（目标${fmt(cfg.tpsTarget,0)} tok/s，缺口${fmt(gap,1)} tok/s）；最佳单流形态：${shapeText}（每实例${fmt(a && a.bestDecodeGpus || 0, 0)}卡，batch=1）。
+        <b>D-only最高单流decode：</b>${fmt(best, 1)} tok/s（目标${fmt(cfg.tpsTarget,0)} tok/s，缺口${fmt(gap,1)} tok/s）；最佳单流形态：${shapeText}（每实例${fmt(a && a.bestDecodeGpus || 0, 0)}卡，batch=1）。
         没有纯D形态达到decode SLA，因此不定义满足SLA的纯D并发天花板；更多GPU或更多实例只能增加聚合吞吐，不能把单流decode抬到目标。
         <br><span style="color:var(--dim)">说明：D-only理论值假设所有节点只做decode、没有P池、不做前缀缓存，并假设请求KV已就绪；它不是可独立部署的方案。无论是否勾选G1 HBM缓存，都不使用前缀命中来抬高D-only天花板。</span>
       </div>`, true);
@@ -3396,22 +3383,22 @@ function renderAllD(r){
   const compareText = currentDekOk
     ? `当前${label}：${fmt(active, 1)} 条（为理论 decode 上界的 ${fmt(pct, 1)}%；两侧口径不同，不能把天花板当作整集群总在途请求数）`
     : `当前${label}：${fmt(active, 1)} 条（当前 decode SLA 未达标，不能与满足 SLA 的纯D天花板直接比较）`;
-  const theoryPills = `<span class="pill">全部重算 ${fmt(floorQ, 1)} 条</span><span class="pill">当前场景全命中 ${fmt(idealQ, 1)} 条</span><span class="pill">D-only ${fmt(a.maxConc, 1)} 条</span><span class="pill">请求吞吐率 ${fmt(actualRate * 60, 2)} reqs/m</span>`;
+  const theoryPills = `<span class="pill">全部重算 ${fmt(floorQ, 1)} 条</span><span class="pill">当前场景全命中 ${fmt(idealQ, 1)} 条</span><span class="pill">D-only ${fmt(a.maxConc, 1)} 条</span>`;
   const dCard = `<div class="allD-ceil" style="margin:0;flex-direction:column;align-items:flex-start;gap:7px">
         <div class="cap">D-only 理论天花板</div>
         <div class="num">${fmt(a.maxConc, 1)}<span class="u">条</span></div>
         <div class="sub">全节点纯D · 无P池 · 无前缀 · 请求KV已就绪；饱和纯D平均在途≈活跃批</div>
-        <div class="sub">理论最高decode吞吐 ${fmt(a.maxDecodeTps || 0, 0)} tok/s</div>
+        <div class="sub">请求吞吐率 ${fmt((a.maxDecodeTps || 0) / Math.max(1, cfg.outLen), 2)} reqs/s · 理论最高decode吞吐 ${fmt(a.maxDecodeTps || 0, 0)} tok/s</div>
       </div>`;
   const theoryBody = `
     <div style="display:flex;justify-content:flex-end;padding:10px 16px 0">
       <button class="help-btn" type="button" data-help="theoryHelp" aria-label="理论能力说明" aria-expanded="false" title="说明">?</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}${rateCard}</div>
+    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 16px 8px">${floorCard}${idealCard}${dCard}</div>
     <div class="help-body" id="theoryHelp" hidden>
       <b>全部重算地板：</b>无前缀缓存、所有前缀重算，在默认PD优先部署中求满足SLA的平均并发（吞吐率×平均停留时间）；
       <b>当前场景全命中天花板：</b>假设历史前缀全部命中（仅新增提示词重算）的理想并发，不含KV容量折扣。<br>
-      <b>请求吞吐率：</b>当前配置 ${fmt(actualRate*60,2)} reqs/m（=实际服务率 ${fmt(actualRate,2)} req/s ×60）；理论对照：全部重算 ${fmt(floorRate*60,2)} reqs/m、全命中 ${fmt(idealRate*60,2)} reqs/m。<br><b>D-only详情：</b>纯D组合（饱和平均在途=活跃批）：${mix}　
+      <b>D-only详情：</b>纯D组合（饱和平均在途=活跃批）：${mix}　
       GPU 使用：${fmt(a.gpusUsed, 0)} / ${fmt(r.gpuTotal, 0)}（空闲 ${fmt(a.gpusIdle, 0)}）<br>
       ${thrMix ? `最高吞吐纯D组合（按吞吐峰batch，不一定是最大活跃批）：${thrMix}　GPU ${fmt(a.throughputGpusUsed || 0, 0)} / ${fmt(r.gpuTotal, 0)}<br>` : ""}
       HBM 槽位：${fmt(a.maxSlots, 0)}，活跃占用 ${fmt(a.usedSlots, 0)}，剩余 ${bytes(Math.max(0, a.residualHbm))}；
@@ -3420,7 +3407,7 @@ function renderAllD(r){
       <br>
       <span style="color:var(--dim)">说明：D-only理论值假设所有节点只做decode、没有P池、不做前缀缓存，并假设请求KV已就绪；它不是可独立部署的方案。无论是否勾选G1 HBM缓存，都不使用前缀命中来抬高D-only天花板。</span>
     </div>`;
-  return fold("理论能力四视角", theoryPills, theoryBody, true);
+  return fold("理论能力三视角", theoryPills, theoryBody, true);
 }
 
 /* 明细表 */
