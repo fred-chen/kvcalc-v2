@@ -3145,3 +3145,28 @@ test('页面刷新自动执行推荐：默认参数不再固定6台，自动推�
   assert.ok(recRow>=0 && html.slice(recRow, recRow+500).includes('>8 台<'), '输出区综合推荐行与推荐按钮对齐');
   assert.ok(html.slice(recRow,recRow+600).includes('共同可行最小台数；与“推荐”按钮一致'), '综合行说明共同可行最小台数');
 });
+
+test('推荐读取当前SLA分位：P99结果与输出综合行匹配；推荐中途改参数丢弃旧结果', async () => {
+  h.cfg({gpu:'s2000',gpuPerNode:4});
+  h.document.getElementById('scenario').value='coding';
+  api.syncScenario();
+  h.document.getElementById('slaPct').value='99';
+  await api.recommendG4N();
+  const rec=Number(h.document.getElementById('g4N').value);
+  assert.ok(rec>=1 && rec<=1000);
+  const html=h.document.getElementById('out').innerHTML;
+  const row=html.indexOf('推荐最小G3.5台数（综合）');
+  assert.ok(row>=0 && html.slice(row,row+500).includes(`>${rec} 台<`), 'P99推荐后综合行台数与推荐按钮一致');
+  // 中途改参数：旧答案不得写回
+  h.cfg({gpu:'s2000',gpuPerNode:4});
+  h.document.getElementById('scenario').value='coding';
+  api.syncScenario();
+  h.document.getElementById('slaPct').value='95';
+  h.document.getElementById('g4N').value='6';
+  const p=api.recommendG4N();
+  h.document.getElementById('ttftTarget').value='5600';
+  await p;
+  assert.equal(h.document.getElementById('g4N').value,'6','参数变化后保留原输入，不写回旧推荐答案');
+  const note=h.document.getElementById('g4NRecNote').textContent;
+  assert.ok(note.includes('参数已变化') && note.includes('已丢弃'), '显示推荐期间参数变化提示');
+});
