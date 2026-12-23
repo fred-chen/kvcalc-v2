@@ -3094,3 +3094,28 @@ test('G3.5全闪设备带宽按80%有效折算：带宽台数与缓存带宽均�
   const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('g4BwEff: 0.8'), '模型常量记录80%效率');
 });
+
+test('分层叠加收益表：主行改为请求吞吐率reqs/s，加载更多KV层吞吐不下降', () => {
+  h.cfg({});
+  api.render();
+  api.flushLayerCompare();
+  const html=h.document.getElementById('out').innerHTML;
+  const i=html.indexOf('分层叠加收益对比');
+  const seg=html.slice(i,i+4000);
+  assert.ok(seg.includes('请求吞吐率 reqs/s'), '主行显示请求吞吐率');
+  assert.ok(seg.includes('请求吞吐率相对重算'), '相对收益按请求吞吐率');
+  assert.ok(!seg.includes('最大在途请求数'), '不再以平均并发作为主收益行');
+  const cfg=api.readCfg();
+  const states=[{label:'重算',kvOn:false,g2On:false,g25On:false,g4On:false},
+    {label:'仅HBM',kvOn:true,g2On:false,g25On:false,g4On:false},
+    {label:'HBM+G2',kvOn:true,g2On:true,g25On:false,g4On:false},
+    {label:'HBM+G2+G2.5',kvOn:true,g2On:true,g25On:true,g4On:false},
+    {label:'全部',kvOn:true,g2On:true,g25On:true,g4On:true}];
+  let prev=null;
+  for(const st of states){
+    const r=api.computeAuto({...cfg,...st});
+    const rate=r.usePD?r.pd.best.rate:(r.nopd.tInst*r.nopd.nInst/Math.max(1,r.cfg.inLen+r.cfg.outLen));
+    if(prev!=null) assert.ok(rate >= prev - 1e-6, `${st.label}请求吞吐率不得低于前一层: ${rate} < ${prev}`);
+    prev=rate;
+  }
+});

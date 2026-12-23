@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.21 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.22 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -4071,7 +4071,7 @@ function layerMetric(r){
   if(!r || r.error || !r.sla) return null;
   return {
     shape: r.usePD ? `PD P:${shapeLabel(r.pd.pShape)} / D:${shapeLabel(r.pd.dShape)}` : shapeLabel(r.shape),
-    conc: modeConc(r), tok: r.computeTok || 0,
+    rate: clusterReqRate(r), conc: modeConc(r), tok: r.computeTok || 0,
     ttft: r.sla.ttftVal, cov: r.kv && r.kv.cache ? r.kv.cache.coverage : 0,
     eff: r.effHit || 0
   };
@@ -4089,8 +4089,8 @@ function renderLayerCompare(r, cfg){
   const cell = (m, fn) => m == null ? `<td class="num">不可行</td>` : `<td class="num">${fn(m)}</td>`;
   const rows = [];
   rows.push(`<tr><td>推荐形态</td>${data.map((d,i) => metrics[i] ? `<td>${esc(metrics[i].shape)}</td>` : `<td>不可行</td>`).join("")}</tr>`);
-  rows.push(`<tr><td>最大在途请求数</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.conc, 0))).join("")}</tr>`);
-  rows.push(`<tr><td>并发相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].conc, base && base.conc)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
+  rows.push(`<tr><td>请求吞吐率 reqs/s</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.rate, 2))).join("")}</tr>`);
+  rows.push(`<tr><td>请求吞吐率相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].rate, base && base.rate)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
   rows.push(`<tr><td>总吞吐量 tok/s（prefill含命中复用+decode）</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.tok, 0))).join("")}</tr>`);
   rows.push(`<tr><td>总吞吐量相对重算</td>${data.map((d,i) => metrics[i] ? `<td class="num">${i === 0 ? "基准" : deltaText(metrics[i].tok, base && base.tok)}</td>` : `<td class="num">不可行</td>`).join("")}</tr>`);
   rows.push(`<tr><td>历史前缀覆盖率</td>${data.map((d,i) => cell(metrics[i], m => fmt(m.cov * 100, 1) + "%")).join("")}</tr>`);
@@ -4103,7 +4103,7 @@ function renderLayerCompare(r, cfg){
     <b>已启用层（顺序）：</b>${enabled.join(" → ")}　
     推荐目标：<b>${cfg.objective === "throughput" ? "按吞吐Token数最高" : "按并发数最高"}</b>；
     重算 = 完全重算/命中=0。每列都按同一 SLA 与推荐目标重新求解，形态/实例数可能随层变化。
-    <br><b>“计算量”= 新算prefill + decode token/s，不含命中复用；缓存省掉重复prefill会使计算量下降，这不代表服务变差。判断缓存收益应比较并发、请求率、decode输出吞吐与SLA，而不是只看计算量。</b>
+    <br><b>“计算量”= 新算prefill + decode token/s，不含命中复用；缓存省掉重复prefill会使计算量下降，这不代表服务变差。判断缓存收益应比较请求吞吐率、decode输出吞吐与SLA，而不是只看计算量或平均并发（平均并发会因命中降低停留时间而下降，并非性能变差）。</b>
   </div>
   <table class="grid" style="margin:0 16px 16px">
     <thead><tr><th>项目</th>${data.map(d => `<th class="num">${esc(d.label)}</th>`).join("")}</tr></thead>
