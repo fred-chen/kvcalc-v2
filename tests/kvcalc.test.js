@@ -2824,3 +2824,33 @@ test('KV存储输入区统一分组：设备参数与计算节点带宽不混排
   const nodeSeg = page.slice(nodeStart, nodeEnd);
   assert.ok(nodeSeg.includes('id="nodeStoreBw"'), '节点带宽单独成组');
 });
+
+test('KPI增加RPM卡：位于并发数之前，RPM=服务率×60', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:8, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base);
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  let html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('class="kpi"><div class="k">RPM</div>'), 'PD模式有RPM卡');
+  assert.ok(html.indexOf('<div class="k">RPM</div>') < html.indexOf('<div class="k">最大同时在途请求数</div>'), 'RPM在并发卡之前');
+  let cfg=api.readCfg(); let r=api.computeAuto(cfg);
+  assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.rate*60,0)}<span class="u">req/min</span></div>`), 'RPM数值=PD实际服务率×60');
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;padding:14px 16px}'), 'KPI网格扩为6列');
+
+  h.cfg({...base, pdMode:'split'});
+  h.document.getElementById('slaPct').value='95';
+  api.render();
+  html = h.document.getElementById('out').innerHTML;
+  cfg=api.readCfg(); r=api.computeAuto(cfg);
+  const splitRate = r.nopd.nInst * r.nopd.tInst / Math.max(1,cfg.inLen+cfg.outLen);
+  assert.ok(html.includes('class="kpi"><div class="k">RPM</div>'), '不分离模式有RPM卡');
+  assert.ok(html.includes(`<div class="v">${api.fmt(splitRate*60,0)}<span class="u">req/min</span></div>`), 'RPM数值=不分离实际服务率×60');
+});
