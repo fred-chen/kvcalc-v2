@@ -2931,3 +2931,23 @@ test('推荐算法：目标服务率不可达时推荐最接近台数（非退�
   assert.ok(rate < full - 1e-3 * Math.max(1, full), '该配置确实未达理论服务率');
   assert.ok(r.sla.ttftOk && r.sla.tpsOk, '推荐台数仍满足SLA');
 });
+
+test('默认SLA口径正确；TTFT单位ms，5秒=5000ms时GLM5.3可达标', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('id="ttftTarget" value="7740" min="1" max="600000" autocomplete="off"'), '默认编码TTFT=7740');
+  assert.ok(page.includes('5秒填5000') && page.includes('5秒请输入5000'), 'UI明确5秒请输入5000ms');
+  const S = api.SCENARIOS.coding; const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:7740, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r = h.compute(base);
+  assert.ok(r.sla.ttftOk && r.sla.tpsOk, '默认7740ms配置SLA应达标');
+  assert.ok(r.sla.ttftVal <= 7740 && r.sla.tpsVal >= 80, '默认实际TTFT/decode满足目标');
+  const r5 = h.compute({...base, ttftTarget:5000});
+  assert.ok(r5.sla.ttftOk && r5.sla.tpsOk, 'TTFT目标设为5秒=5000ms时SLA达标（通过降低并发）');
+  assert.ok(r5.sla.ttftVal <= 5000 && r5.sla.tpsVal >= 80, '5000ms目标下实际TTFT/decode满足');
+  assert.ok(r5.usePD, '默认PD推荐仍可行');
+});
