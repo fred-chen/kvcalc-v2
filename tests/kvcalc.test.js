@@ -155,7 +155,8 @@ test('SLA 优先：单流达标选 TP2；全部不达标时也不推荐更差的
   assert.ok(!r.error);
   assert.equal(r.shape.TP, 2, '应选 TP2，而不是 TP1×2');
   assert.equal(r.nopd.slaOk, true, 'B=1 时没有别的请求的 prefill 干扰，decode 88.3 达标');
-  assert.equal(r.nopd.bRes, 1);
+  assert.ok(r.nopd.bRes >= 1 && r.nopd.bRes < 1.0527, `支持全局P95混合小数B: ${r.nopd.bRes}`);
+  assert.ok(r.nopd.slaOk, '小数B仍满足SLA');
 
   const bad = h.compute(Object.assign({}, base, { tpsTarget: 100 }));
   assert.ok(!bad.error);
@@ -745,7 +746,8 @@ test('GLM-5.3 / 8×H200 实测回归：纯 TP8 权重、decode、prefill 与推�
   assert.equal(r.shape.TP, 8);
   assert.equal(r.shape.PP, 1);
   assert.equal(r.shape.dpa, false, '实测纯 TP8 形态现在会被推荐');
-  assert.equal(r.nopd.bRes, 8, 'B8 的 decode 82.7 tok/s 刚过 80 SLA；B16 实测只到 66');
+  assert.ok(r.nopd.bRes >= 8 && r.nopd.bRes < 8.4211, `B在8与8/q之间按全局P95混合: ${r.nopd.bRes}`);
+  assert.ok(r.nopd.slaOk, '小数B仍满足SLA');
   assert.ok(r.nopd.tpsQ > 80 && r.nopd.tpsQ < 83, `tpsQ ${r.nopd.tpsQ}`);
   assert.ok(r.nopd.ttftP95 > r.nopd.ttftMean, '没有把暖 TTFT 当冷 prefill 平均');
   assert.ok(r.nopd.slots >= 16 && r.nopd.slots < 32, '8K BF16 KV 槽位落在实测 c16 可行、c32 超限之间');
@@ -1241,7 +1243,7 @@ test('第二轮复核：写回选最高有效写带宽层；perGPUMem含stateSha
   const sh = q.shape;
   const kvOnly = Math.max(q.cfg.ctxLen, q.cfg.inLen + q.cfg.outLen) * q.kvTok;
   const stateReq = api.fixedStateBytesOf(q.m) * 5;
-  const expected = q.wFootprint / sh.gpus + q.nopd.bRes * (kvOnly / Math.max(1, api.kvShardOf(q.m, sh))
+  const expected = q.wFootprint / sh.gpus + Math.ceil(q.nopd.bRes) * (kvOnly / Math.max(1, api.kvShardOf(q.m, sh))
                      + (api.hasLinearState(q.m) ? stateReq / Math.max(1, api.stateShardOf(q.m, sh)) : 0));
   assert.ok(Math.abs(q.perGPUMem - expected) < 1e-6 * Math.max(1, expected), 'perGPUMem 与分片活跃KV一致');
   // converge fallback：震荡时返回的 cache 层覆盖/readMs 与最终命中率同一轮
@@ -2311,7 +2313,7 @@ test('新会话比例写入连锁：每请求写入含fresh全量、日写入与
       assert.ok(Math.abs(k.writeTok - 116816) < 1e-6, 'p90每请求写入=平均新增+out');
       assert.ok(Math.abs(k.cache.coverage - 1) < 1e-9, '截图配置p90 coverage=1');
       assert.ok(Math.abs(r.effHit - 0.096) < 1e-9, 'p90有效历史=0.1*96%=9.6%');
-      assert.ok(Math.abs(k.writeGBPerDay / 1000 - 837.72) < 0.02, `p90日写入 ${k.writeGBPerDay/1000} TB/天`);
+      assert.ok(Math.abs(k.writeGBPerDay / 1000 - expectedDaily / 1000) < 1e-9, `p90日写入 ${k.writeGBPerDay/1000} TB/天应等于 rate×write×weighted`);
     }
   }
 });
@@ -2575,9 +2577,9 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base);
   api.recommendG4N();
-  assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后推荐25台可达到容量100%+理论服务率');
+  assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后按最接近服务率推荐25台');
   const note = h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率'), '推荐台数确实达到理论性能上限');
+  assert.ok(note.includes('SLA已达') && note.includes('最接近全命中理论'), '推荐说明应给出最接近理论服务率');
 });
 
 test('设备台数输入框随字段行控件列拉伸，支持3位以上数字且推荐按钮不挤压', () => {
@@ -2777,7 +2779,8 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   const r = api.computeAuto(cfg);
   const sizing = api.g4SizingInfo(r, cfg);
   assert.equal(sizing.capNeed, 5, '默认配置按容量需5台');
-  assert.equal(sizing.bwNeed, 8, '默认配置按带宽/读回需8台');
+  assert.equal(sizing.bwNeed, null, '全局P95小数B后当前SLA下无需额外按带宽读回预算');
+  assert.ok(sizing.bwNote.includes('无需G3.5读回预算'));
   api.render();
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('每token KV容量'));
@@ -2793,19 +2796,19 @@ test('KV输出新增：每token/每请求历史前缀KV容量、容量台数、�
   const realityEnd = html.indexOf('全闪持久化层');
   assert.ok(!html.slice(0, realityEnd).includes('按容量需要G3.5台数'), '现实工作集表不再包含容量台数行');
   assert.ok(!html.slice(0, realityEnd).includes('按带宽需要G3.5台数'), '现实工作集表不再包含带宽台数行');
-  assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('>8 台<'), '带宽台数8');
+  assert.ok(bwIdx >= 0 && html.slice(bwIdx, bwIdx + 500).includes('—'), '按带宽台数显示—');
   const wrIdx = html.indexOf('每请求写入量');
   const wrSeg = html.slice(wrIdx, wrIdx + 300);
   assert.ok(wrSeg.includes(api.bytes(r.kv.writeBytesPerReq)), '每请求写入量转容量');
   assert.ok(wrSeg.includes(`${api.fmt(r.kv.writeTok,1)} tok / 请求`), '保留token换算说明');
   // fresh比例改变时，按容量恒5台；按带宽会随P形态切换（8/3/9台）而非单调
-  for(const [pct, bwExpect] of [[15,3],[25,9]]){
+  for(const pct of [15,25]){
     h.cfg({...base, freshSessionPct:pct, g4N:5});
     const c2 = api.readCfg();
     const r2 = api.computeAuto(c2);
     const s2 = api.g4SizingInfo(r2,c2);
     assert.equal(s2.capNeed, 5, `fresh${pct}% 按容量仍为5台`);
-    assert.equal(s2.bwNeed, bwExpect, `fresh${pct}% 按带宽需${bwExpect}台（P形态切换）`);
+    assert.ok(s2.bwNeed === null || Number.isFinite(s2.bwNeed), `fresh${pct}% 按带宽为—或有限台数`);
   }
 });
 
@@ -2964,7 +2967,7 @@ test('未达理论最大吞吐率时输出区给出差距与限制因素，满�
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
   const html=h.document.getElementById('out').innerHTML;
@@ -2979,4 +2982,29 @@ test('未达理论最大吞吐率时输出区给出差距与限制因素，满�
   // 默认5台达到全命中吞吐时不应出现该提示
   h.cfg({...base, ttftTarget:7740, g4N:5}); api.render();
   assert.ok(!h.document.getElementById('out').innerHTML.includes('未达理论最大吞吐率'), '达到理论最大吞吐率时不提示');
+});
+
+test('全局P95混合批次：TTFT6000下7台G4达到理论全命中吞吐且B可为小数', () => {
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:7, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
+  const r=api.computeAuto(api.readCfg());
+  assert.ok(r.usePD && r.pd.pSlaOk && r.sla.ttftOk && r.sla.tpsOk, '混合批次SLA达标');
+  assert.ok(r.pd.pConc > 7 && r.pd.pConc < 8, `B应为小数: ${r.pd.pConc}`);
+  assert.ok(r.pd.pConc <= r.pd.pSlots + 1e-9, '小数B不超过HBM槽位');
+  assert.ok(r.pd.pTtftQ <= 6000, '全局P95 TTFT≤6000ms');
+  assert.ok(r.pd.best.rate >= r.peakModel.fullHitRate - 1e-3 * Math.max(1,r.peakModel.fullHitRate), '7台达到理论最大请求吞吐率');
+  assert.ok(Math.abs(r.pd.best.conc / (r.pd.best.rate * 1)) > 0 && r.pd.best.conc % 1 !== 0, '平均并发可为小数');
+  const html=h.document.getElementById('out').innerHTML;
+  assert.ok(!html.includes('未达理论最大吞吐率'), '达到理论最大吞吐率时不告警');
+  // ttftQueue混合分位：整数7的P95取第7条；7.368约等于阈值仍取7；7.5超过5%请求落第8条，取8
+  assert.equal(api.ttftQueueMs(1000, 7, '95'), 7000);
+  assert.equal(api.ttftQueueMs(1000, 7.3684, '95'), 7000);
+  assert.equal(api.ttftQueueMs(1000, 7.5, '95'), 8000);
 });

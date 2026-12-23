@@ -289,7 +289,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.13 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.14 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -1114,10 +1114,26 @@ function slaKCoeff(p){
 /* FIFO chunk 服务的完成序位：第 j 条请求的 TTFT = j × 单请求 prefill 服务时间。
    平均等待为 (B+1)/2 个服务间隔；P50/P75/P95/P99 取对应完成序位（有限批次上取 ceil）。 */
 function ttftQueueMs(serviceMs, B, pct){
-  const b = Math.max(1, Math.round(B || 1));
-  if(String(pct) === "mean") return serviceMs * (b + 1) / 2;
+  // 支持平均批容量B为小数：将其解释为 floor(B)/ceil(B) 的时间混合（低批占比 1-frac，高批 frac）。
+  // 整数B时完全退化为原公式；全部请求的TTFT分布按各批请求权重汇总后取分位。
+  const Bv = Math.max(1, Number.isFinite(B) ? B : 1);
+  const bLo = Math.floor(Bv), bHi = Math.ceil(Bv), frac = Bv - bLo;
+  if(String(pct) === "mean"){
+    if(frac < 1e-9) return serviceMs * (bLo + 1) / 2;
+    const wLo = (1 - frac) * bLo, wHi = frac * bHi;
+    return serviceMs * (wLo * (bLo + 1) / 2 + wHi * (bHi + 1) / 2) / Math.max(1e-9, wLo + wHi);
+  }
   const q = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[String(pct)] ?? 0.95;
-  return serviceMs * Math.max(1, Math.min(b, Math.ceil(q * b)));
+  if(frac < 1e-9) return serviceMs * Math.max(1, Math.min(bLo, Math.ceil(q * bLo)));
+  // 低批每请求权重(1-frac)/Bv；高批每请求权重frac/Bv。对j<=bLo，两个批都有等待j个间隔的请求。
+  const total = Bv; // (1-frac)*bLo + frac*bHi
+  let cum = 0;
+  for(let j = 1; j <= bHi; j++){
+    const w = (j <= bLo ? 1 : frac) / total;
+    cum += w;
+    if(cum >= q - 1e-12) return serviceMs * j;
+  }
+  return serviceMs * bHi;
 }
 
 /* 每个候选并发内的缓存命中固定点：命中率→perf→缓存→命中率。
@@ -1257,6 +1273,25 @@ function solvePlainShape(g, cfg, tier, shape, kvTok, actBytes, kvPerReq, budget,
       }
     }
     if(Bsla > 0) bestVal = evalAt(Bsla);
+  }
+  // 全局P95口径：整数B之上按时间混合相邻B，B_eff允许小数
+  if(Bsla > 0 && Bsla < hiB){
+    const qRaw = String(c.q === undefined ? c.slaPct : c.slaPct);
+    const qNum = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[String(c.slaPct)];
+    const hiNext = Math.min(hiB, Bsla + 1);
+    let candB = qNum ? Math.min(hiNext, Math.ceil(qNum * Bsla) / qNum) : hiNext;
+    let evC = evalAt(candB);
+    if(!evC.slaOk){
+      let lo = Bsla, hi = candB;
+      for(let it = 0; it < 14; it++){
+        const mid = (lo + hi) / 2;
+        const evM = evalAt(mid);
+        if(evM.slaOk){ lo = mid; bestVal = evM; }
+        else hi = mid;
+      }
+      candB = lo; evC = evalAt(candB);
+    }
+    Bsla = candB; bestVal = evC;
   }
   if(!Bsla){
     // B=1 已是最小排队与最高单流速度；若它也不达标，不能反推高并发达标。
@@ -1570,7 +1605,7 @@ function buildHbmCacheTier(cfg, m, shape, B, kvTok, perf, wBytes, attnW, expertW
   // 理想潜力求解(_idealCache)不把当前HBM前缀余量/活跃KV当作容量上限，避免R85被当前形状污染。
   if(freeBytes <= 0 && !cfg._idealCache) return null;
   const slotFree = Math.max(0, freeBytes - budget * shape.gpus * CAL.overHead);
-  const activeMem = activeKvBytesPerInst(cfg, m, shape, kvTok, B);
+  const activeMem = activeKvBytesPerInst(cfg, m, shape, kvTok, Math.ceil(B));
   const hbmCap = cfg._idealCache ? Number.MAX_SAFE_INTEGER : Math.max(0, slotFree - activeMem);
   // HBM前缀缓存命中时直接供attention使用，不需要像G2/G2.5/G3.5那样先读回；
   // 因此HBM前缀层不设独立的读回带宽/读回耗时约束，只受前缀容量约束。
@@ -2252,6 +2287,26 @@ function computeCore(cfg, noAlt){
           if(!b){
             b = 1; best = evalP(1);
           }
+          // 全局P95口径：允许在相邻整数批之间按时间比例混合，B_eff可为小数。
+          // q分位下，B∈(b,b+1)时第b+1条请求权重为frac/B；只要超阈值请求占比≤1-q仍满足全请求P95。
+          if(b > 0 && b < Math.min(slots, 4096)){
+            const qRaw = String(cfg.slaPct);
+            const qNum = ({"50":0.50, "75":0.75, "95":0.95, "99":0.99})[qRaw];
+            const hiNext = Math.min(slots, b + 1);
+            let candB = qNum ? Math.min(hiNext, Math.ceil(qNum * b) / qNum) : hiNext;
+            let evC = evalP(candB);
+            if(!evC.slaOk){ // 缓存/读回随B变化时保守二分出最大可行小数B
+              let lo = b, hi = candB;
+              for(let it = 0; it < 14; it++){
+                const mid = (lo + hi) / 2;
+                const evM = evalP(mid);
+                if(evM.slaOk){ lo = mid; best = evM; }
+                else hi = mid;
+              }
+              candB = lo; evC = evalP(candB);
+            }
+            b = candB; best = evC;
+          }
           conc = b;
           perf = best.pp;
           effP = best.eff;
@@ -2441,7 +2496,7 @@ function computeCore(cfg, noAlt){
         while(!pAllSla && pAdjust++ < 64){
           let changed = false;
           for(const x of finalMix.p){
-            if(!x.slaOk && x.conc > 1){ x.conc--; changed = true; }
+            if(!x.slaOk && x.conc > 1){ x.conc = Math.max(1, Math.floor(x.conc - 1e-9)); changed = true; }
           }
           if(!changed) break;
           actualPMix = evalPMixedCache(cfg, m, finalMix.p, kvPerReq, kvTok,
@@ -2579,7 +2634,7 @@ function computeCore(cfg, noAlt){
       const w = weightFootprint(x.shape, wBytes, attnW, expertW);
       wCluster += x.n * w;
       pGpus += x.n * x.shape.gpus;
-      const act = activeKvBytesPerInst(cfg, m, x.shape, kvTok, x.conc);
+      const act = activeKvBytesPerInst(cfg, m, x.shape, kvTok, Math.ceil(x.conc));
       const remInst = Math.max(0, budget * x.shape.gpus - w - act - budget * x.shape.gpus * CAL.overHead);
       pInFlight += x.n * act;
       prefixHbm += x.n * remInst;
@@ -2602,7 +2657,7 @@ function computeCore(cfg, noAlt){
     wCluster = nopd.nInst * w;
     kvInstances = nopd.nInst;
     residentPerInst = nopd.bRes;
-    const act = activeKvBytesPerInst(cfg, m, nopd.shape, kvTok, nopd.bRes);
+    const act = activeKvBytesPerInst(cfg, m, nopd.shape, kvTok, Math.min(nopd.slots, Math.ceil(nopd.bRes)));
     const remInst = Math.max(0, budget * nopd.shape.gpus - w - act - budget * nopd.shape.gpus * CAL.overHead);
     kvInFlight = nopd.nInst * act;
     prefixHbm = nopd.nInst * remInst;
@@ -2641,7 +2696,7 @@ function computeCore(cfg, noAlt){
   const chosenKvShard = kvShardOf(m, chosenShape);
   const chosenStateShard = stateShardOf(m, chosenShape);
   const chosenInflight = usePD ? Math.max(1, Math.min(pd.best.dConc, pd.best.dSlots || pd.best.dConc))
-                              : Math.max(1, Math.min(nopd.bRes, nopd.slots));
+                              : Math.max(1, Math.min(nopd.slots, Math.ceil(nopd.bRes)));
   const chosenKvOnly = Math.max(cfg.ctxLen, cfg.inLen + cfg.outLen) * kvTok;
   const chosenStateReq = hasLinearState(m) ? fixedStateBytesOf(m) * CAL.mambaSlotsPerReq : 0;
   const perGPUMem = chosenFootprint / chosenShape.gpus
