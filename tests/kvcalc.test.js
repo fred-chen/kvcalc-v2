@@ -2859,6 +2859,7 @@ test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明�
   let r=h.compute(base);
   assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.rate,2)}<span class="u">reqs/s</span></div>`), '主值=实际请求吞吐率reqs/s');
   assert.ok(html.includes(`平均并发 ${api.fmt(r.pd.best.conc,1)} 条`), '说明文字中保留平均并发');
+  assert.ok(html.includes(`平均停留 ${api.fmt(r.pd.best.conc/r.pd.best.rate,2)} s`), '说明文字显示平均请求停留时间');
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}'), 'KPI网格5列');
   assert.ok(!page.includes('reqs/m'), '页面不再使用reqs/m');
@@ -2872,6 +2873,7 @@ test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明�
   assert.ok(html.includes('<div class="k">请求吞吐率</div>'), '不分离首卡请求吞吐率');
   assert.ok(html.includes(`<div class="v">${api.fmt(splitRate,2)}<span class="u">reqs/s</span></div>`), '不分离主值=请求吞吐率reqs/s');
   assert.ok(html.includes(`平均并发 ${api.fmt(r.nopd.concurrency,1)} 条`), '不分离说明中保留平均并发');
+  assert.ok(html.includes(`平均停留 ${api.fmt(r.nopd.concurrency/splitRate,2)} s`), '不分离说明显示平均请求停留时间');
 });;;
 
 test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单流decode', () => {
