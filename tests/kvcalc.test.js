@@ -162,7 +162,9 @@ test('SLA 优先：单流达标选 TP2；全部不达标时也不推荐更差的
   assert.equal(bad.nopd.slaOk, false, '目标 100 tok/s 没有形状能达到');
   assert.equal(bad.shape.TP, 2, '退回时按 SLA 裕度选 TP2，而不是并发更大的 TP1×2');
   assert.equal(bad.nopd.bRes, 1, '没有达标并发时按单流观察，不能把最大槽位容量假装成推荐');
-  assert.equal(bad.nopd.concurrency, 1, 'SLA 未达标时并发用户数也按 B=1，而不是 Little 理论值');
+  const badRate = bad.nopd.tInst / (bad.cfg.inLen + bad.cfg.outLen);
+  const badLittle = badRate * (bad.nopd.ttftMean / 1000 + bad.cfg.outLen / bad.nopd.perf.decodePerStream);
+  assert.ok(Math.abs(bad.nopd.concurrency - badLittle) < 1e-9, 'SLA未达时也按平均并发(吞吐率×平均停留)口径，不再强制整数B=1');
 });
 
 test('HBM 在途是硬上限：b 不超过槽位，KV 只增加下层容量', () => {
@@ -2842,7 +2844,7 @@ test('KPI增加请求吞吐率卡：位于并发数之前，请求吞吐率=服�
   api.render();
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('class="kpi"><div class="k">请求吞吐率</div>'), 'PD模式有请求吞吐率卡');
-  assert.ok(html.indexOf('<div class="k">请求吞吐率</div>') < html.indexOf('<div class="k">最大并发请求数</div>'), '请求吞吐率在并发卡之前');
+  assert.ok(html.indexOf('<div class="k">请求吞吐率</div>') < html.indexOf('<div class="k">平均并发请求数</div>'), '请求吞吐率在并发卡之前');
   let cfg=api.readCfg(); let r=api.computeAuto(cfg);
   assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.rate*60,0)}<span class="u">reqs/m</span></div>`), '请求吞吐率数值=PD实际服务率×60');
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
