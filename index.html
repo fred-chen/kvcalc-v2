@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.34 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.35 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -3315,19 +3315,31 @@ function renderRateAlert(r){
     const pInst = pMix.reduce((s,x) => s + x.n, 0), dInst = dMix.reduce((s,x) => s + x.n, 0);
     if(pSupply < dSupply - 1e-6){
       const pConcText = pMix.length ? pMix.map(x => fmt(x.conc, 2)).join('/') : '—';
-      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} reqs/s < D池能力 ${fmt(dSupply,2)} reqs/s；P池 ${pInst} 实例，每实例平均批次 ${pConcText} 条（小数B为时间混合相邻整数批，实际峰值取ceil），P池TTFT约 ${fmt(r.pd.pTtftQ,0)}ms（目标 ${fmt(r.cfg.ttftTarget,0)}ms），prefill/TP-PP形态与混合批次共同限制`);
+      let batchLimit = '';
+      try {
+        const pPerf = r.pd.pPerf, pCache = r.pd.pCache;
+        const bNow = pMix.length ? pMix[0].conc : 0;
+        const bNext = Math.ceil(bNow + 1e-9);
+        const effP = Number.isFinite(r.pd.pEffHit) ? r.pd.pEffHit : r.effHit;
+        const serviceMs = r.cfg.inLen * (1 - effP) / Math.max(1, pPerf.prefillTps) * 1000
+                        + ((pCache && pCache.readMs) || 0);
+        const tNext = ttftQueueMs(serviceMs, bNext, r.cfg.slaPct)
+                    + (pPerf.prefillFillMs || 0) + (r.pd.xferMs || 0);
+        if(tNext > r.cfg.ttftTarget) batchLimit = `；当前P95 ${msf(r.pd.pTtftQ,0)}≤目标 ${msf(r.cfg.ttftTarget,0)}，但下一档B=${bNext}估算P95≈${msf(tNext,0)}>目标，P批次被TTFT封顶；提高P供给需增加G4设备/降低读回延迟或提升prefill供给`;
+      } catch(e){}
+      factors.push(`P侧受限：P池供给 ${fmt(pSupply,2)} reqs/s < D池能力 ${fmt(dSupply,2)} reqs/s；P池 ${pInst} 实例，每实例平均批次 ${pConcText} 条（小数B为时间混合；实际峰值取ceil）${batchLimit||`，P池P95 TTFT ${msf(r.pd.pTtftQ,0)}（目标 ${msf(r.cfg.ttftTarget,0)}）`}`);
     } else if(dSupply < pSupply - 1e-6){
       factors.push(`D侧decode受限：D池能力 ${fmt(dSupply,2)} reqs/s < P供给 ${fmt(pSupply,2)} reqs/s；每流 decode ${fmt(r.pd.dPerf && r.pd.dPerf.decodePerStream || 0,1)} tok/s × ${dInst} 个D实例 ÷ outLen ${fmt(r.cfg.outLen,0)}，受decode目标 ${fmt(r.cfg.tpsTarget,0)} tok/s限制`);
     } else {
       factors.push(`P/D双侧供给接近：P ${fmt(pSupply,2)} reqs/s、D ${fmt(dSupply,2)} reqs/s；受限当前并行形态与SLA离散档位`);
     }
     const slow = ((r.kv && r.kv.cache && r.kv.cache.layers) || []).filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
-    if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs,1)}ms/请求（读带宽${fmt((l.readBw||0)/1e9,1)}GB/s）`).join('、')}`);
+    if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${msf(l.readMs,1)}/请求（读带宽${fmtBw((l.readBw||0)/1e9,1)}）`).join('、')}`);
   } else if(r.nopd){
     const n = r.nopd;
     factors.push(`一体化形态：${n.nInst || 0} 实例 × 单实例 ${fmt(n.tInst || 0,2)} reqs/s；活跃批 ${fmt(n.concPerInst || 0,1)} 条/实例，受 ${n.concBind || 'SLA/HBM'} 约束（HBM槽位 ${fmt(n.slots||0,0)}）`);
     const slow = ((r.kv && r.kv.cache && r.kv.cache.layers) || []).filter(l => (l.readMs || 0) > 0).sort((a,b) => (b.readMs || 0) - (a.readMs || 0));
-    if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${fmt(l.readMs,1)}ms/请求`).join('、')}`);
+    if(slow.length) factors.push(`KV读回：${slow.slice(0,3).map(l => `${l.name}约${msf(l.readMs,1)}/请求`).join('、')}`);
   }
   const cap = r.peakModel.capacityFraction;
   if(cap != null && cap < 0.999) factors.push(`KV容量比例 ${fmt(cap*100,1)}% <100%，历史前缀无法全部驻留`);
