@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.29 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.30 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -4200,7 +4200,7 @@ function renderKV(r, cfg){
   const sizing = g4SizingInfo(r, cfg);
   const mixedP = !!(r.usePD && r.pd && r.pd.pMix && r.pd.pMix.length > 1);
   const recInfo = (!mixedP && lastG4Rec && lastG4Rec.key === g4RecKey(cfg)) ? lastG4Rec : null;
-  const recRowHtml = mixedP ? "" : `<tr><td>推荐最小G3.5台数（综合）</td><td class="num">${recInfo ? `${fmt(recInfo.n, 0)} 台` : '—'}</td><td>${recInfo ? `容量 ${sizing.capNeed != null ? fmt(sizing.capNeed,0) : '—'} 台、聚合带宽 ${sizing.bwNeed != null ? fmt(sizing.bwNeed,0) : '—'} 台与TTFT/SLA读回延迟共同可行最小台数；与“推荐”按钮一致` : '改参数后点击“推荐”计算综合最小台数'}</td></tr>`;
+  const recRowHtml = mixedP ? "" : `<tr><td>推荐最小G3.5台数（综合）</td><td class="num">${recInfo ? `${fmt(recInfo.n, 0)} 台` : '—'}</td><td>${recInfo ? `SLA达标且请求吞吐率最大的最小台数；与“推荐”按钮一致` : '改参数后点击“推荐”计算综合最小台数'}</td></tr>`;
   const rawHistLen = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : (r.cfg.histLen || 0);
   const cacheInstances = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
   const cacheTimeText = kvRetainText(r);
@@ -4425,55 +4425,39 @@ async function recommendG4N(){
       }
       return found;
     }
-    const capValid = m => m.capOk && m.g4Active;
-    const capMinN = await firstTrue(0, satN, capValid, "定位容量覆盖/生效门槛");
-    let bestSla = null, bestAny = null, capMin = capMinN;
-    if(capMinN == null){
-      // 未找到容量覆盖100%且G3.5生效的候选：仍沿用原兜底
-      const answer = capMinN != null ? capMinN : Math.max(capNeed, 1);
-      const note = `节点存储总带宽在约 ${satN} 台后饱和；未找到容量覆盖100%且G3.5生效的候选，推荐满足容量覆盖的最小 ${answer} 台。`;
-      const el = $("g4N");
-      if(el){ preserveRecNote = true; el.value = String(answer); render(); preserveRecNote = false; }
-      showRecNote(note, false);
-      return;
-    }
     const fullTol = 1e-3 * Math.max(1, targetRate);
-    const fullPred = m => capValid(m) && m.slaOk && m.gap <= fullTol;
-    const fullN = await firstTrue(capMinN, satN, fullPred, "查找达到全命中理论的最小台数");
     let chosen = null, answer = null, note = "", good = false;
+    // 目标：在满足SLA的候选中，尽量达到最大请求吞吐率；并列取最小台数。
+    const fullPred = m => m.slaOk && m.gap <= fullTol;
+    const fullN = await firstTrue(0, satN, fullPred, "查找SLA达标且达到理论最大的最小台数");
     if(fullN != null){
       chosen = await evalN(fullN, "确认最小台数");
       answer = fullN;
       good = true;
-      note = `已达到容量覆盖100% + 全命中理论服务率；推荐最小 ${answer} 台。`;
+      note = `推荐最小 ${answer} 台：SLA达标，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，已达到全命中理论最大 ${fmt(targetRate, 2)} reqs/s。`;
     } else {
-      // 目标在搜索范围内不可达：按SLA优先找最接近者。吞吐随G4台数单调趋近平台，二分找最小达到平台缺口的台数。
-      const satM = await evalN(satN, "评估饱和点");
-      if(capValid(satM)){
-        const targetGap = satM.gap;
-        const plateauPred = m => capValid(m) && m.gap <= targetGap + 1e-9 && m.slaOk;
-        const plateauN = await firstTrue(capMinN, satN, plateauPred, "查找最接近理论值的最小台数");
-        if(plateauN != null){
-          chosen = await evalN(plateauN, "确认最接近台数");
-        } else if(satM.slaOk){
-          chosen = satM;
-        } else {
-          // SLA未达时沿用最佳SLA候选（若存在）或最接近候选
-          const anyPred = m => capValid(m) && m.gap <= targetGap + 1e-9;
-          const anyN = await firstTrue(capMinN, satN, anyPred, "查找无SLA候选中的最接近台数");
-          chosen = anyN != null ? await evalN(anyN, "确认最接近台数") : satM;
-        }
+      const satM = await evalN(satN, "评估最大吞吐平台");
+      const targetGap = satM.gap;
+      const plateauPred = m => m.slaOk && m.gap <= targetGap + 1e-9;
+      const plateauN = await firstTrue(0, satN, plateauPred, "查找SLA达标且吞吐最大的最小台数");
+      if(plateauN != null) chosen = await evalN(plateauN, "确认最小台数");
+      else if(satM.slaOk) chosen = satM;
+      else {
+        const anyPred = m => m.gap <= targetGap + 1e-9;
+        const anyN = await firstTrue(0, satN, anyPred, "查找吞吐最接近最大值的台数");
+        chosen = anyN != null ? await evalN(anyN, "确认台数") : satM;
       }
       if(chosen){
         answer = chosen.n;
-        bestSla = chosen.slaOk ? chosen : null;
-        bestAny = chosen;
-        const reached = chosen.gap <= fullTol;
-        good = reached && chosen.slaOk;
-        note = `${chosen.slaOk ? 'SLA已达' : 'SLA未达'}；在搜索范围内 ${answer} 台的实际服务率最接近全命中理论 ${fmt(targetRate, 2)} req/s（约 ${fmt(chosen.rate, 2)} req/s，缺口 ${fmt(chosen.gap, 2)} req/s）${chosen.slaOk ? '' : '，已选最接近台数'}。`;
+        good = chosen.slaOk && chosen.gap <= fullTol;
+        if(chosen.slaOk){
+          note = `推荐最小 ${answer} 台：SLA达标，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s 为搜索范围内最大；全命中理论最大 ${fmt(targetRate, 2)} reqs/s，缺口 ${fmt(chosen.gap, 2)} reqs/s。`;
+        } else {
+          note = `推荐 ${answer} 台：SLA未达，已选搜索范围内请求吞吐率最接近理论最大 ${fmt(targetRate, 2)} reqs/s 的候选（${fmt(chosen.rate, 2)} reqs/s，缺口 ${fmt(chosen.gap, 2)} reqs/s）。`;
+        }
       } else {
-        answer = Math.max(capNeed, 1);
-        note = `未找到可用候选，回退到容量覆盖最小 ${answer} 台。`;
+        answer = Math.max(1, Math.min(satN, capNeed));
+        note = `未找到可用候选，回退到 ${answer} 台。`;
       }
     }
     const curCfg = readCfg();

@@ -2570,6 +2570,7 @@ test('27B持久化候选回退仍显示SSD寿命估算；1000台不再误报写�
 });
 
 test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最小容量台数并提示，而非1000台', async () => {
+  api.setObjective('throughput');
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2582,7 +2583,7 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
   await api.recommendG4N();
   assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后按最接近服务率推荐25台');
   const note = h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('SLA已达') && note.includes('最接近全命中理论'), '推荐说明应给出最接近理论服务率');
+  assert.ok(note.includes('SLA达标') && note.includes('已达到全命中理论最大'), '推荐说明给出SLA达标与达到理论最大吞吐');
 });
 
 test('设备台数输入框随字段行控件列拉伸，支持3位以上数字且推荐按钮不挤压', () => {
@@ -2943,7 +2944,7 @@ test('推荐算法：目标服务率不可达时推荐最接近台数（非退�
   const rec = Number(h.document.getElementById('g4N').value);
   const note = h.document.getElementById('g4NRecNote').textContent;
   assert.equal(rec, 5, 'satN=5时选5台最接近目标（不是退回更小容量台数）');
-  assert.ok(note.includes('SLA已达') && note.includes('最接近全命中理论'), '提示最接近服务率');
+  assert.ok(note.includes('SLA达标') && note.includes('为搜索范围内最大') && note.includes('缺口'), '提示SLA达标与搜索范围最大吞吐缺口');
   assert.ok(!note.includes('已达到容量覆盖100% + 全命中理论服务率'), '目标不可达不谎称已达到');
   const r = h.compute({...base, g4N:rec});
   const full = r.peakModel.fullHitRate;
@@ -3139,11 +3140,11 @@ test('页面刷新自动执行推荐：默认参数不再固定6台，自动推�
   assert.notEqual(rec,6,'默认参数下不固定为6');
   assert.equal(rec,8,'默认参数自动推荐8台');
   const note=h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('已达到容量覆盖100% + 全命中理论服务率') && !note.includes('容量需'), '推荐说明保持简短，不在说明中单独解释');
+  assert.ok(note.includes('推荐最小 8 台：SLA达标') && !note.includes('容量需') && !note.includes('聚合带宽需'), '推荐说明只给SLA与最大请求吞吐率，不单独解释容量/带宽');
   const html=h.document.getElementById('out').innerHTML;
   const recRow=html.indexOf('推荐最小G3.5台数（综合）');
   assert.ok(recRow>=0 && html.slice(recRow, recRow+500).includes('>8 台<'), '输出区综合推荐行与推荐按钮对齐');
-  assert.ok(html.slice(recRow,recRow+600).includes('共同可行最小台数；与“推荐”按钮一致'), '综合行说明共同可行最小台数');
+  assert.ok(html.slice(recRow,recRow+600).includes('SLA达标且请求吞吐率最大的最小台数；与“推荐”按钮一致'), '综合行说明SLA+最大请求吞吐率最小台数');
 });
 
 test('推荐读取当前SLA分位：P99结果与输出综合行匹配；推荐中途改参数丢弃旧结果', async () => {
