@@ -369,7 +369,7 @@ test('带宽显示使用 GB/s 或 TB/s，不出现 k GB/s', () => {
   const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(page.includes('RDMA 点到点带宽'));
   assert.ok(page.includes('GB/s / 节点'));
-  assert.ok(page.includes('超节点域内节点数'));
+  assert.ok(page.includes('SCALE-UP域内互联节点数') && !page.includes('超节点域内节点数'));
 });
 
 
