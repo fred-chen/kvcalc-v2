@@ -8,7 +8,7 @@ const DEFAULT_INPUTS = {
   histLen: 47600, newLen: 8400, outLen: 700, ttftTarget: 2240, tpsTarget: 80,
   busyFrom: 10, busyTo: 17, busyLoad: 100, idleLoad: 30,
   pd: false, pdMode: 'split', g1On: true, g2On: true, g25On: true, g4On: true,
-  g2GB: 512, g25GB: 1024, g4CapTB: 384, g4Bw: 240, g4N: 6, nodeStoreBw: 80,
+  g2GB: 384, g25GB: 640, g4CapTB: 384, g4Bw: 240, g4N: 6, nodeStoreBw: 80,
   wsHours: 2, freshSessionPct: 0, kvHitDist: 'uniform',
   dwpd: 1, lifeYr: 5, slaPct: '95',
   inflight: 0, tpForce: 0, ppForce: 0

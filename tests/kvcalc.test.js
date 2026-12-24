@@ -448,7 +448,8 @@ test('G2.5 RDMA 容量按每节点计，总量 = 每节点 × 节点数', () => 
   assert.ok(!r.error);
   const t = r.kv.tiers.find(x => x.k.includes('G2.5'));
   assert.ok(t, 'G2.5 tier exists');
-  assert.equal(t.capGB, 1024 * 128);
+  assert.equal(t.capGB, 640 * 128);
+  assert.equal(r.cfg.g2GB, 384, '默认G2每节点384GB');
 });
 
 test('KV 开关：关闭时命中0且全量重算；开启按峰值容量比例命中；prefill/decode 吞吐随并发上升后有界饱和', () => {
@@ -505,7 +506,8 @@ test('G2 私有、G2.5/G4 共享：容量按实例切分方式不同', () => {
   assert.ok(g2 && g25);
   assert.ok(Math.abs(g2.capPerInst - g2.capGB / r.nopd.nInst) < 1e-6, 'G2 本地容量按实例均分');
   assert.ok(Math.abs(g25.capPerInst - g25.capGB / r.nopd.nInst) < 1e-6, 'G2.5 共享池按实例公平份额参与容量覆盖，避免每实例重复使用全集群容量');
-  assert.equal(g25.capGB, 1024 * r.cfg.nodes);
+  assert.equal(g25.capGB, 640 * r.cfg.nodes);
+  assert.equal(r.cfg.g2GB, 384);
   assert.ok(g25.slotsCluster >= g25.slotsPerInst);
 });
 

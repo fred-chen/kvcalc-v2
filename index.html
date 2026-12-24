@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.33 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.34 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -425,8 +425,8 @@
         <div class="kv-settings">
           <div class="kv-group">
             <div class="kv-subhead">G2 / G2.5 每计算节点缓存容量</div>
-            <div class="kv-field-row"><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="512" min="0" max="65536"></div>
-            <div class="kv-field-row"><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="1024" min="0" max="1048576"></div>
+            <div class="kv-field-row"><label>G2 主机内存缓存 <span class="q">每节点 GB</span></label><input type="number" id="g2GB" value="384" min="0" max="65536"></div>
+            <div class="kv-field-row"><label>G2.5 RDMA 池 <span class="q">每节点 GB</span></label><input type="number" id="g25GB" value="640" min="0" max="1048576"></div>
           </div>
           <div class="kv-group">
             <div class="kv-subhead">G3.5 持久化存储设备</div>
@@ -859,8 +859,8 @@ function readCfg(){
     g2On: !!($("g2On") && $("g2On").checked),
     g25On: !!($("g25On") && $("g25On").checked),
     g4On: !!($("g4On") && $("g4On").checked),
-    g2GB: Math.max(0, num("g2GB", 512)),
-    g25GB: Math.max(0, num("g25GB", 1024)),
+    g2GB: Math.max(0, num("g2GB", 384)),
+    g25GB: Math.max(0, num("g25GB", 640)),
     g4CapTB: Math.max(0, num("g4CapTB", 384)),
     g4Bw: Math.max(0, num("g4Bw", 240)),
     g4N: Math.max(0, Math.round(num("g4N", 6))),
