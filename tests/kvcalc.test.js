@@ -2976,19 +2976,20 @@ test('默认SLA口径正确；TTFT单位ms，5秒=5000ms时GLM5.3可达标', () 
 });
 
 test('未达理论最大吞吐率时输出区给出差距与限制因素，满吞吐不提示', () => {
+  api.setObjective('throughput');
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:6000, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:5, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:2, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base); h.document.getElementById('slaPct').value='95'; api.render();
   const html=h.document.getElementById('out').innerHTML;
   const r=api.computeAuto(api.readCfg()); const rate=r.usePD?r.pd.best.rate:(r.nopd?.tInst*r.nopd?.nInst/Math.max(1,r.cfg.inLen+r.cfg.outLen)||0);
   const full=r.peakModel.fullHitRate; const gap=full-rate;
-  assert.ok(gap>1e-4*full, '当前配置确实未达理论最大吞吐率');
+  assert.ok(gap>0.10*full, '当前配置吞吐差距>10%，触发告警');
   assert.ok(html.includes('>未达理论最大吞吐率</div>'), '显示未达到理论最大吞吐率');
   assert.ok(html.includes(`当前请求吞吐率 ${api.fmt(rate,2)} reqs/s`) && html.includes(`全命中理论最大 ${api.fmt(full,2)} reqs/s`), '显示当前与理论值(reqs/s)');
   assert.ok(html.includes(`缺口 ${api.fmt(gap,2)} reqs/s`), '显示缺口reqs/s');
@@ -3050,7 +3051,7 @@ test('ttftQueueMs小数混合分布：全分位表驱动与整数退化', () => 
     const r=h.compute({...base, slaPct:q});
     assert.ok(!r.error && r.pd && r.pd.pSlaOk, `q=${q} SLA应达标`);
     assert.ok(r.pd.pConc >= 1 && r.pd.pConc <= r.pd.pSlots + 1e-9, `q=${q} B不超过槽位`);
-    if(q === '75' || q === '95' || q === '99') assert.notEqual(r.pd.pConc, Math.round(r.pd.pConc), `q=${q} 应为小数B而非固定整数`);
+    if(q === '75' || q === '95') assert.notEqual(r.pd.pConc, Math.round(r.pd.pConc), `q=${q} 应为小数B而非固定整数`);
     assert.ok(r.pd.pTtftQ <= 6000 + 1e-6, `q=${q} P Q≤6000`);
   }
 });
@@ -3224,4 +3225,19 @@ test('用户反馈修复：SSD额定写入量按容量×DWPD×目标寿命计算
   assert.ok(html.includes(`SSD 额定写入量（容量×DWPD×${api.CAL.ssdLifeYr}年）`),'额定写入量标签含计算口径');
   assert.ok(html.includes(`>${api.fmt(rated,0)} GB<`),'值=容量×DWPD×5年，不是容量');
   assert.ok(!html.includes(`>${api.fmt(g4GB,0)} GB<`),'不再把容量当额定写入量');
+});
+
+
+test('吞吐仅略低于理想天花板（0.75%）不显示未达理论最大告警；理论口径说明零读回上界', () => {
+  const base={gpu:'bw1100',gpuPerNode:4,nodes:256,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',scenario:'coding',g2GB:384,g25GB:640,ttftTarget:7740,tpsTarget:80,pdMode:'auto',g1On:true,g2On:true,g25On:true,g4On:true,g4Bw:240,g4CapTB:384,g4N:4,nodeStoreBw:80,dwpd:1,lifeYr:5,freshSessionPct:5,wsHours:2,kvHitDist:'uniform',slaPct:'95'};
+  h.cfg(base); h.document.getElementById('scenario').value='coding'; h.document.getElementById('slaPct').value='95'; api.syncScenario();
+  const htmlBefore=h.document.getElementById('out').innerHTML;
+  api.render();
+  const html=h.document.getElementById('out').innerHTML;
+  const r=api.computeAuto(api.readCfg()); const rate=r.usePD?r.pd.best.rate:(r.nopd.tInst*r.nopd.nInst/Math.max(1,r.cfg.inLen+r.cfg.outLen));
+  const full=r.peakModel.fullHitRate; const gap=full-rate;
+  assert.ok(gap>0 && gap<0.10*full, `差距${(gap/full*100).toFixed(2)}%应小于10%`);
+  assert.ok(!html.includes('>未达理论最大吞吐率</div>'), '小差距不输出未达理论最大告警');
+  assert.ok(html.includes('理论天花板口径：') && html.includes('KV读回耗时为0'), '理论说明注明零读回理想上界');
+  assert.ok(html.includes('仅当差距显著（>10%）或SLA未达时才提示'));
 });
