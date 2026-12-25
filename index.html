@@ -295,7 +295,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.37 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.38 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -4215,7 +4215,7 @@ function renderKV(r, cfg){
   const sizing = g4SizingInfo(r, cfg);
   const mixedP = !!(r.usePD && r.pd && r.pd.pMix && r.pd.pMix.length > 1);
   const recInfo = (!mixedP && lastG4Rec && lastG4Rec.key === g4RecKey(cfg)) ? lastG4Rec : null;
-  const recRowHtml = mixedP ? "" : `${recInfo ? `<tr><td>推荐最小G3.5台数（经济推荐）</td><td class="num">${fmt(recInfo.n, 0)} 台</td><td>SLA达标、容量覆盖100%且请求吞吐率达到可实现最大99%的最小台数${recInfo.econPct != null ? `（当前${fmt(recInfo.econPct,2)}%）` : ''}；与“推荐”按钮一致</td></tr>${recInfo.fullN != null ? `<tr><td>理论满配G3.5台数（参考）</td><td class="num">${fmt(recInfo.fullN, 0)} 台</td><td>达到全命中理论最大请求吞吐率的最小台数；仅在必须追求100%理论峰值时选用</td></tr>` : ''}` : `<tr><td>推荐最小G3.5台数（经济推荐）</td><td class="num">—</td><td>改参数后点击“推荐”计算经济推荐台数</td></tr>`}`;
+  const recRowHtml = mixedP ? "" : `${recInfo ? `<tr><td>推荐最小G3.5台数（经济推荐）</td><td class="num">${fmt(recInfo.n, 0)} 台</td><td>SLA达标、容量覆盖100%下按每台G4请求吞吐最优的最小台数${recInfo.econPct != null ? `（当前为可实现最大${fmt(recInfo.econPct,2)}%）` : ''}；与“推荐”按钮一致</td></tr>${recInfo.fullN != null ? `<tr><td>理论满配G3.5台数（参考）</td><td class="num">${fmt(recInfo.fullN, 0)} 台</td><td>达到全命中理论最大请求吞吐率的最小台数；仅在必须追求100%理论峰值时选用</td></tr>` : ''}` : `<tr><td>推荐最小G3.5台数（经济推荐）</td><td class="num">—</td><td>改参数后点击“推荐”计算经济推荐台数</td></tr>`}`;
   const rawHistLen = Number.isFinite(r.cfg._rawHistLen) ? r.cfg._rawHistLen : (r.cfg.histLen || 0);
   const cacheInstances = r.usePD ? (r.pd && r.pd.best ? r.pd.best.pInstances : 1) : (r.nopd ? r.nopd.nInst : 1);
   const cacheTimeText = kvRetainText(r);
@@ -4441,52 +4441,55 @@ async function recommendG4N(){
       return found;
     }
     const fullTol = 1e-3 * Math.max(1, targetRate);
-    // 经济推荐：SLA达标、容量覆盖100%、请求吞吐率达到可实现最大值99%的最小台数。
-    // 同时求理论满配台数作极端峰值参考。
+    // 经济推荐：SLA达标 + 容量覆盖100%下，按“每台G4带来的请求吞吐（rate/n）”最优；
+    // 不再使用固定99%阈值（离散台阶会让阈值处出现反直觉跳档）。
     const satM = await evalN(satN, "评估可实现最大吞吐");
     const maxRate = (satM && Number.isFinite(satM.rate) && satM.rate > 0) ? satM.rate : targetRate;
-    const econThreshold = maxRate * 0.99;
     const capValid = m => m.capOk && m.g4Active;
     const fullPred = m => capValid(m) && m.slaOk && m.gap <= fullTol;
     const fullN = await firstTrue(0, satN, fullPred, "查找理论满配最小台数");
-    const econPred = m => capValid(m) && m.slaOk && m.rate >= econThreshold - 1e-9;
-    const econN = await firstTrue(0, satN, econPred, "查找经济推荐最小台数");
-    let chosen = null, answer = null, note = "", good = false;
-    let econPct = null;
-    if(econN != null){
-      chosen = await evalN(econN, "确认经济推荐台数");
-      answer = econN;
-      econPct = maxRate > 0 ? chosen.rate / maxRate * 100 : 0;
-      good = chosen.slaOk && chosen.capOk;
-      if(fullN != null && fullN === econN){
-        note = `推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，已达到可实现最大 ${fmt(maxRate, 2)} reqs/s（全命中理论最大 ${fmt(targetRate, 2)} reqs/s）。`;
-      } else if(fullN != null){
-        note = `经济推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，达到可实现最大 ${fmt(maxRate, 2)} reqs/s 的 ${fmt(econPct, 2)}%（全命中理论最大 ${fmt(targetRate, 2)}）；理论满配最少 ${fullN} 台，继续加台仅提升 ${fmt(targetRate - chosen.rate, 2)} reqs/s。`;
-      } else {
-        note = `经济推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，达到可实现最大 ${fmt(maxRate, 2)} reqs/s 的 ${fmt(econPct, 2)}%；搜索范围内未找到达到全命中理论最大 ${fmt(targetRate, 2)} reqs/s 的台数。`;
-      }
-    } else {
-      // fallback: no economic candidate; use previous plateau / SLA closest logic
-      const targetGap = satM ? satM.gap : targetRate;
-      const plateauPred = m => capValid(m) && m.slaOk && m.gap <= targetGap + 1e-9;
-      const plateauN = await firstTrue(0, satN, plateauPred, "查找SLA达标且吞吐最大的最小台数");
-      if(plateauN != null) chosen = await evalN(plateauN, "确认最小台数");
-      else if(satM && satM.slaOk && capValid(satM)) chosen = satM;
-      else {
-        const anyPred = m => capValid(m) && m.gap <= targetGap + 1e-9;
-        const anyN = await firstTrue(0, satN, anyPred, "查找吞吐最接近最大值的台数");
-        chosen = anyN != null ? await evalN(anyN, "确认台数") : satM;
+    const basePred = m => capValid(m) && m.slaOk;
+    const capMinN = await firstTrue(0, satN, basePred, "查找SLA达标且容量100%的最小台数");
+    let chosen = null, answer = null, note = "", good = false, econPct = null;
+    if(capMinN != null){
+      const hiN = fullN != null ? fullN : satN;
+      let bestScore = -Infinity;
+      for(let n = capMinN; n <= hiN; n++){
+        const m = await evalN(n, "比较每台G4的请求吞吐");
+        if(!m || !capValid(m) || !m.slaOk) continue;
+        const score = m.rate / Math.max(1, n);
+        if(score > bestScore + 1e-12){ bestScore = score; chosen = m; }
       }
       if(chosen){
         answer = chosen.n;
+        econPct = maxRate > 0 ? chosen.rate / maxRate * 100 : 0;
         good = chosen.slaOk && chosen.capOk;
-        note = `${chosen.slaOk ? '推荐最小' : '推荐'} ${answer} 台：${chosen.slaOk ? 'SLA达标、容量覆盖100%，' : 'SLA未达，'}请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s${chosen.slaOk ? `，达到可实现最大 ${fmt(maxRate, 2)} reqs/s 的 ${fmt(maxRate>0?chosen.rate/maxRate*100:0,2)}%（全命中理论最大 ${fmt(targetRate, 2)}）` : `，为搜索范围内最接近理论最大 ${fmt(targetRate,2)} 的候选`}。`;
+        if(fullN != null && fullN === answer){
+          note = `推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，已达到可实现最大 ${fmt(maxRate, 2)} reqs/s（全命中理论最大 ${fmt(targetRate, 2)} reqs/s）。`;
+        } else if(fullN != null){
+          note = `经济推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，为可实现最大 ${fmt(maxRate, 2)} reqs/s 的 ${fmt(econPct, 2)}%（全命中理论最大 ${fmt(targetRate, 2)}）；按每台G4吞吐最优选择；理论满配最少 ${fullN} 台，继续加台仅提升 ${fmt(targetRate - chosen.rate, 2)} reqs/s。`;
+        } else {
+          note = `经济推荐最小 ${answer} 台：SLA达标且容量覆盖100%，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s，为可实现最大 ${fmt(maxRate, 2)} reqs/s 的 ${fmt(econPct, 2)}%；按每台G4吞吐最优选择；搜索范围内未找到达到全命中理论最大 ${fmt(targetRate, 2)} reqs/s 的台数。`;
+        }
+      } else {
+        answer = Math.max(1, Math.min(satN, capMinN));
+        note = `未找到经济推荐候选，回退到 ${answer} 台。`;
+      }
+    } else {
+      // SLA+100%容量无可行候选：保底用当前最大吞吐平台（仍如实标SLA/容量状态）
+      const targetGap = satM ? satM.gap : targetRate;
+      const anyPred = m => m.gap <= targetGap + 1e-9;
+      const anyN = await firstTrue(0, satN, anyPred, "查找吞吐最接近最大值的台数");
+      chosen = anyN != null ? await evalN(anyN, "确认台数") : satM;
+      if(chosen){
+        answer = chosen.n;
+        good = false;
+        note = `推荐 ${answer} 台：${chosen.slaOk && capValid(chosen) ? 'SLA达标且容量覆盖100%' : 'SLA未达或容量覆盖不足'}，请求吞吐率 ${fmt(chosen.rate, 2)} reqs/s（为搜索范围内最接近全命中理论最大 ${fmt(targetRate, 2)} reqs/s 的候选）。`;
       } else {
         answer = Math.max(1, Math.min(satN, capNeed));
         note = `未找到可用候选，回退到 ${answer} 台。`;
       }
     }
-    // theoretical full reference even if fullN exists separately
     const theoryFullN = fullN;
     const curCfg = readCfg();
     const curPctEl = $("slaPct");

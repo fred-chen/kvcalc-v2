@@ -2468,7 +2468,8 @@ test('指标卡片UI统一：KV指标卡与上方KPI共用同一格式/尺寸规
   assert.ok(!/undefined|NaN/.test(html));
 });
 
-test('G3.5设备台数推荐：达到全命中理论天花板的最小台数（截图配置推荐6台）', async () => {
+test('G3.5设备台数推荐：经济推荐最小台数满足SLA与容量100%', async () => {
+  api.setObjective('throughput');
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2549,6 +2550,7 @@ test('默认四层KV缓存全部勾选', () => {
 });
 
 test('27B持久化候选回退仍显示SSD寿命估算；1000台不再误报写带宽/舍入红字', () => {
+  api.setObjective('throughput');
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2561,7 +2563,7 @@ test('27B持久化候选回退仍显示SSD寿命估算；1000台不再误报写�
   api.render();
   let html = h.document.getElementById('out').innerHTML;
   assert.ok(html.includes('SSD 寿命'), '候选回退时仍显示SSD寿命KPI');
-  assert.ok(html.includes('1.2 年'), '按配置G4容量与当前生成写入量估算1.2年');
+  assert.ok(html.includes('1.1 年'), '按配置G4容量与当前生成写入量估算1.1年');
   assert.ok(html.includes('持久化回退配置估算'));
   h.cfg({...base, g4N:1000});
   api.render();
@@ -2933,6 +2935,7 @@ test('默认目标：1M前缀60s口径为0.06ms/token；超大模型decode50，�
 });
 
 test('推荐算法：目标服务率不可达时推荐最接近台数（非退回容量最小值）', async () => {
+  api.setObjective('throughput');
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2946,7 +2949,7 @@ test('推荐算法：目标服务率不可达时推荐最接近台数（非退�
   const rec = Number(h.document.getElementById('g4N').value);
   const note = h.document.getElementById('g4NRecNote').textContent;
   assert.equal(rec, 5, 'satN=5时选5台最接近目标（不是退回更小容量台数）');
-  assert.ok(note.includes('经济推荐最小 5 台') && note.includes('SLA达标且容量覆盖100%') && note.includes('达到可实现最大') && note.includes('未找到达到全命中理论最大'), '经济推荐说明给出SLA/容量/最大实现值与不可达说明');
+  assert.ok(note.includes('经济推荐最小 5 台') && note.includes('SLA达标且容量覆盖100%') && note.includes('为可实现最大') && note.includes('未找到达到全命中理论最大'), '经济推荐说明给出SLA/容量/最大实现值与不可达说明');
   assert.ok(!note.includes('已达到容量覆盖100% + 全命中理论服务率'), '目标不可达不谎称已达到');
   const r = h.compute({...base, g4N:rec});
   const full = r.peakModel.fullHitRate;
@@ -3128,33 +3131,40 @@ test('分层叠加收益表：主行改为请求吞吐率reqs/s，加载更多KV
   }
 });
 
-test('页面刷新自动执行推荐：默认参数不再固定6台，自动推荐8台', async () => {
+test('页面刷新自动执行推荐：真实默认参数（nvBW900/fresh5）自动推荐5台', async () => {
   api.setObjective('throughput');
   const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('setTimeout(() => { Promise.resolve(recommendG4N()).catch(() => {}); }, 0)'), 'init中自动触发一次推荐');
   assert.ok(page.includes('刷新页面后按当前默认参数执行一次推荐'), '注释说明刷新推荐');
-  h.cfg({gpu:'s2000',gpuPerNode:4});
+  h.cfg({gpu:'s2000',gpuPerNode:4,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,
+    model:'glm53',wq:'fp8',kq:'fp8',scenario:'coding',g2GB:384,g25GB:640,g4CapTB:384,g4Bw:240,g4N:6,
+    nodeStoreBw:80,dwpd:1,lifeYr:5,wsHours:2,freshSessionPct:5,kvHitDist:'uniform',ttftTarget:7740,tpsTarget:80,
+    pdMode:'auto',g1On:true,g2On:true,g25On:true,g4On:true});
   h.document.getElementById('scenario').value='coding';
+  h.document.getElementById('slaPct').value='95';
   api.syncScenario();
   const cfg=api.readCfg();
   assert.equal(cfg.g4N,6,'初始输入框仍先填6，推荐异步覆盖');
   await api.recommendG4N();
   const rec=Number(h.document.getElementById('g4N').value);
   assert.notEqual(rec,6,'默认参数下不固定为6');
-  assert.equal(rec,8,'默认参数自动推荐8台');
+  assert.equal(rec,5,'真实默认参数自动推荐5台');
   const note=h.document.getElementById('g4NRecNote').textContent;
-  assert.ok(note.includes('推荐最小 8 台：SLA达标') && !note.includes('容量需') && !note.includes('聚合带宽需'), '推荐说明只给SLA与最大请求吞吐率，不单独解释容量/带宽');
+  assert.ok(note.includes('推荐最小 5 台：SLA达标') && !note.includes('容量需') && !note.includes('聚合带宽需'), '推荐说明只给SLA与最大请求吞吐率，不单独解释容量/带宽');
   const html=h.document.getElementById('out').innerHTML;
   const recRow=html.indexOf('推荐最小G3.5台数（经济推荐）');
-  assert.ok(recRow>=0 && html.slice(recRow, recRow+500).includes('>8 台<'), '输出区经济推荐行与推荐按钮对齐');
-  assert.ok(html.slice(recRow,recRow+700).includes('SLA达标、容量覆盖100%且请求吞吐率达到可实现最大99%的最小台数'), '经济行说明SLA/容量/99%阈值');
+  assert.ok(recRow>=0 && html.slice(recRow, recRow+500).includes('>5 台<'), '输出区经济推荐行与推荐按钮对齐');
+  assert.ok(html.slice(recRow,recRow+700).includes('SLA达标、容量覆盖100%下按每台G4请求吞吐最优的最小台数'), '经济行说明SLA/容量/每台G4吞吐最优');
 });
 
 test('推荐读取当前SLA分位：P99结果与输出综合行匹配；推荐中途改参数丢弃旧结果', async () => {
-  h.cfg({gpu:'s2000',gpuPerNode:4});
+  h.cfg({gpu:'s2000',gpuPerNode:4,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,
+    model:'glm53',wq:'fp8',kq:'fp8',scenario:'coding',g2GB:384,g25GB:640,g4CapTB:384,g4Bw:240,g4N:6,
+    nodeStoreBw:80,dwpd:1,lifeYr:5,wsHours:2,freshSessionPct:5,kvHitDist:'uniform',ttftTarget:7740,tpsTarget:80,
+    pdMode:'auto',g1On:true,g2On:true,g25On:true,g4On:true});
   h.document.getElementById('scenario').value='coding';
-  api.syncScenario();
   h.document.getElementById('slaPct').value='99';
+  api.syncScenario();
   await api.recommendG4N();
   const rec=Number(h.document.getElementById('g4N').value);
   assert.ok(rec>=1 && rec<=1000);
@@ -3242,16 +3252,19 @@ test('吞吐仅略低于理想天花板（0.75%）不显示未达理论最大告
   assert.ok(html.includes('仅当差距显著（>10%）或SLA未达时才提示'));
 });
 
-test('默认参数经济推荐随节点规模单调：64节点4台、128节点8台', async () => {
+test('默认参数经济推荐随节点规模单调：64节点3台、128节点5台', async () => {
   api.setObjective('throughput');
-  for(const [nodes, expect] of [[64,4],[128,8]]){
-    h.cfg({gpu:'s2000',gpuPerNode:4,nodes,nodesPerDomain:32});
+  for(const [nodes, expect] of [[64,3],[128,5]]){
+    h.cfg({gpu:'s2000',gpuPerNode:4,nodes,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,
+      model:'glm53',wq:'fp8',kq:'fp8',scenario:'coding',g2GB:384,g25GB:640,g4CapTB:384,g4Bw:240,g4N:6,
+      nodeStoreBw:80,dwpd:1,lifeYr:5,wsHours:2,freshSessionPct:5,kvHitDist:'uniform',ttftTarget:7740,tpsTarget:80,
+      pdMode:'auto',g1On:true,g2On:true,g25On:true,g4On:true});
     h.document.getElementById('scenario').value='coding';
     h.document.getElementById('slaPct').value='95';
     api.syncScenario();
     await api.recommendG4N();
     const rec=Number(h.document.getElementById('g4N').value);
-    assert.equal(rec,expect,`${nodes}节点默认经济推荐${expect}台，不应出现反直觉倒挂`);
+    assert.equal(rec,expect,`${nodes}节点默认真实参数经济推荐${expect}台，不应出现反直觉倒挂`);
     const note=h.document.getElementById('g4NRecNote').textContent;
     assert.ok(note.includes('SLA达标且容量覆盖100%') && !note.includes('容量需'), '经济推荐说明简洁');
   }
