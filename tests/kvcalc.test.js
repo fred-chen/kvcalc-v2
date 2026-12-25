@@ -3241,3 +3241,18 @@ test('吞吐仅略低于理想天花板（0.75%）不显示未达理论最大告
   assert.ok(html.includes('理论天花板口径：') && html.includes('KV读回耗时为0'), '理论说明注明零读回理想上界');
   assert.ok(html.includes('仅当差距显著（>10%）或SLA未达时才提示'));
 });
+
+test('默认参数经济推荐随节点规模单调：64节点4台、128节点8台', async () => {
+  api.setObjective('throughput');
+  for(const [nodes, expect] of [[64,4],[128,8]]){
+    h.cfg({gpu:'s2000',gpuPerNode:4,nodes,nodesPerDomain:32});
+    h.document.getElementById('scenario').value='coding';
+    h.document.getElementById('slaPct').value='95';
+    api.syncScenario();
+    await api.recommendG4N();
+    const rec=Number(h.document.getElementById('g4N').value);
+    assert.equal(rec,expect,`${nodes}节点默认经济推荐${expect}台，不应出现反直觉倒挂`);
+    const note=h.document.getElementById('g4NRecNote').textContent;
+    assert.ok(note.includes('SLA达标且容量覆盖100%') && !note.includes('容量需'), '经济推荐说明简洁');
+  }
+});
