@@ -3269,3 +3269,17 @@ test('默认参数经济推荐随节点规模单调：64节点3台、128节点5�
     assert.ok(note.includes('SLA达标且容量覆盖100%') && !note.includes('容量需'), '经济推荐说明简洁');
   }
 });
+
+test('输出区展示满足SLA的最大在途条数，且推荐卡不再出现B术语', () => {
+  const base={gpu:'s2000',gpuPerNode:4,nodes:128,nodesPerDomain:32,nvBW:900,rdmaBW:320,pcieBW:120,ddrBW:960,memUtil:90,model:'glm53',wq:'fp8',kq:'fp8',scenario:'coding',g2GB:384,g25GB:640,g4CapTB:384,g4Bw:240,g4N:5,nodeStoreBw:80,dwpd:1,lifeYr:5,wsHours:2,freshSessionPct:5,kvHitDist:'uniform',ttftTarget:7740,tpsTarget:80,pdMode:'auto',g1On:true,g2On:true,g25On:true,g4On:true};
+  h.cfg(base);h.document.getElementById('scenario').value='coding';h.document.getElementById('slaPct').value='95';api.syncScenario();api.render();
+  const r=api.computeAuto(api.readCfg());
+  const pMax=r.pd.pMix.reduce((a,x)=>a+x.n*Math.ceil(x.conc),0);
+  const dMax=r.pd.dMix.reduce((a,x)=>a+x.n*x.conc,0);
+  const html=h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes(`最大在途 ${api.fmt(pMax+dMax,0)} 条`),'KPI说明显示最大在途');
+  assert.ok(html.includes('满足SLA的最大在途请求') && html.includes(`P ${pMax} 条 + D ${dMax} 条`),'HBM布局表显示最大在途构成');
+  assert.ok(html.includes(`>${api.fmt(pMax+dMax,0)} 条<`),'最大在途总数一致');
+  assert.ok(!html.includes('完整输入·B=1基准'),'推荐卡不再显示B基准术语');
+  assert.ok(!html.includes('下一档B=') && !html.includes('小数B为时间混合'),'告警不再出现B术语');
+});
