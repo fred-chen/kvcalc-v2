@@ -3199,7 +3199,7 @@ test('用户反馈修复：跨午夜忙时窗口、PP/TP覆盖提示、每实例
   assert.ok(Math.abs(r.busyIdle.weighted - (9*100+15*30)/24/100)<1e-9,'日均加权按跨午夜权重');
   // PP不等层支持与非法覆盖原因
   const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  assert.ok(page.includes('1≤PP≤层数，允许不等层') && !page.includes('0=自动；需整除层数'),'PP覆盖说明更新为允许不等层');
+  assert.ok(page.includes('1≤PP≤层数') && !page.includes('1≤PP≤层数，允许不等层') && !page.includes('0=自动；需整除层数'),'PP覆盖标签去掉允许不等层，避免贴边');
   h.cfg({gpu:'s2000',gpuPerNode:4,ppForce:5});
   h.document.getElementById('scenario').value='coding'; api.syncScenario();
   const pp5=api.computeAuto(api.readCfg());
