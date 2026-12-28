@@ -688,7 +688,7 @@ test('GDN recurrent state：每请求 5 槽、TP/PP 切分、每步读写并按 
 
   const pp = { TP: 2, PP: 2, gpus: 4, dpa: false };
   const pp1 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 1, kvPerReq, 'plain');
-  assert.ok(Math.abs(pp1.stateReadWriteBytes / 1e6 - 384.86016) < 0.001, 'TP2×PP2 的 stateShard=4，state 同 TP4');
+  assert.ok(Math.abs(pp1.stateReadWriteBytes / 1e6 - 307.888128) < 0.001, 'TP2×PP2：stateShard=4，PP>1 overlap关闭取4槽 → 2×4×state/4');
   assert.equal(pp1.kvShard, 4);
   const pp4 = api.instancePerf(g, cfg, tier, pp, kvTok, act, 4, 4 * kvPerReq, 'plain');
   assert.ok(Math.abs(pp4.decodeConcurrencyCost - api.decodeConcurrencyFactor(4)) < 1e-12, '稠密 PP 仍留流水线并发因子');
@@ -803,10 +803,10 @@ test('Qwen3.8-27B / 4×4090 有效点回归：TP4、PP2、DP2 的 c1/c4', () => 
     assert.ok(relT95 < 0.25, `${name} B${B} P95 ${(t.p95/1000).toFixed(2)}s vs ${ttft95}s`);
     assert.ok(relD < 0.25, `${name} B${B} decode ${p.decodePerStream.toFixed(1)} vs 有效 ${measuredDec.toFixed(1)}`);
   }
-  // state 带宽与 5 槽容量：TP4 B1=392.2MB，TP2 副本=784.4MB，PP2=392.2MB。
+  // state 带宽：TP4(PP1,5槽)=384.86MB，TP2副本=769.72MB，PP2(overlap关闭,4槽)=307.89MB。
   const mk = sh => api.instancePerf(g, cfg, tier, shapeOf(sh), kvTok, act, 1, kvPerReq, 'plain');
   assert.ok(Math.abs(mk({ TP: 4, PP: 1, gpus: 4 }).stateReadWriteBytes / 1e6 - 384.86016) < 0.001);
-  assert.ok(Math.abs(mk({ TP: 2, PP: 2, gpus: 4 }).stateReadWriteBytes / 1e6 - 384.86016) < 0.001);
+  assert.ok(Math.abs(mk({ TP: 2, PP: 2, gpus: 4 }).stateReadWriteBytes / 1e6 - 307.888128) < 0.001);
   assert.ok(Math.abs(mk({ TP: 2, PP: 1, gpus: 2 }).stateReadWriteBytes / 1e6 - 769.72032) < 0.001);
   const pp1 = api.instancePerf(g, cfg, tier, shapeOf({ TP: 2, PP: 2, gpus: 4 }), kvTok, act, 1, kvPerReq, 'plain');
   assert.ok(pp1.prefillFillMs > 0, 'PP2 首 token 有流水填充');
@@ -2588,7 +2588,7 @@ test('27B推荐：理论服务率受节点带宽限制不可达时，推荐最�
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   h.cfg(base);
   await api.recommendG4N();
-  assert.equal(String(h.document.getElementById('g4N').value), '25', 'HBM直用后按最接近服务率推荐25台');
+  assert.equal(String(h.document.getElementById('g4N').value), '26', '含1个recurrent checkpoint后 C_full 增大，按最接近服务率推荐26台');
   const note = h.document.getElementById('g4NRecNote').textContent;
   assert.ok(note.includes('SLA达标且容量覆盖100%') && (note.includes('已达到可实现最大') || note.includes('达到可实现最大')) && note.includes('全命中理论最大'), '经济推荐说明给出SLA/容量/实现最大值（满配时注明理论最大）');
 });
@@ -2600,14 +2600,14 @@ test('设备台数输入框随字段行控件列拉伸，支持3位以上数字�
   assert.ok(page.includes('.g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}'), '推荐按钮不换行不收缩');
 });
 
-test('覆盖≠容量比例：qwen27b推荐25台容量比例100%且HBM直用后有效覆盖100%，KPI副标题明确区分', () => {
+test('覆盖≠容量比例：qwen27b推荐26台容量比例100%且HBM直用后有效覆盖100%，KPI副标题明确区分', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
     pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
     histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
     pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
-    g4CapTB:384, g4Bw:240, g4N:25, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    g4CapTB:384, g4Bw:240, g4N:26, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
     wsHours:2, kvHitDist:'uniform', slaPct:'95' };
   const r = h.compute(base);
   assert.ok(Math.abs(r.peakModel.capacityFraction - 1) < 1e-9);
@@ -3331,4 +3331,50 @@ test('GPU型号含 NVIDIA A100 SXM 40GB 官方规格；自定义GPU可编辑算�
   h.cfg({...base, gpuMem:0});
   api.render();
   assert.ok(h.document.getElementById('out').innerHTML.includes('自定义 GPU 参数无效'), '显存=0 给出参数无效提示');
+});
+
+test('混合线性模型缓存前缀容量计入 1 个 recurrent checkpoint；纯注意力模型不变', () => {
+  // Qwen3.8-27B coding 场景：每条缓存前缀应含 fixedStateBytesOf（1 个 checkpoint，不是 5 个运行槽）
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen27b', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:5160, tpsTarget:80,
+    pdMode:'auto', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:512, g25GB:1024,
+    g4CapTB:384, g4Bw:240, g4N:26, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:5,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r = h.compute(base);
+  const m = api.MODELS.qwen27b;
+  const cp = api.fixedStateBytesOf(m);
+  assert.equal(cp, 153944064, 'Qwen3.8-27B 单个 checkpoint = conv+recurrent FP32');
+  assert.equal(r.peakModel.checkpointBytes, cp, 'peakModel 暴露 checkpoint 字节');
+  const rawHist = r.cfg._rawHistLen ?? r.cfg.histLen;
+  const expEntry = rawHist * r.kvTok + cp;
+  assert.ok(Math.abs(r.peakModel.CfullCluster - r.peakModel.idealPeakRequests * expEntry) < 1e-3 * r.peakModel.CfullCluster,
+    'C_full 每条工作集前缀 = histLen×kvTok + 1 checkpoint');
+  // 可存条数也按含 checkpoint 的条目大小
+  const layers = r.kv.cache.layers;
+  const pers = layers.find(l => /G3\.5/.test(l.name));
+  const uniqueCap = pers ? pers.cap : Math.max(...layers.map(l => l.cap));
+  assert.ok(Math.abs(r.kv.cache.cacheEntries - uniqueCap / expEntry) < 1e-6, 'cacheEntries 按 KV+checkpoint 条目计');
+  // GLM-5.3 无线性状态：checkpoint=0，C_full 仍是纯 KV
+  const g = h.compute({...base, model:'glm53', wq:'fp8', kq:'fp8', g2GB:384, g25GB:640});
+  assert.equal(g.peakModel.checkpointBytes, 0);
+  assert.ok(Math.abs(g.peakModel.CfullCluster - g.peakModel.idealPeakRequests * g.peakModel.histBytes) < 1e-3 * g.peakModel.CfullCluster);
+});
+
+test('SGLang 状态槽：PP=1 为 5 槽、PP>1 为 4 槽（按形态生效）', () => {
+  const base = { gpu:'rt4090', gpuPerNode:4, nodes:1, nodesPerDomain:1, nvBW:30, rdmaBW:32,
+    memUtil:60, model:'qwen27b', wq:'int4', kq:'fp8', histLen:0, newLen:56000, outLen:700,
+    scenario:'custom', pdMode:'split', ttftTarget:100000, tpsTarget:80 };
+  h.cfg({...base, ppForce:2, tpForce:2});
+  const r2 = h.compute({...base, ppForce:2, tpForce:2});
+  assert.ok(!r2.error);
+  assert.ok(r2.nopd && r2.nopd.shape.PP === 2);
+  assert.equal(r2.mambaSlots, 4, 'PP>1 overlap 关闭，取 4 槽');
+  h.cfg({...base, ppForce:1, tpForce:4});
+  const r1 = h.compute({...base, ppForce:1, tpForce:4});
+  assert.equal(r1.mambaSlots, 5, 'PP=1 默认 5 槽');
+  assert.equal(r1.fixedReqBytes, 769720320);
+  assert.equal(r2.fixedReqBytes, 4 * 153944064, 'PP>1 每请求固定状态 = 4×单槽');
 });

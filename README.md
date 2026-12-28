@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.45** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.46** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -108,7 +108,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 
 - **chunk prefill + 有限并发增益**：单流 MoE `η₁ = 0.0561`（GLM 实测锚点），稠密 `η₁ = 0.85`；多流参考平台 `η∞ = 0.45` 不再作为无限上限。每个 chunk 的算力时间与 TP all-reduce 时间相加，消息量 = `chunk × hidden bytes`；PP 稳态吞吐由最慢 stage 决定，首 token 另加 `(PP−1)×stage` 的流水填充。聚合 prefill 不再恒定：PP>1、DPA、TP≤2 的形态在 B=1/2/4/8 按 `1 / 1.075 / 1.105 / 1.15` 提升后饱和；纯 TP≥4 卡按实测持平处理，因子=1。来源是 Qwen3.8-27B 4×4090 冷 prefill 的有效 c1/c4 点（PP2 7,327→8,095 tok/s、DP2 每副本 B1→B2 4,283→4,604 tok/s、PD 4,178→4,428、TP4 4,756→4,532），c8/c16 受测试并发封顶影响的点不用于拟合。
 - **decode 并发成本与聚合吞吐**：MoE 用实测争用因子 B=1/2/4/8/16 → `1 / 0.888 / 0.623 / 0.553 / 0.470`（来自 LocalMaxxing GLM-5.3 / vLLM 0.29）；稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计入显存腿，不再叠乘 MoE 曲线（因子=1）；稠密 PP 保留流水线气泡因子。该因子改变 decode 单流速度，但聚合 decode 吞吐 = 单流速度 × B，随并发上升后饱和；GLM 实测聚合 decode B=1/2/4/8/16 为 170→296→395→662→1,057 tok/s，模型按同一曲线回归。集群总吞吐取 prefill 与 decode 两条腿的较小值，因此会随并发上升，直到瓶颈切换/饱和。
-- **KV/state 的模型结构口径**：GLM-5.3 的 KV 与 indexer 元素/精度与参考一致；Flash 的 indexer 按 11 个 DSA 层 `index_kpool=4` 折算为 352 元素/token + FP8 scale 11B/token；Kimi 的 FP8 默认使用 SGLang packed MLA 656B/row×24 + indexer 3072+96B scale/token；DSV 默认使用原生 FP4 global（720B/tok）+ MXFP4 indexer（170B/tok，含 scale），其 SWA(128) 固定项按参考默认 `bounded replay` 不计；Qwen 的 full-attention KV 与参考元素一致。线性状态拆成 conv（BF16）/recurrent（FP32）分别计字节，并保留运行时 5 个 mamba 槽；state 按 linear value heads 独立切分（`stateShard`），不再借用 KV 的 `kvShard`。
+- **KV/state 的模型结构口径**：GLM-5.3 的 KV 与 indexer 元素/精度与参考一致；Flash 的 indexer 按 11 个 DSA 层 `index_kpool=4` 折算为 352 元素/token + FP8 scale 11B/token；Kimi 的 FP8 默认使用 SGLang packed MLA 656B/row×24 + indexer 3072+96B scale/token；DSV 默认使用原生 FP4 global（720B/tok，含 80B E4M3 scale）+ MXFP4 indexer（170B/tok，含 10B E8M0 scale），其 SWA(128) 固定项按参考默认 `bounded replay` 不计；Qwen 的 full-attention KV 与参考元素一致。线性状态拆成 conv（BF16）/recurrent（FP32）分别计字节，并保留运行时 5 个 mamba 槽；state 按 linear value heads 独立切分（`stateShard`），不再借用 KV 的 `kvShard`。
 - **prefill 注意力按因果平均上下文计**：h 为当前有效命中（勾选G1时=历史前缀占比×容量比例r；未勾选时=0），平均看 `inLen × (1+h)/2`；冷启动参考仍看 `inLen/2`；DSA 按 top-k。
 - **decode 平均速度计入其他请求的 prefill 插空**：停顿比例按 `rho × (B−1)/B` 计，rho 中的 prefill 时间使用当前并发下的有效 prefill 吞吐（含有限并发增益）；平均 decode 与 P95/P99 峰值都扣；B=1 时不把自身 prefill 当停顿；PD 的 D 池隔离，不扣此项。P99 峰值另留 `stall × (1+1/B)` 的有限批次余量，封顶 0.90。
 - **PP**：PP 必须整除层数，层数不均按最重 stage 扣效率；chunked prefill 用稳态流水 + 首 token 填充；稠密 decode 保留 PP 并发成本，MoE 走统一争用曲线。
@@ -194,7 +194,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）�
   - Qwen：KV 元素×精度（BF16 94208 / 65536 B/token）；无 indexer。
   - GLM-5.3：KV 44928 + indexer（21 个 full indexer 层）2688 元素，indexer 随 `kq`；FP8→47616，BF16→95232 B/token；参考默认 BF16，本工具默认部署 FP8。
   - GLM-5.3-Flash：KV 5632 元素；indexer 11 层 ×128÷`index_kpool=4`=352 元素/token + FP8 scale 11B/token=363；KV FP8→5995，BF16→11627（参考默认 BF16）；HF checkpoint 的 indexer 权重只在 layers 3,7,...43 + MTP layer45，`indexer_types` 45 个 full 是歧义字段。
-  - DeepSeek-V4.1：原生 global FP4 压缩 cache 720B/token + MXFP4 indexer 170B/token（含 90B scales）=890B/token；SWA(128) 固定项默认不计，`fixedReqBytes=0`，不再把 SWA 当线性状态乘 5 槽。
+  - DeepSeek-V4.1：原生 global FP4 压缩 cache 720B/token（256B FP4 数据 + 32B E4M3 scale per 288B entry × 2.5 entries/token，其中数据 640B/scale 80B）+ MXFP4 indexer 170B/token（64B FP4 数据 + 4B E8M0 scale per 68B entry × 2.5，其中数据 160B/scale 10B）=890B/token；SWA(128) 固定项默认不计，`fixedReqBytes=0`，不再把 SWA 当线性状态乘 5 槽。
   - Kimi：KV 13824 元素，但默认 packaged FP8 MLA 656B/row×24=15744 B/token；indexer 24×128 FP8=3072 + 128D-group scale96B/token；合计18912；非 packed FP8 为13824+3168=16992。
 - GPU 算力：厂商公开**稠密**值（稀疏值 ÷2）。
 - **NVIDIA A100 SXM 40GB**（2026-12-29 重新核对 NVIDIA 官方 A100 数据表）：BF16/FP16 Tensor Core 稠密 312 TFLOPS（稀疏 624）、GPU 显存 40GB HBM2、显存带宽 1,555 GB/s、NVLink 600 GB/s、TDP 400W；Ampere 无 FP8/FP4 原生张量核心，本工具 `fp8/fp4=null`，选 FP8/FP4 权重时回退按 BF16 算力估算。来源：<https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf>（NVIDIA A100 Tensor Core GPU Datasheet 规格表，A100 40GB SXM 列）。
@@ -755,3 +755,29 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 ## A100 型号改为 40GB SXM（v2.01.45）
 
 - 按 NVIDIA 官方 A100 数据表，将 `a100` 条目改为 **NVIDIA A100 SXM 40GB**：BF16 稠密 312 TFLOPS、HBM2 40GB、显存带宽 1,555 GB/s、NVLink 600 GB/s、TDP 400W；无 FP8/FP4（选 FP8/FP4 权重回退 BF16 算力）。来源：NVIDIA A100 Tensor Core GPU Datasheet。
+
+
+## KV 容量校验与 reviewer 确认的修正（v2.01.46）
+
+### 与 kvcache.ai 逐项核对（2026-12-29）
+
+- 每 token KV+indexer 与 kvcache.ai 同模型、同精度完全一致：GLM-5.3 95232/47616/23808 B；GLM-5.3-Flash 11627/5995/3179 B；Qwen3.8-2.4T-A95B 94208/47104/23552 B；Qwen3.8-27B 65536/32768/16384 B；DeepSeek-V4.1-Flash-1017 FP4+MXFP4 890 B；Kimi-K3.1-Pro packed FP8 18912 B。
+- 每请求 KV：纯注意力模型（GLM-5.3、DSV41）与 kvcache.ai 逐字节一致；混合线性注意力模型差值 = 4×单个 recurrent state checkpoint，原因是我们按 SGLang 运行态预留 5 个 state slot/请求（默认 extra_buffer + overlap），kvcache.ai 的逻辑 payload 只算 0 或 1 个 checkpoint。
+- Qwen3.8 的 recurrent state 精度按 SGLang 默认 `mamba_ssm_dtype=float32`（checkpoint 声明精度）；kvcache.ai 的 Qwen 默认 BF16 是显式 `--mamba-ssm-dtype bfloat16` 低精度选项。把 kvcache.ai 切到 FP32 后单 checkpoint 状态字节与我们逐位相等。
+
+### 修正 1：缓存前缀容量计入 1 个 recurrent checkpoint
+
+- 混合线性模型（GLM-5.3-Flash、Qwen3.8-2.4T、Qwen3.8-27B、Kimi-K3.1-Pro）前缀复用需要 KV 前缀同时保留 matching recurrent checkpoint（SGLang 文档）。
+- `evalCacheCoverage` / C_full / 容量比例 / 可存条数 / HBM prefixSlots / 集群 KV 池可存条数 现在每条缓存前缀按 `histLen×kvTok + fixedStateBytesOf(m)` 计算；纯注意力模型 checkpoint=0，数值不变。
+- 影响示例：Qwen3.8-27B coding hist=123840 时每条缓存前缀从 8.116GB 变为 8.270GB（+1.9%）；推荐台数 25→26（C_full 25.47 台→26 台）。
+
+### 修正 2：PP>1 时 state 槽数按 4 个（overlap 关闭）
+
+- SGLang 默认 extra_buffer + overlap scheduler：5 slots/running request；`--pp-size > 1` 或关闭 overlap 时 overlap 关闭 → 4 slots（SGLang hybrid cache tuning 文档）。
+- `mambaSlotsForShape(shape)` 按形态 PP 返回 5/4；用于 HBM 槽位、每步 state 读写、perGPUMem、单请求 KV 显示（PD 取 P/D 较保守最大值）。PP=1 仍 5 槽。
+
+### 已知边界（未改公式）
+
+- `--mamba-radix-cache-strategy` 的其他策略（extra_buffer_lazy=4、no_buffer=3 等）、speculative draft states 未建模；本工具按默认 extra_buffer 口径。
+- checkpoint 计入容量/可存条数/G3.5 容量；其读回/写入带宽与 SSD 写入尚未单独计时间。
+- Kimi 的“FP8”是本工具默认 SGLang packed MLA（对应 kvcache.ai `fp8_sglang_packed` 18912B/token），kvcache.ai 另有普通 fp8_int8=16992B/token；DSV41 只有原生 FP4 固定配置，选 BF16/FP8 是外推值。
