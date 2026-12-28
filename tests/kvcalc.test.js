@@ -3378,3 +3378,57 @@ test('SGLang 状态槽：PP=1 为 5 槽、PP>1 为 4 槽（按形态生效）', 
   assert.equal(r1.fixedReqBytes, 769720320);
   assert.equal(r2.fixedReqBytes, 4 * 153944064, 'PP>1 每请求固定状态 = 4×单槽');
 });
+
+test('选择GPU自动填入SCALE-UP/NVLink带宽；GPU算力含INT8/INT4规格', () => {
+  // 选择型号时 nvBW 跟随 GPU.nv
+  h.cfg({ gpu:'a100' });
+  api.syncGpuNvBw();
+  assert.equal(h.document.getElementById('nvBW').value, '600', 'A100 SXM 40GB NVLink 600 GB/s');
+  h.cfg({ gpu:'h200' });
+  api.syncGpuNvBw();
+  assert.equal(h.document.getElementById('nvBW').value, '900');
+  h.cfg({ gpu:'b200' });
+  api.syncGpuNvBw();
+  assert.equal(h.document.getElementById('nvBW').value, '1800');
+  h.cfg({ gpu:'rt4090' });
+  api.syncGpuNvBw();
+  assert.equal(h.document.getElementById('nvBW').value, '32');
+  // 页面 change 监听器与 init 均调用 syncGpuNvBw
+  const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.ok(page.includes('function syncGpuNvBw(g){'));
+  assert.ok(page.includes('$("gpu").addEventListener("change", () => {\n    const g = GPUS[$("gpu").value];\n    syncGpuNvBw(g);'));
+  assert.ok(page.includes('fillSelects();\n  syncGpuNvBw();'));
+  // 官方INT8稠密TOPS
+  assert.equal(api.GPUS.h200.int8, 1979);
+  assert.equal(api.GPUS.h100.int8, 1979);
+  assert.equal(api.GPUS.b200.int8, 4500);
+  assert.equal(api.GPUS.b300.int8, 153.5);
+  assert.equal(api.GPUS.a100.int8, 624);
+  assert.equal(api.GPUS.rt4090.int8, 660.6);
+  assert.equal(api.GPUS.a100.int4, null, 'A100 官方规格表未列 INT4 稠密 TOPS');
+  assert.equal(api.GPUS.h200.int4, null);
+  // 规格卡片显示 INT8/INT4
+  api.renderGPU(api.GPUS.a100);
+  let gh=h.document.getElementById('gpuSpec').innerHTML;
+  assert.ok(gh.includes('INT8 稠密') && gh.includes('624 TOPS'), 'A100 显示 INT8 624 TOPS');
+  assert.ok(gh.includes('INT4 稠密') && gh.includes('—'), '无 INT4 时显示—');
+  // computeTier 使用 INT8 算力；INT4 无官方值时回退 BF16
+  const ti=api.computeTier(api.GPUS.a100,'int8');
+  assert.equal(ti.flops,624); assert.equal(ti.tier,'INT8');
+  const t4=api.computeTier(api.GPUS.a100,'int4');
+  assert.equal(t4.tier,'BF16'); assert.equal(t4.flops,312);
+  assert.ok(page.includes('<option value="int8">INT8</option>'), '权重精度提供INT8选项');
+  // 自定义型号可填 INT8/INT4 算力并进入 computeTier
+  api.renderGPU(api.GPUS.custom);
+  gh=h.document.getElementById('gpuSpec').innerHTML;
+  assert.ok(gh.includes('id="gpuInt8"') && gh.includes('id="gpuInt4"'), '自定义型号可编辑INT8/INT4');
+  h.cfg({gpu:'custom',gpuFp4:2660,gpuFp8:1330,gpuBf16:665,gpuInt8:500,gpuInt4:1000,gpuMem:144,gpuBw:3400,wq:'int8',kq:'fp8',model:'glm53',scenario:'coding'});
+  const cf=api.readCfg();
+  assert.equal(cf.gpuInt8,500); assert.equal(cf.gpuInt4,1000);
+  const cg=api.gpuSpecOf(cf);
+  assert.equal(cg.int8,500); assert.equal(cg.int4,1000);
+  assert.equal(api.computeTier(cg,'int8').flops,500);
+  assert.equal(api.computeTier(cg,'int4').flops,1000);
+  // 既有 INT4 标定口径（W4A16/无官方int4字段）不被破坏
+  assert.equal(api.computeTier(api.GPUS.rt4090,'int4').tier,'BF16');
+});

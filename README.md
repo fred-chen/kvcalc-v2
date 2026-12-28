@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.46** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.47** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -24,7 +24,7 @@
 
 默认工况：海光 S2000 × 4 GPU/节点 × 128 计算节点（512 GPU）。
 
-1. **计算节点**：GPU 型号（只影响算力与显存，不推断互联带宽）、单节点 GPU 数、节点总数、超节点域内节点数、RDMA 每节点带宽、SCALE-UP互联带宽、PCIe 带宽（每 GPU）、DDR 内存带宽（每节点）、显存利用率。
+1. **计算节点**：GPU 型号（选择后自动填入该型号 NVLink/SCALE-UP 默认带宽，可手动覆盖；同时决定算力与显存）、单节点 GPU 数、节点总数、超节点域内节点数、RDMA 每节点带宽、SCALE-UP互联带宽、PCIe 带宽（每 GPU）、DDR 内存带宽（每节点）、显存利用率。
 2. **模型**：模型、权重精度、KV 精度、部署形态（自动 / 不分离 / PD 分离）、TP/PP 覆盖（0 = 自动；TP 仅支持 2 的幂，PP 必须整除层数）。
 3. **负载**：场景、历史前缀 / 每轮新增 / 输出长度、TTFT 目标、decode 目标、忙闲时段。**非自定义场景只锁定历史前缀/每轮新增/输出长度；TTFT目标与decode目标始终可编辑**，场景切换时重填默认值（TTFT按1M前缀60s≈0.06ms/token；decode按模型：≥2T超大模型50tok/s，其余含Flash 80tok/s）。切到“自定义”会保留上一场景的当前数值。自定义下修改历史前缀/每轮新增长度时，TTFT目标默认按60s/1M口径估算；用户直接输入TTFT后以手工值为准，不再自动覆盖。
 4. **KV 存储**：新增 **G1 HBM缓存** 复选框：默认勾选=启用HBM前缀命中；**不勾选=完全重算**（命中=0、全部输入重算）。G1未勾选时，G2主机内存、G2.5 RDMA、持久化存储的开关及参数全部灰掉冻结，不能编辑；G1勾选后才可按需叠加下层。**未勾选下层时，该层容量/带宽等参数冻结；勾选后才解锁。**各层容量输入：G2 每节点 GB、G2.5 每节点 GB、持久化单设备容量/带宽/台数、每节点存储带宽、DWPD/寿命。勾选G1后自动展开「KV 分层缓存」，输出各层容量/命中覆盖/有效带宽/读回耗时、可存历史前缀请求条数、历史前缀覆盖率、总输入命中、SSD 寿命，以及**分层叠加收益对比**。
@@ -781,3 +781,12 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - `--mamba-radix-cache-strategy` 的其他策略（extra_buffer_lazy=4、no_buffer=3 等）、speculative draft states 未建模；本工具按默认 extra_buffer 口径。
 - checkpoint 计入容量/可存条数/G3.5 容量；其读回/写入带宽与 SSD 写入尚未单独计时间。
 - Kimi 的“FP8”是本工具默认 SGLang packed MLA（对应 kvcache.ai `fp8_sglang_packed` 18912B/token），kvcache.ai 另有普通 fp8_int8=16992B/token；DSV41 只有原生 FP4 固定配置，选 BF16/FP8 是外推值。
+
+
+## GPU型号自动联动SCALE-UP带宽 + INT8/INT4算力（v2.01.47）
+
+- 选择 GPU 型号时 `syncGpuNvBw()` 把该 GPU 的 `nv`（NVLink/SCALE-UP 带宽 GB/s per GPU）写入 `nvBW` 输入框；页面初始化也按默认 S2000 填入 1600 GB/s。A100 SXM 40GB → 600，H200 → 900，B200 → 1800，RTX 4090 → 32；之后用户仍可手动覆盖。
+- GPU 表新增 `int8`/`int4` 稠密算力（TOPS），GPU 规格卡片显示 INT8/INT4 行；自定义型号的规格编辑区新增 INT8/INT4 输入框。
+- 官方可查值（稠密）：H200 1979 TOPS、H100 SXM 1979、B200 4500、B300 153.5（Blackwell Ultra 官方数据表；该卡强化 FP4，INT8 规格显著低于 B200）、A100 SXM 40GB 624、RTX 4090 660.6；海光 S2000/BW1100 未公开官方值，显示—。NVIDIA 数据表未单列 INT4 TOPS（INT4 权重通常按 W4A16 走 BF16/FP16 算力），预设卡 int4 为空；自定义型号可手填。
+  来源：NVIDIA H200/A100 官方数据表、NVIDIA Blackwell/Blackwell Ultra 数据表、NVIDIA GeForce RTX 4090 规格（CDAQ 汇总 NVIDIA Ada whitepaper）。
+- 权重精度下拉新增 **INT8** 选项（1 B/参数）；`computeTier` 支持 int8/int4：对应 GPU 有该算力时使用，否则回退 BF16。INT4 保持 W4A16 标定口径：预设 4090 的 `int4=null`，仍按 BF16 算力（4×4090 INT4 标定点不变）；仅当自定义 GPU 明确填入 INT4 TOPS 时才用 INT4 算力。
