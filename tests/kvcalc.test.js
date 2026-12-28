@@ -1925,7 +1925,10 @@ test('Pairwise参数矩阵计算：所有模型/参数组合无崩溃、无NaN/u
     'dsv41|h100|bf16|bf16|agent|auto|off|0|0|60|256x2|8',
     'dsv41|rt4090|bf16|bf16|math|auto|off|0|0|90|128x4|8',
     'kimi31|bw1100|bf16|bf16|math|auto|off|0|1|60|32x16|8',
-    'glm53|rt4090|bf16|bf16|sci|auto|off|0|1|60|32x16|8'
+    'glm53|rt4090|bf16|bf16|sci|auto|off|0|1|60|32x16|8',
+    // A100 40GB SXM（40GB HBM2）比 80GB 版本显存更小，以下两组由可行变为显存装不下
+    'dsv41|a100|bf16|fp8|chat|split|g35|0|0|99|128x4|8',
+    'glm53|a100|bf16|bf16|sci|auto|off|4|0|60|32x16|8'
   ]);
   // SGLang HEAD未注册Kimi-K3.1架构：该模型所有组合都必须返回unsupportedModel，不可推荐任何形状
   for(const row of rows){
@@ -3284,19 +3287,19 @@ test('输出区展示满足SLA的最大在途条数，且推荐卡不再出现B�
   assert.ok(!html.includes('下一档B=') && !html.includes('小数B为时间混合'),'告警不再出现B术语');
 });
 
-test('GPU型号含 NVIDIA A100 SXM 80GB 官方规格；自定义GPU可编辑算力/显存参数', () => {
-  // NVIDIA 官方 A100 80GB SXM 规格：BF16 稠密 312 TFLOPS、80GB HBM2e、2,039 GB/s、NVLink 600 GB/s，无 FP8/FP4
+test('GPU型号含 NVIDIA A100 SXM 40GB 官方规格；自定义GPU可编辑算力/显存参数', () => {
+  // NVIDIA 官方 A100 40GB SXM 规格：BF16 稠密 312 TFLOPS、40GB HBM2、1,555 GB/s、NVLink 600 GB/s，无 FP8/FP4
   const a = api.GPUS.a100;
-  assert.equal(a.n, 'NVIDIA A100 SXM 80GB');
+  assert.equal(a.n, 'NVIDIA A100 SXM 40GB');
   assert.equal(a.bf16, 312);
-  assert.equal(a.mem, 80);
-  assert.equal(a.bw, 2039);
+  assert.equal(a.mem, 40);
+  assert.equal(a.bw, 1555);
   assert.equal(a.nv, 600);
   assert.equal(a.fp4, null);
   assert.equal(a.fp8, null);
   api.renderGPU(api.GPUS.a100);
   let gh = h.document.getElementById('gpuSpec').innerHTML;
-  assert.ok(gh.includes('2.04 TB/s') && gh.includes('312 TF'), 'A100 卡片显示 312 TF / 2.04 TB/s');
+  assert.ok(gh.includes('1.56 TB/s') && gh.includes('312 TF'), 'A100 卡片显示 312 TF / 1.56 TB/s');
   // 自定义型号：卡片必须提供可编辑输入，而不是只读的 S2000 默认值
   api.renderGPU(api.GPUS.custom);
   gh = h.document.getElementById('gpuSpec').innerHTML;

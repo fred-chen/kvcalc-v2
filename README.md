@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.44** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.45** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -197,7 +197,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）�
   - DeepSeek-V4.1：原生 global FP4 压缩 cache 720B/token + MXFP4 indexer 170B/token（含 90B scales）=890B/token；SWA(128) 固定项默认不计，`fixedReqBytes=0`，不再把 SWA 当线性状态乘 5 槽。
   - Kimi：KV 13824 元素，但默认 packaged FP8 MLA 656B/row×24=15744 B/token；indexer 24×128 FP8=3072 + 128D-group scale96B/token；合计18912；非 packed FP8 为13824+3168=16992。
 - GPU 算力：厂商公开**稠密**值（稀疏值 ÷2）。
-- **NVIDIA A100 SXM 80GB**（2026-12-29 重新核对 NVIDIA 官方 A100 规格表）：BF16/FP16 Tensor Core 稠密 312 TFLOPS（稀疏 624）、GPU 显存 80GB HBM2e、显存带宽 2,039 GB/s、NVLink 600 GB/s、TDP 400W；Ampere 无 FP8/FP4 原生张量核心，本工具 `fp8/fp4=null`，选 FP8/FP4 权重时回退按 BF16 算力估算。来源：<https://www.nvidia.com/en-eu/data-center/a100.md>（NVIDIA A100 Tensor Core GPU 官方规格表）。
+- **NVIDIA A100 SXM 40GB**（2026-12-29 重新核对 NVIDIA 官方 A100 数据表）：BF16/FP16 Tensor Core 稠密 312 TFLOPS（稀疏 624）、GPU 显存 40GB HBM2、显存带宽 1,555 GB/s、NVLink 600 GB/s、TDP 400W；Ampere 无 FP8/FP4 原生张量核心，本工具 `fp8/fp4=null`，选 FP8/FP4 权重时回退按 BF16 算力估算。来源：<https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf>（NVIDIA A100 Tensor Core GPU Datasheet 规格表，A100 40GB SXM 列）。
 - 海光 S2000 为未发布参考值：FP4 2.66 PF / FP8 1.33 PF / BF16 0.665 PF / 144 GB / 3.4 TB/s。
 
 ## 与 kvcache.ai KV Cache Size Calculator 的对照
@@ -750,3 +750,8 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - `readCfg` 返回 `gpuFp4/gpuFp8/gpuBf16/gpuMem/gpuBw`，`computeCore` 经 `gpuSpecOf(cfg)` 覆盖 `GPUS.custom`，所以算力、显存容量、显存带宽真实参与全部容量/性能计算和推荐。
 - FP8/FP4 填 0 表示该精度不支持，`computeTier` 自动回退按 BF16 算力估算；BF16 算力/显存/带宽任一为 0 时输出区提示“自定义 GPU 参数无效”，不再用默认 S2000 冒充。
 - 预设 NVIDIA A100 SXM 80GB：BF16 312 TFLOPS、80GB HBM2e、2,039 GB/s、NVLink 600 GB/s（规格与来源见上）。
+
+
+## A100 型号改为 40GB SXM（v2.01.45）
+
+- 按 NVIDIA 官方 A100 数据表，将 `a100` 条目改为 **NVIDIA A100 SXM 40GB**：BF16 稠密 312 TFLOPS、HBM2 40GB、显存带宽 1,555 GB/s、NVLink 600 GB/s、TDP 400W；无 FP8/FP4（选 FP8/FP4 权重回退 BF16 算力）。来源：NVIDIA A100 Tensor Core GPU Datasheet。
