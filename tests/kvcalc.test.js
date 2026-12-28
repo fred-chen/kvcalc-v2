@@ -3283,3 +3283,49 @@ test('输出区展示满足SLA的最大在途条数，且推荐卡不再出现B�
   assert.ok(!html.includes('完整输入·B=1基准'),'推荐卡不再显示B基准术语');
   assert.ok(!html.includes('下一档B=') && !html.includes('小数B为时间混合'),'告警不再出现B术语');
 });
+
+test('GPU型号含 NVIDIA A100 SXM 80GB 官方规格；自定义GPU可编辑算力/显存参数', () => {
+  // NVIDIA 官方 A100 80GB SXM 规格：BF16 稠密 312 TFLOPS、80GB HBM2e、2,039 GB/s、NVLink 600 GB/s，无 FP8/FP4
+  const a = api.GPUS.a100;
+  assert.equal(a.n, 'NVIDIA A100 SXM 80GB');
+  assert.equal(a.bf16, 312);
+  assert.equal(a.mem, 80);
+  assert.equal(a.bw, 2039);
+  assert.equal(a.nv, 600);
+  assert.equal(a.fp4, null);
+  assert.equal(a.fp8, null);
+  api.renderGPU(api.GPUS.a100);
+  let gh = h.document.getElementById('gpuSpec').innerHTML;
+  assert.ok(gh.includes('2.04 TB/s') && gh.includes('312 TF'), 'A100 卡片显示 312 TF / 2.04 TB/s');
+  // 自定义型号：卡片必须提供可编辑输入，而不是只读的 S2000 默认值
+  api.renderGPU(api.GPUS.custom);
+  gh = h.document.getElementById('gpuSpec').innerHTML;
+  for(const id of ['gpuFp4','gpuFp8','gpuBf16','gpuMem','gpuBw']){
+    assert.ok(gh.includes(`id="${id}"`) && gh.includes(`<input type="number" id="${id}"`), `自定义 GPU 可编辑 ${id}`);
+  }
+  // 手改 BF16 算力真实参与计算
+  const base = { gpu:'custom', gpuFp4:0, gpuFp8:0, gpuBf16:665, gpuMem:144, gpuBw:3400,
+                 wq:'bf16', kq:'fp8', model:'glm53', scenario:'coding' };
+  h.cfg(base);
+  const r1 = api.compute(api.readCfg());
+  h.cfg({...base, gpuBf16:1330});
+  const r2 = api.compute(api.readCfg());
+  assert.equal(r2.g.bf16, 1330, '自定义 BF16 算力生效');
+  assert.equal(r2.tier.flops, 1330, '算力档位使用手改值');
+  const agg1 = (r1.nopd?.tInst || 0) * (r1.nopd?.nInst || 0) + (r1.usePD ? r1.computeTok : 0);
+  const agg2 = (r2.nopd?.tInst || 0) * (r2.nopd?.nInst || 0) + (r2.usePD ? r2.computeTok : 0);
+  assert.ok(agg2 > agg1, '提高 BF16 算力应提高聚合服务能力');
+  // 显存容量与显存带宽也真实生效
+  h.cfg({...base, gpuMem:288, gpuBw:6800});
+  const r3 = api.compute(api.readCfg());
+  assert.equal(r3.g.mem, 288, '自定义显存容量生效');
+  assert.equal(r3.g.bw, 6800, '自定义显存带宽生效');
+  // 无效自定义参数：明确提示而不是按 S2000 默认继续算
+  h.cfg({...base, gpuBf16:0});
+  api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('自定义 GPU 参数无效') && html.includes('BF16 算力'), 'BF16=0 给出明确参数无效提示');
+  h.cfg({...base, gpuMem:0});
+  api.render();
+  assert.ok(h.document.getElementById('out').innerHTML.includes('自定义 GPU 参数无效'), '显存=0 给出参数无效提示');
+});

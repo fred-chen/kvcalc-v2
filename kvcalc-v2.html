@@ -143,9 +143,11 @@
   .gpuSpec{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;
     background:#f8fafc;border:1px solid var(--line);border-radius:8px;
     padding:8px 10px;font-size:11.5px;font-family:var(--mono)}
-  .gpuSpec div{display:flex;justify-content:space-between;gap:6px}
+  .gpuSpec div{display:flex;justify-content:space-between;gap:6px;align-items:center}
   .gpuSpec b{font-weight:600;color:var(--ink)}
   .gpuSpec span{color:var(--dim)}
+  .gpuSpec input{width:92px;min-width:0;padding:4px 6px;font-size:12px;text-align:right}
+  .gpuSpec .gpu-edit-note{grid-column:1/-1;font-family:inherit;font-size:11px;color:var(--dim);line-height:1.45;display:block}
 
   /* ---------- 右侧结果 ---------- */
   .results{display:flex;flex-direction:column;gap:14px;min-width:0}
@@ -295,7 +297,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.43 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.44 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -520,17 +522,54 @@ const GPUS = {
           note:"288GB HBM3e；FP8 与 B200 同级，FP4 提升 1.5×"},
   h100:  {n:"NVIDIA H100 SXM", fp4:null, fp8:1979, bf16:989, mem:80, bw:3350, nv:900,
           note:"HBM3 80GB / 3.35TB/s"},
-  a100:  {n:"NVIDIA A100 SXM 80G", fp4:null, fp8:null, bf16:312, mem:80, bw:2000, nv:600,
-          note:"Ampere 无 FP8，只能按 BF16 算力跑"},
+  a100:  {n:"NVIDIA A100 SXM 80GB", fp4:null, fp8:null, bf16:312, mem:80, bw:2039, nv:600,
+          note:"HBM2e 80GB / 2,039GB/s；BF16 稠密 312 TFLOPS（稀疏 624）；NVLink 600GB/s；Ampere 无 FP8/FP4，选 FP8/FP4 权重会回退按 BF16 算力估算。来源：NVIDIA A100 80GB SXM 官方规格表"},
   s2000: {n:"海光 S2000（未发布·参考值）", fp4:2660, fp8:1330, bf16:665, mem:144, bw:3400, nv:1600,
           note:"FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s（参考值）"},
-  custom:{n:"自定义型号（默认：海光 S2000 口径）", fp4:2660, fp8:1330, bf16:665, mem:144, bw:3400, nv:1600,
-          note:"自定义：默认按海光 S2000 填（FP4 2.66PF / FP8 1.33PF / BF16 0.665PF / 144GB / 3.4TB/s / 域内 1600GB/s），可在源码 GPUS.custom 里改"},
+  custom:{n:"自定义型号（可编辑算力/显存）", fp4:2660, fp8:1330, bf16:665, mem:144, bw:3400, nv:1600,
+          note:"自定义：直接编辑上方 FP4/FP8/BF16 稠密算力、显存容量与显存带宽；不支持 FP8/FP4 时填 0（将按 BF16 算力估算）。SCALE-UP互联带宽以页面下方输入为准。"},
   bw1100:{n:"海光 BW1100", fp4:null, fp8:260, bf16:130, mem:144, bw:3350, nv:800,
           note:"144GB HBM3e；算力与带宽为估算口径，可手改"},
   rt4090:{n:"RTX 4090 24GB（标定用）", fp4:null, fp8:null, bf16:165, mem:24, bw:1008, nv:32,
           note:"标定机：无 NVLink，TP 只有 PCIe 直连；用来复现 27B INT4 的 85 tok/s 校准点"}
 };
+
+/* ---------------- 自定义 GPU 可编辑规格 ----------------
+   预设型号的参数来自官方规格；仅 custom 允许在页面上直接编辑算力/显存参数，
+   并通过 readCfg 返回 gpuFp4/gpuFp8/gpuBf16/gpuMem/gpuBw，由 computeCore 覆盖默认值。
+   输入框为 0 的 FP8/FP4 视为不支持，computeTier 会自动回退到 BF16。 */
+const CUSTOM_GPU_FIELDS = [
+  {id:"gpuFp4",  key:"fp4",  label:"FP4 稠密",  unit:"TFLOPS", min:0},
+  {id:"gpuFp8",  key:"fp8",  label:"FP8 稠密",  unit:"TFLOPS", min:0},
+  {id:"gpuBf16", key:"bf16", label:"BF16 稠密", unit:"TFLOPS", min:1},
+  {id:"gpuMem",  key:"mem",  label:"显存容量",  unit:"GB",     min:1},
+  {id:"gpuBw",   key:"bw",   label:"显存带宽",  unit:"GB/s",   min:1}
+];
+let customGpuState = {
+  fp4: GPUS.custom.fp4, fp8: GPUS.custom.fp8, bf16: GPUS.custom.bf16,
+  mem: GPUS.custom.mem, bw: GPUS.custom.bw
+};
+function captureCustomGpuState(){
+  for(const f of CUSTOM_GPU_FIELDS){
+    const el = $(f.id);
+    if(!el || el.value == null || el.value === "") continue;
+    const v = parseFloat(el.value);
+    if(Number.isFinite(v)) customGpuState[f.key] = Math.max(0, v);
+  }
+}
+function gpuSpecOf(cfg){
+  const base = GPUS[cfg.gpu] || GPUS.s2000;
+  if(cfg.gpu !== "custom") return base;
+  const pick = (v, d) => Number.isFinite(v) ? Math.max(0, v) : d;
+  return Object.assign({}, base, {
+    fp4: pick(cfg.gpuFp4, base.fp4),
+    fp8: pick(cfg.gpuFp8, base.fp8),
+    bf16: pick(cfg.gpuBf16, base.bf16),
+    mem: pick(cfg.gpuMem, base.mem),
+    bw: pick(cfg.gpuBw, base.bw),
+    custom: true
+  });
+}
 
 /* ---------------- 模型表 ----------------
    total / active：十亿参数（HuggingFace 权重实测 + 模型卡）
@@ -831,6 +870,11 @@ function readCfg(){
   const hitRate = clamp(Math.round(histLen / Math.max(1, inLen) * 100), 0, 100);
   return {
     gpu: $("gpu").value,
+    gpuFp4: Math.max(0, num("gpuFp4", customGpuState.fp4)),
+    gpuFp8: Math.max(0, num("gpuFp8", customGpuState.fp8)),
+    gpuBf16: Math.max(0, num("gpuBf16", customGpuState.bf16)),
+    gpuMem: Math.max(0, num("gpuMem", customGpuState.mem)),
+    gpuBw: Math.max(0, num("gpuBw", customGpuState.bw)),
     gpuPerNode: Math.max(1, Math.round(num("gpuPerNode", 4))),
     nodes: Math.max(1, Math.round(num("nodes", 128))),
     nodesPerDomain: Math.max(1, Math.round(num("nodesPerDomain", 32))),
@@ -2137,9 +2181,11 @@ function busyWindowHours(from, to){
 
 function computeCore(cfg, noAlt){
   cfg = applyFreshSession(cfg);
-  const g = GPUS[cfg.gpu];
+  const g = gpuSpecOf(cfg);
   const m = MODELS[cfg.model];
   if(!g || !m) return {error: "未选择型号"};
+  if(cfg.gpu === "custom" && !(g.bf16 > 0 && g.mem > 0 && g.bw > 0))
+    return {error:"自定义GPU需填写有效的 BF16 算力（>0）、显存容量（>0）与显存带宽（>0）", customGpuInvalid:true};
 
   const tier = computeTier(g, cfg.wq);
   const wb = B_P[cfg.wq], kb = B_P[cfg.kq];
@@ -3060,6 +3106,19 @@ function shapeLabel(shape){
 }
 
 function renderGPU(g){
+  if(g === GPUS.custom){
+    $("gpuSpec").innerHTML = CUSTOM_GPU_FIELDS.map(f =>
+      `<div><span>${f.label} <span class="q">${f.unit}</span></span>` +
+      `<input type="number" id="${f.id}" value="${customGpuState[f.key]}" min="${f.min}" step="1" autocomplete="off"></div>`
+    ).join("") + `<div class="gpu-edit-note">${esc(g.note)}</div>`;
+    for(const f of CUSTOM_GPU_FIELDS){
+      const el = $(f.id);
+      if(!el || !el.addEventListener) continue;
+      el.addEventListener("input", () => { captureCustomGpuState(); scheduleRender(140); });
+      el.addEventListener("change", () => { captureCustomGpuState(); render(); });
+    }
+    return;
+  }
   $("gpuSpec").innerHTML = `
     <div><span>FP4 稠密</span><b>${g.fp4 ? fmt(g.fp4, 0) + " TF" : "—"}</b></div>
     <div><span>FP8 稠密</span><b>${g.fp8 ? fmt(g.fp8, 0) + " TF" : "—"}</b></div>
@@ -3902,6 +3961,15 @@ function render(){
   const out = $("out");
 
   if(r.error){
+    if(r.customGpuInvalid){
+      out.innerHTML = `<section class="hero">
+        <div class="t"><h3>自定义 GPU 参数无效</h3>
+          <span class="pill red">无法计算</span></div>
+        <div class="note" style="padding-top:12px;color:#b42318;font-weight:600">
+          ${esc(r.error)}
+        </div></section>`;
+      return;
+    }
     if(r.unsupportedModel){
       out.innerHTML = `<section class="hero">
         <div class="t"><h3>该模型架构暂未被当前SGLang识别</h3>
