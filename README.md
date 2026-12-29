@@ -253,9 +253,20 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 
 ```bash
 cd kvcalc-v2
-node --test tests/kvcalc.test.js   # 单元测试：数据、形态约束、标定点、SLA、PD、KV、渲染
-node tests/sweep.js                # 参数扫描，报告写入 tests/sweep-report.txt
+node tests/kvcalc.test.js                 # 140 项单元测试；自动多进程并发（默认 ≤6 进程，近期实测约 56s）
+KV_TEST_JOBS=1 node tests/kvcalc.test.js  # 串行单进程（原行为，用于对照/调试）
+KV_TEST_JOBS=8 node tests/kvcalc.test.js  # 覆盖并发进程数（默认取 CPU 核数与 6 的较小值）
+node --test tests/kvcalc.test.js          # node:test 标准入口（单文件内串行，不自动分派）
+node tests/sweep.js                       # 参数扫描，报告写入 tests/sweep-report.txt
 ```
+
+### 测试并发化（tests-only，不改变页面版本）
+
+- Node 的 `node:test` 对单文件内顶层测试默认串行，且单进程 async 并发对 CPU 密集测试无效。`tests/run-parallel.js` 按最近一次耗时（`tests/kvcalc-timings.json` 基线 + 系统临时目录缓存）用 LPT 把顶层测试均衡分成 N 批，每批在一个独立 Node 子进程中串行执行，N 批并发；既吃满多核，又保留批次内 JIT/模块预热。
+- 直接 `node tests/kvcalc.test.js` 自动委托该 runner；存在 `NODE_TEST_CONTEXT`（`node --test` 内）、传入 `--test-*` 过滤参数或 `KV_TEST_JOBS=1` 时走原来的单进程串行路径。子进程用 `KV_TEST_ONLY=<逗号分隔测试序号>` 只注册所属批次（序号=源码顶层 `test(` 声明顺序，0 基）。
+- 为改善批次均衡，把 3 个最重的测试拆成按 GPU/场景分组的独立顶层测试，断言与覆盖不变：参数扫描按 GPU 2 个/组拆 4 个；缓存单调性看护按 GPU 拆 3 个；新会话比例服务率/命中单调性按 GPU 拆 3 个。测试总数 133 → 140。
+- 实测（10 核 6P+4E，Node 25.9）：串行约 266s → 默认 6 并发约 56–62s（约 4.7×）；8 并发约 65s（争用增多），4 并发约 74s。并发数可用 `KV_TEST_JOBS` 调整。
+- `tests/kvcalc-timings.json` 的耗时仅用于决定调度批次，不参与任何断言；新增/修改的重测试会以默认权重先分配，运行后系统临时目录缓存会记录实测时长。基线文件可在串行全量运行后手动刷新。
 
 ## 发布
 

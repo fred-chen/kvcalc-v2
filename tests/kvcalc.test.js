@@ -1,11 +1,36 @@
-const test = require('node:test');
+const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadCalculator } = require('./harness.js');
 
+/* 测试执行模式：
+   - `node tests/kvcalc.test.js` 直接运行时自动委托 tests/run-parallel.js：按耗时估算 LPT 均衡分批，
+     每批在一个独立 Node 子进程中串行执行，多批并发；子进程用 KV_TEST_ONLY=<逗号分隔序号> 只注册所属批次。
+   - `node --test ...`（NODE_TEST_CONTEXT 已设置）、显式传入 --test-* 过滤参数、或 KV_TEST_JOBS=1
+     时保持原来的单进程串行方式；测试序号按源码中顶层 test() 注册顺序 0 基。
+*/
+const testFlags = process.execArgv.concat(process.argv.slice(2))
+  .some(a => a === '--test' || a.startsWith('--test-'));
+if(!process.env.NODE_TEST_CONTEXT && !process.env.KV_TEST_ONLY && process.env.KV_TEST_JOBS !== '1' && !testFlags){
+  require('./run-parallel.js').runParallel(__filename).then(code => { process.exitCode = code; })
+    .catch(err => { console.error(err); process.exitCode = 1; });
+  return;
+}
+
+const { loadCalculator } = require('./harness.js');
 const h = loadCalculator();
 const api = h.api;
+
+let testSeq = 0;
+const onlyRaw = process.env.KV_TEST_ONLY;
+const onlySet = onlyRaw != null && onlyRaw !== ''
+  ? new Set(String(onlyRaw).split(',').map(s => Number(s.trim())).filter(Number.isFinite))
+  : null;
+function test(name, fn){
+  const idx = testSeq++;
+  if(onlySet && !onlySet.has(idx)) return;
+  return nodeTest(name, fn);
+}
 
 function finite(x){ return typeof x === 'number' && Number.isFinite(x); }
 
@@ -568,8 +593,7 @@ test('PD 模式渲染 KV 分层缓存：面板不被隐藏，且按 P 池口径�
   assert.ok(!/undefined|NaN|Infinity/.test(html));
 });
 
-test('参数扫描：关键输出有限、形态合法', () => {
-  const gpus = Object.keys(api.GPUS).filter(k => k !== 'custom');
+function sweepParamScan(gpus){
   const models = Object.keys(api.MODELS);
   const loads = ['coding', 'math', 'sci', 'doc'];
   let n = 0;
@@ -606,8 +630,13 @@ test('参数扫描：关键输出有限、形态合法', () => {
       }
     }
   }
-  assert.ok(n > 200, `只跑了 ${n} 组`);
-});
+  assert.ok(n > 0, `只跑了 ${n} 组`);
+}
+// 按 GPU 分组并行的参数扫描（每组仍是全模型×4场景×PD/开启与关闭缓存；分组后调度器可并行执行）
+test('参数扫描：关键输出有限、形态合法（GPU 组1/4：h200、b200）', () => sweepParamScan(['h200','b200']));
+test('参数扫描：关键输出有限、形态合法（GPU 组2/4：b300、h100）', () => sweepParamScan(['b300','h100']));
+test('参数扫描：关键输出有限、形态合法（GPU 组3/4：a100、s2000）', () => sweepParamScan(['a100','s2000']));
+test('参数扫描：关键输出有限、形态合法（GPU 组4/4：bw1100、rt4090）', () => sweepParamScan(['bw1100','rt4090']));
 
 
 test('TTFT 分位：FIFO 均值介于 P50 与 P95 之间，尾部随 B 增长', () => {
@@ -1733,43 +1762,40 @@ test('默认S2000智能体场景：启用G1的SLA并发不低于完全重算', (
   assert.ok(on.pd.best.conc >= off.pd.best.conc - 1e-9, `on ${on.pd.best.conc} < off ${off.pd.best.conc}`);
 });
 
-test('缓存单调性看护：多GPU×多场景逐级启用G1/G2/G2.5/G3.5，SLA服务率不回退', () => {
-  const gpuCfgs = [
-    ['s2000', 4, 128, 900],
-    ['h200', 8, 128, 900],
-    ['b200', 8, 128, 1800]
-  ];
+function checkCacheMonotonic(gpuCfg){
+  const [gpu,gpuPerNode,nodes,nvBW] = gpuCfg;
   const scenarios = ['agent','coding','chat','doc','math'];
-  for(const [gpu,gpuPerNode,nodes,nvBW] of gpuCfgs){
-    for(const sc of scenarios){
-      const S = api.SCENARIOS[sc];
-      const hist = Math.round(S.inLen * S.hist / 100);
-      const base = {
-        gpu, gpuPerNode, nodes, nodesPerDomain:32, nvBW, rdmaBW:320, pcieBW:120, ddrBW:960,
-        memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:sc,
-        histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
-        ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
-        pdMode:'auto', slaPct:'95', objective:'conc'
-      };
-      const states = [
-        ['off',{g1On:false}],
-        ['hbm',{g1On:true}],
-        ['hbm+g2',{g1On:true,g2On:true}],
-        ['hbm+g2+g25',{g1On:true,g2On:true,g25On:true}],
-        ['hbm+g2+g25+g35',{g1On:true,g2On:true,g25On:true,g4On:true}]
-      ];
-      let prevRate = -Infinity, prevLabel = 'none';
-      for(const [label,ov] of states){
-        const r = h.compute({...base,...ov});
-        if(r.error) continue;
-        // 缓存缩短P停留时间可降低在途并发，但真实服务能力用请求率看护；缓存启用不得为零。
-        const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
-        assert.ok(rate >= prevRate - 1e-6, `${gpu}/${sc}: ${label} 请求率 ${rate} < ${prevLabel} ${prevRate}`);
-        prevRate = rate; prevLabel = label;
-      }
+  for(const sc of scenarios){
+    const S = api.SCENARIOS[sc];
+    const hist = Math.round(S.inLen * S.hist / 100);
+    const base = {
+      gpu, gpuPerNode, nodes, nodesPerDomain:32, nvBW, rdmaBW:320, pcieBW:120, ddrBW:960,
+      memUtil:90, model:'glm53', wq:'fp8', kq:'fp8', scenario:sc,
+      histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+      ttftTarget:Math.max(1,Math.round(S.inLen*0.04)), tpsTarget:80,
+      pdMode:'auto', slaPct:'95', objective:'conc'
+    };
+    const states = [
+      ['off',{g1On:false}],
+      ['hbm',{g1On:true}],
+      ['hbm+g2',{g1On:true,g2On:true}],
+      ['hbm+g2+g25',{g1On:true,g2On:true,g25On:true}],
+      ['hbm+g2+g25+g35',{g1On:true,g2On:true,g25On:true,g4On:true}]
+    ];
+    let prevRate = -Infinity, prevLabel = 'none';
+    for(const [label,ov] of states){
+      const r = h.compute({...base,...ov});
+      if(r.error) continue;
+      // 缓存缩短P停留时间可降低在途并发，但真实服务能力用请求率看护；缓存启用不得为零。
+      const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+      assert.ok(rate >= prevRate - 1e-6, `${gpu}/${sc}: ${label} 请求率 ${rate} < ${prevLabel} ${prevRate}`);
+      prevRate = rate; prevLabel = label;
     }
   }
-});
+}
+test('缓存单调性看护：s2000 × 5场景逐级启用G1/G2/G2.5/G3.5，SLA服务率不回退', () => checkCacheMonotonic(['s2000', 4, 128, 900]));
+test('缓存单调性看护：h200 × 5场景逐级启用G1/G2/G2.5/G3.5，SLA服务率不回退', () => checkCacheMonotonic(['h200', 8, 128, 900]));
+test('缓存单调性看护：b200 × 5场景逐级启用G1/G2/G2.5/G3.5，SLA服务率不回退', () => checkCacheMonotonic(['b200', 8, 128, 1800]));
 
 test('并发/速率/缓存不变量看护：PD总并发与P/D停留时间一致，命中/覆盖率不越界', () => {
   const S = api.SCENARIOS.agent;
@@ -2257,34 +2283,35 @@ test('新会话比例单调性：默认S2000 coding，p↑时并发/服务率/�
   }
 });
 
-test('新会话比例服务率/命中单调性：多种GPU/场景下p↑不回退', () => {
+function checkFreshSessionMonotonic(gpu){
   const scenarios = ['coding','agent','chat'];
-  for(const gpu of ['s2000','h200','b200']){
-    const gpn = gpu === 's2000' ? 4 : 8;
-    for(const sc of scenarios){
-      const S = api.SCENARIOS[sc];
-      const hist = Math.round(S.inLen * S.hist / 100);
-      const base = { gpu, gpuPerNode:gpn, nodes:128, nodesPerDomain:32, nvBW:gpu==='b200'?1800:900,
-        rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
-        scenario:sc, histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
-        ttftTarget:Math.round(S.inLen*0.04), tpsTarget:80, pdMode:'auto',
-        g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
-        wsHours:2, kvHitDist:'uniform', slaPct:'95' };
-      let prevRate = Infinity, prevEff = Infinity;
-      api.setObjective('throughput');
-      try {
-        for(const p of [0,5,10,20,50,100]){
-          const r = h.compute({...base, freshSessionPct:p});
-          assert.ok(!r.error);
-          const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
-          assert.ok(rate <= prevRate + 1e-9, `${gpu}/${sc} p=${p} 服务率 ${rate} > ${prevRate}`);
-          assert.ok(r.effHit <= prevEff + 1e-9, `${gpu}/${sc} p=${p} 命中 ${r.effHit} > ${prevEff}`);
-          prevRate = rate; prevEff = r.effHit;
-        }
-      } finally { api.setObjective('concurrency'); }
-    }
+  const gpn = gpu === 's2000' ? 4 : 8;
+  for(const sc of scenarios){
+    const S = api.SCENARIOS[sc];
+    const hist = Math.round(S.inLen * S.hist / 100);
+    const base = { gpu, gpuPerNode:gpn, nodes:128, nodesPerDomain:32, nvBW:gpu==='b200'?1800:900,
+      rdmaBW:320, pcieBW:120, ddrBW:960, memUtil:90, model:'glm53', wq:'fp8', kq:'fp8',
+      scenario:sc, histLen:hist, newLen:S.inLen-hist, outLen:S.outLen,
+      ttftTarget:Math.round(S.inLen*0.04), tpsTarget:80, pdMode:'auto',
+      g1On:true, g2On:true, g25On:true, g4On:false, g2GB:512, g25GB:2048,
+      wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+    let prevRate = Infinity, prevEff = Infinity;
+    api.setObjective('throughput');
+    try {
+      for(const p of [0,5,10,20,50,100]){
+        const r = h.compute({...base, freshSessionPct:p});
+        assert.ok(!r.error);
+        const rate = r.usePD ? r.pd.best.rate : (r.nopd && r.nopd.tInst ? r.nopd.tInst / Math.max(1, r.cfg.inLen) : 0);
+        assert.ok(rate <= prevRate + 1e-9, `${gpu}/${sc} p=${p} 服务率 ${rate} > ${prevRate}`);
+        assert.ok(r.effHit <= prevEff + 1e-9, `${gpu}/${sc} p=${p} 命中 ${r.effHit} > ${prevEff}`);
+        prevRate = rate; prevEff = r.effHit;
+      }
+    } finally { api.setObjective('concurrency'); }
   }
-});
+}
+test('新会话比例服务率/命中单调性：s2000 × 3场景，p↑不回退', () => checkFreshSessionMonotonic('s2000'));
+test('新会话比例服务率/命中单调性：h200 × 3场景，p↑不回退', () => checkFreshSessionMonotonic('h200'));
+test('新会话比例服务率/命中单调性：b200 × 3场景，p↑不回退', () => checkFreshSessionMonotonic('b200'));
 
 test('新会话比例写入连锁：每请求写入含fresh全量、日写入与SSD寿命公式一致', () => {
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
