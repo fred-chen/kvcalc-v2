@@ -1679,7 +1679,7 @@ test('KV输出区重要结果用大卡片展示：前缀槽位/并发、覆盖�
 
 
 
-test('理论能力三视角默认展开，取消单独请求吞吐率卡；地板/全命中卡内显示reqs/s', () => {
+test('理论能力三视角默认展开，取消单独请求吞吐率卡；地板/全命中卡内显示reqs/min', () => {
   h.cfg({});
   h.document.getElementById('slaPct').value='95';
   api.render();
@@ -1690,9 +1690,9 @@ test('理论能力三视角默认展开，取消单独请求吞吐率卡；地�
   assert.ok(html.includes('data-help="theoryHelp"'));
   assert.ok(/<details class="fold" open>\s*<summary><span class="ft">理论能力三视角/.test(html), '理论能力三视角默认展开');
   assert.ok(!html.includes('<div class="cap">请求吞吐率</div>'), '取消独立的请求吞吐率小卡片');
-  assert.ok(html.includes('reqs/s'), '天花板卡主值单位为reqs/s');
-  assert.ok(html.includes('<span class="u">reqs/s</span>'), '天花板最大数字显示reqs/s');
-  assert.ok(!html.includes('reqs/m'), '不再显示每分钟吞吐');
+  assert.ok(html.includes('reqs/min'), '天花板卡主值单位为reqs/min');
+  assert.ok(html.includes('<span class="u">reqs/min</span>'), '天花板最大数字显示reqs/min');
+  assert.ok(!html.includes('reqs/s'), '不再显示每秒吞吐');
   assert.ok((html.match(/<div class="cap">全部重算理论地板<\/div>/g)||[]).length===1);
 });;
 
@@ -2853,7 +2853,7 @@ test('KV存储输入区统一分组：设备参数与计算节点带宽不混排
   assert.ok(nodeSeg.includes('id="nodeStoreBw"'), '节点带宽单独成组');
 });
 
-test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明；无独立并发卡', () => {
+test('对齐吞吐口径：首卡请求吞吐率reqs/min，平均并发在说明；无独立并发卡', () => {
   const S = api.SCENARIOS.coding;
   const hist = Math.round(S.inLen * S.hist / 100);
   const base = { gpu:'s2000', gpuPerNode:4, nodes:128, nodesPerDomain:32, nvBW:900, rdmaBW:320,
@@ -2870,12 +2870,12 @@ test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明�
   assert.ok(html.indexOf('<div class="k">请求吞吐率</div>') < html.indexOf('<div class="k">总吞吐量</div>'), '请求吞吐率卡在最前');
   assert.ok(!html.includes('class="kpi"><div class="k">并发请求</div>'), '不再以平均并发为主卡');
   let r=h.compute(base);
-  assert.ok(html.includes(`<div class="v">${api.fmt(r.pd.best.rate,2)}<span class="u">reqs/s</span></div>`), '主值=实际请求吞吐率reqs/s');
+  assert.ok(html.includes(`<div class="v">${api.rpm(r.pd.best.rate,2)}<span class="u">reqs/min</span></div>`), '主值=实际请求吞吐率reqs/min');
   assert.ok(html.includes(`平均并发（满载稳态） ${api.fmt(r.pd.best.conc,1)} 条`), '说明文字中保留平均并发');
   assert.ok(html.includes(`平均停留 ${api.fmt(r.pd.best.conc/r.pd.best.rate,2)} s`), '说明文字显示平均请求停留时间');
   const page = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}'), 'KPI网格5列');
-  assert.ok(!page.includes('reqs/m'), '页面不再使用reqs/m');
+  assert.ok(!page.includes('reqs/s'), '页面不再使用reqs/s（reqs/min 含 reqs/m 子串，按 reqs/s 检查）');
 
   h.cfg({...base, pdMode:'split'});
   h.document.getElementById('slaPct').value='95';
@@ -2884,7 +2884,7 @@ test('对齐吞吐口径：首卡请求吞吐率reqs/s，平均并发在说明�
   r=h.compute({...base, pdMode:'split'});
   const splitRate = r.nopd.nInst * r.nopd.tInst / Math.max(1,r.cfg.inLen+r.cfg.outLen);
   assert.ok(html.includes('<div class="k">请求吞吐率</div>'), '不分离首卡请求吞吐率');
-  assert.ok(html.includes(`<div class="v">${api.fmt(splitRate,2)}<span class="u">reqs/s</span></div>`), '不分离主值=请求吞吐率reqs/s');
+  assert.ok(html.includes(`<div class="v">${api.rpm(splitRate,2)}<span class="u">reqs/min</span></div>`), '不分离主值=请求吞吐率reqs/min');
   assert.ok(html.includes(`平均并发（满载稳态） ${api.fmt(r.nopd.concurrency,1)} 条`), '不分离说明中保留平均并发');
   assert.ok(html.includes(`平均停留 ${api.fmt(r.nopd.concurrency/splitRate,2)} s`), '不分离说明显示平均请求停留时间');
 });;;
@@ -2914,7 +2914,7 @@ test('qwen38默认512GPU纯D未达80 tok/s时，理论三视角显示最高单�
   assert.ok(html.includes(`<div class="num">${api.fmt(r.allD.bestDecodePerStream,1)}<span class="u">tok/s</span></div>`), '显示最高可达值');
   assert.ok(html.includes('目标 80 tok/s') && html.includes('缺口'), '显示目标与缺口');
   assert.ok(html.includes('全部重算理论地板') && html.includes('当前场景全命中理论天花板'), '另外两视角仍显示');
-  assert.ok(!html.includes('<div class="cap">请求吞吐率</div>') && !html.includes('reqs/m'), '不再有独立请求吞吐率卡/每分钟单位');
+  assert.ok(!html.includes('<div class="cap">请求吞吐率</div>'), '不再有独立请求吞吐率卡');
   assert.ok(!html.includes('D-only理论天花板暂无可用值'), '不再显示暂无可用值');
 });
 
@@ -3000,8 +3000,8 @@ test('未达理论最大吞吐率时输出区给出差距与限制因素，满�
   const full=r.peakModel.fullHitRate; const gap=full-rate;
   assert.ok(gap>0.10*full, '当前配置吞吐差距>10%，触发告警');
   assert.ok(html.includes('>未达理论最大吞吐率</div>'), '显示未达到理论最大吞吐率');
-  assert.ok(html.includes(`当前请求吞吐率 ${api.fmt(rate,2)} reqs/s`) && html.includes(`全命中理论最大 ${api.fmt(full,2)} reqs/s`), '显示当前与理论值(reqs/s)');
-  assert.ok(html.includes(`缺口 ${api.fmt(gap,2)} reqs/s`), '显示缺口reqs/s');
+  assert.ok(html.includes(`当前请求吞吐率 ${api.rpm(rate,2)} reqs/min`) && html.includes(`全命中理论最大 ${api.rpm(full,2)} reqs/min`), '显示当前与理论值(reqs/min)');
+  assert.ok(html.includes(`缺口 ${api.rpm(gap,2)} reqs/min`), '显示缺口reqs/min');
   assert.ok(html.includes('限制因素：') && html.includes('P侧受限'), '指出P侧受限');
   assert.ok(html.includes('KV读回：G3.5') || html.includes('G3.5持久化存储'), '指出KV读回');
   // 默认5台达到全命中吞吐时不应出现该提示
@@ -3112,14 +3112,14 @@ test('G3.5全闪设备带宽按80%有效折算：带宽台数与缓存带宽均�
   assert.ok(page.includes('g4BwEff: 0.8'), '模型常量记录80%效率');
 });
 
-test('分层叠加收益表：主行改为请求吞吐率reqs/s，加载更多KV层吞吐不下降', () => {
+test('分层叠加收益表：主行改为请求吞吐率reqs/min，加载更多KV层吞吐不下降', () => {
   h.cfg({});
   api.render();
   api.flushLayerCompare();
   const html=h.document.getElementById('out').innerHTML;
   const i=html.indexOf('分层叠加收益对比');
   const seg=html.slice(i,i+4000);
-  assert.ok(seg.includes('请求吞吐率 reqs/s'), '主行显示请求吞吐率');
+  assert.ok(seg.includes('请求吞吐率 reqs/min'), '主行显示请求吞吐率');
   assert.ok(seg.includes('请求吞吐率相对重算'), '相对收益按请求吞吐率');
   assert.ok(!seg.includes('最大在途请求数'), '不再以平均并发作为主收益行');
   const cfg=api.readCfg();

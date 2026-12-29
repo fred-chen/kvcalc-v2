@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.50** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.51** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -59,9 +59,9 @@ TTFT / 每流 decode 是每实例口径；所有候选 B（普通枚举、SLA �
 G1未勾选时命中=0、完全重算。勾选G1后：
 
 ```text
-理想全命中：假设所有历史前缀都由当前请求命中，仅新增提示词重算 → 求R85（req/s）
+理想全命中：假设所有历史前缀都由当前请求命中，仅新增提示词重算 → 求R85（页面显示 reqs/min；内部计算按 req/s）
 全量工作集参考时间：默认2小时、可在KV高级调整、与忙时窗口解耦
-参考时间理想请求数 N_ws = R85 × 参考时间秒数
+参考时间理想请求数 N_ws = R85(reqs/min) × 参考时间分钟数（内部等价于 R85(req/s) × 参考时间秒数）
 全量工作集理想池 C_full = N_ws × histLen × 每token KV
 当前配置总池 C_pool = 持久化开启时取G3.5主副本容量，未开启时取最大单层副本容量（去重后，按缓存实例数换算）
 r = min(1, C_pool/C_full)     # 容量比例；按KV命中分布F(r)得到有效历史前缀覆盖
@@ -115,7 +115,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 - **历史前缀命中由 G1 HBM 缓存开关控制**：输入框「历史前缀占比」= `histLen / (histLen + newLen)`；勾选G1后HBM前缀缓存参与命中；不勾选G1=完全重算，有效命中=0，所有输入 tokens 重新 prefill（TTFT 与 decode 的 prefill 插空均按全部输入计）。
   - HBM 前缀池 = HBM 总预算 − 权重 − 运行时开销 − 当前并发活跃请求 KV；活跃请求 KV 完整占用，下一批不复用，只有剩余前缀池可供复用；
   - 需求 = 当前并发数 × 历史前缀 token 数 × 每 token KV；只缓存历史前缀，不缓存新提示词/输出；
-  - 缓存只存历史前缀：C_full=R85×参考时间秒数×histLen×kvTok（默认2小时，可在KV高级调整）；忙时窗口仅计负荷/日写入；当前总池C_pool/C_full=容量分数r；按KV命中分布F(r)得到有效覆盖率（默认统一分布F(r)=r；可选正态/对数正态/Qwen trace校准分布）；各层按容量份额承担命中，受有效读写带宽/慢层重算约束；共享层（G2.5/持久化）按参与实例均分集群容量份额；
+  - 缓存只存历史前缀：C_full=R85×参考时间分钟数×histLen×kvTok（R85 按 reqs/min 显示，内部等价按 req/s×秒数计算；默认2小时，可在KV高级调整）；忙时窗口仅计负荷/日写入；当前总池C_pool/C_full=容量分数r；按KV命中分布F(r)得到有效覆盖率（默认统一分布F(r)=r；可选正态/对数正态/Qwen trace校准分布）；各层按容量份额承担命中，受有效读写带宽/慢层重算约束；共享层（G2.5/持久化）按参与实例均分集群容量份额；
   - 总输入 token 命中率 = 历史前缀覆盖率 × 历史前缀占比；prefill 重算 tokens = 历史前缀×(1−覆盖率)+新提示词；
   - 读回耗时计入TTFT；写入包含新增提示词、decode输出和未命中历史重算KV；持久化开启时按write-through主副本写入，消耗写带宽并影响TTFT/并发；不模拟LRU/逐条淘汰；读回时间不短于重算的层按重算；
   - 每个候选形态/并发迭代计算容量→命中→TTFT/SLA，并扫描候选并发以应对命中率与 HBM 余量的非单调耦合。
@@ -236,7 +236,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 
 ## 工作集参考时间与命中分布的trace依据
 
-本计算器参考 [Qwen-Bailian Anonymous Dataset](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon) 的观测结论：**大部分KV在1小时内能被复用**，因此全量工作集参考时间默认取2小时，可在KV高级调整。trace还提供Qwen coder block级复用距离分布，作为可选的“Qwen trace校准分布”；只使用分布形状，不导入trace绝对请求量/QPS，不做逐请求trace校准。工作集容量由当前硬件R85×参考时间秒数×histLen×每token KV计算。忙时窗口（默认7h）只用于忙闲负荷加权与SSD日写入。
+本计算器参考 [Qwen-Bailian Anonymous Dataset](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon) 的观测结论：**大部分KV在1小时内能被复用**，因此全量工作集参考时间默认取2小时，可在KV高级调整。trace还提供Qwen coder block级复用距离分布，作为可选的“Qwen trace校准分布”；只使用分布形状，不导入trace绝对请求量/QPS，不做逐请求trace校准。工作集容量由当前硬件R85×参考时间分钟数×histLen×每token KV计算（R85 按 reqs/min 显示，内部按 req/s×秒数等价换算）。忙时窗口（默认7h）只用于忙闲负荷加权与SSD日写入。
 
 ## 已知边界
 
@@ -293,7 +293,7 @@ node tests/sweep.js                # 参数扫描，报告写入 tests/sweep-rep
 - 设续会话历史前缀 H、续会话新增 N、总输入 I=H+N、fresh比例 p：
   - H_eff=(1-p)H（平均可复用历史）
   - N_eff=N+pH=(1-p)N+pI（平均新增/全量重算）
-  - C_full=R85_raw×参考时间秒数×H×kvTok（原始续会话基准，不随p缩放）
+  - C_full=R85_raw×参考时间分钟数×H×kvTok（R85_raw 按 reqs/min 显示；原始续会话基准，不随p缩放）
   - effHit=(1-p)×(H/I)×F(r)
   - F(r)的容量分母不因p缩小；因此p↑时有效历史↓、平均新增↑、命中/服务率不应上升
 - 为避免双重折扣：`histShare` 保持续会话条件占比，不能先按全量平均再乘 `(1-p)`。
@@ -821,3 +821,11 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
   - 与 kvcache.ai Qwen4 模型交叉验证（tokens=1024、sequences=1）：默认 21,120 B/token / 21,626,880 B；FP8 KV 10,880 B/token / 11,141,120 B；state on 86,173,808 B = 21,626,880 + 64,546,928。
   - 并行：`MODEL_PARALLEL.qwen4 = {ppSupported:true, attnDp:"any"}`；attention/linear heads=16/32，TP 上限 16（32 不可整除 16 被拒绝），PP 允许不等层。
   - 已知边界：QSA pending 与 PLE continuation 是每 checkpoint 的固定尾状态，本工具按 kvcache.ai 的 checkpoint 口径计入 `fixedStateBytesOf`，并随 mamba 槽数乘到运行态；这两项的逐字节读写带宽仍按同一状态读写路径合并计费，未单独拆项。
+
+
+## 请求吞吐率单位统一为 reqs/min（RPM）（v2.01.51）
+
+- 计算器所有请求速率指标显示单位由 `req/s` / `reqs/s` 统一改为 **`reqs/min`（RPM）**，显示数值 = 内部每秒服务率 × 60；内部计算（排队/TTFT、Little's law 并发、按秒带宽、SSD 日写入等）仍保持 req/s，不改变任何计算结果与推荐形态。
+- 覆盖范围：请求吞吐率 KPI 主卡（PD 与不分离）、理论能力三视角卡片与顶部 pills（全部重算地板 / 全命中天花板 / D-only）、未达吞吐上限告警（当前/理论/缺口）、P/D 推荐卡供给与可服务速率、告警限制因素说明、HBM“按到达速率可覆盖”的到达率、分层叠加收益表“请求吞吐率”主行、现实工作集模型“R85”行、G3.5 按带宽台数说明中的目标请求率、G3.5 经济推荐说明中的吞吐值与提升量。
+- 新增 `rpm(v, d)` 显示 helper（`fmt(v×60, d)`），测试 harness 同步导出；`R85×参考时间` 的页面说明同步改为 `R85(reqs/min) × 参考时间分钟数`，与显示单位一致。
+- 评估/推荐逻辑未变：`r.pd.best.rate`、`clusterReqRate()`、`R85`、`reqPerSec` 等内部值仍是 req/s；同一配置换算前后的显示值严格相差 60 倍。
