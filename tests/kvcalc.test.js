@@ -3391,13 +3391,29 @@ test('选择GPU自动填入SCALE-UP/NVLink带宽；GPU算力含INT8/INT4规格',
   api.syncGpuNvBw();
   assert.equal(h.document.getElementById('nvBW').value, '1800');
   h.cfg({ gpu:'rt4090' });
+  api.syncGpuPcieBw();
   api.syncGpuNvBw();
-  assert.equal(h.document.getElementById('nvBW').value, '32');
-  // 页面 change 监听器与 init 均调用 syncGpuNvBw
+  assert.equal(h.document.getElementById('nvBW').value, '32', '4090 无 NVLink，SCALE-UP 取 PCIe 4.0 x16 带宽 32 GB/s');
+  assert.equal(h.document.getElementById('pcieBW').value, '32', '选择 4090 时 PCIe 带宽默认填 32 GB/s');
+  assert.equal(api.GPUS.rt4090.mem, 48, 'RTX 4090 为 48GB 魔改版');
+  assert.equal(api.GPUS.rt4090.bw, 1008, '其余规格同公版 4090');
+  assert.equal(api.GPUS.rt4090.nvLink, false, '4090 无 NVLink');
+  // 页面 change 监听器与 init 均调用同步函数
   const page=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
   assert.ok(page.includes('function syncGpuNvBw(g){'));
-  assert.ok(page.includes('$("gpu").addEventListener("change", () => {\n    const g = GPUS[$("gpu").value];\n    syncGpuNvBw(g);'));
+  assert.ok(page.includes('$("gpu").addEventListener("change", () => {\n    const g = GPUS[$("gpu").value];\n    syncGpuPcieBw(g);\n    syncGpuNvBw(g);'));
   assert.ok(page.includes('fillSelects();\n  syncGpuNvBw();'));
+  assert.ok(page.includes('$("pcieBW").addEventListener("input", syncPcieToNvBw);'), 'PCIe 带宽输入变化时同步 4090 的 SCALE-UP 带宽');
+  // 4090：用户改 PCIe 带宽后 SCALE-UP 跟随；有 NVLink 的卡不跟随 PCIe
+  h.cfg({ gpu:'rt4090', pcieBW:28 });
+  api.syncPcieToNvBw();
+  assert.equal(h.document.getElementById('nvBW').value, '28', '4090 的 SCALE-UP 带宽取 PCIe 带宽输入');
+  // 切回有 NVLink 的卡：恢复进入 4090 前的 PCIe 带宽，不残留 4090 的 32/28
+  h.cfg({ gpu:'h200', pcieBW:28 });
+  api.syncGpuPcieBw();
+  api.syncGpuNvBw();
+  assert.equal(h.document.getElementById('pcieBW').value, '120', '切回 H200 时恢复原 PCIe 带宽，不残留 4090 值');
+  assert.equal(h.document.getElementById('nvBW').value, '900', 'H200 仍用 NVLink 900 GB/s');
   // 官方INT8稠密TOPS
   assert.equal(api.GPUS.h200.int8, 1979);
   assert.equal(api.GPUS.h100.int8, 1979);

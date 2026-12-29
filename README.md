@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.48** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.49** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -165,7 +165,7 @@ decode 单流    = 1 ÷ (每级步长 × PP + 交接) × η_decode × PP 均衡 
 
 ### 旧 2×4090 标定锚点
 
-Qwen3.8-27B-INT4、TP=2（2×RTX4090，每卡 24GB、BF16 165 TF、1008 GB/s）：冷启动 TTFT（56,000 tok）模型 **14.22 s** 对实测 **13.08 s**（+8.7%）；prefill 单流约 **3938 tok/s**；decode 单流 B1 模型 **81.8 tok/s** 对实测 **86.5 tok/s**（−5.4%）。稠密 decode 不叠乘 MoE 争用曲线，`η_decode=0.75`、`η_prefill=0.85`；GDN state 每步读写、conv/recurrent 字节和按 linear value heads 的 TP/PP 切分已计入。
+Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF、1008 GB/s）：冷启动 TTFT（56,000 tok）模型 **14.22 s** 对实测 **13.08 s**（+8.7%）；prefill 单流约 **3938 tok/s**；decode 单流 B1 模型 **81.8 tok/s** 对实测 **86.5 tok/s**（−5.4%）。稠密 decode 不叠乘 MoE 争用曲线，`η_decode=0.75`、`η_prefill=0.85`；GDN state 每步读写、conv/recurrent 字节和按 linear value heads 的 TP/PP 切分已计入。
 
 ## 数据来源
 
@@ -785,7 +785,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 
 ## GPU型号自动联动SCALE-UP带宽 + INT8/INT4算力（v2.01.47）
 
-- 选择 GPU 型号时 `syncGpuNvBw()` 把该 GPU 的 `nv`（NVLink/SCALE-UP 带宽 GB/s per GPU）写入 `nvBW` 输入框；页面初始化也按默认 S2000 填入 1600 GB/s。A100 SXM 40GB → 600，H200 → 900，B200 → 1800，RTX 4090 → 32；之后用户仍可手动覆盖。
+- 选择 GPU 型号时 `syncGpuNvBw()` 把该 GPU 的 `nv`（NVLink/SCALE-UP 带宽 GB/s per GPU）写入 `nvBW` 输入框；页面初始化也按默认 S2000 填入 1600 GB/s。A100 SXM 40GB → 600，H200 → 900，B200 → 1800。RTX 4090 无 NVLink，按 PCIe 4.0 x16 口径取 32 GB/s（详见 v2.01.49 节）；之后用户仍可手动覆盖。
 - GPU 表新增 `int8`/`int4` 稠密算力（TOPS），GPU 规格卡片显示 INT8/INT4 行；自定义型号的规格编辑区新增 INT8/INT4 输入框。
 - 官方可查值（稠密）：H200 1979 TOPS、H100 SXM 1979、B200 4500、B300 153.5（Blackwell Ultra 官方数据表；该卡强化 FP4，INT8 规格显著低于 B200）、A100 SXM 40GB 624、RTX 4090 660.6；海光 S2000/BW1100 未公开官方值，显示—。NVIDIA 数据表未单列 INT4 TOPS（INT4 权重通常按 W4A16 走 BF16/FP16 算力），预设卡 int4 为空；自定义型号可手填。
   来源：NVIDIA H200/A100 官方数据表、NVIDIA Blackwell/Blackwell Ultra 数据表、NVIDIA GeForce RTX 4090 规格（CDAQ 汇总 NVIDIA Ada whitepaper）。
@@ -795,3 +795,12 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 ## PP覆盖标签精简（v2.01.48）
 
 - 去掉“允许不等层”后缀，标签改为“PP 覆盖 0=自动；1≤PP≤层数”，避免文字贴右边缘；SGLang不等层支持的行为不变。
+
+
+## RTX 4090 48GB 与 PCIe 联动（v2.01.49）
+
+- 预设 `rt4090` 改为 **RTX 4090 48GB（魔改版·标定用）**：`mem=48` GB，其余规格同公版 RTX 4090（BF16 165 TF、INT8 660.6 TOPS、显存带宽 1008 GB/s、无 FP8/FP4 算力）。显存容量提升会影响 4090 上的可装卡数与显存可行性判断，标定锚点（2×4090、27B INT4、56K prompt）计算值不变。
+- **PCIe 规格确认**：NVIDIA 官方产品页规格表写明 `PCI Express Gen 4`、`NVIDIA NVLink (SLI-Ready): No`；公版 RTX 4090 的接口为 **PCIe 4.0 x16**（16 GT/s × 16 lane，单向理论约 31.5 GB/s；本工具沿用标定口径取 32 GB/s）。魔改 48GB 只改显存容量，不增加 NVLink。来源：[NVIDIA GeForce RTX 4090 官方规格](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/)、[NVIDIA Ada GPU 架构白皮书](https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf)。
+- GPU 表 `rt4090` 不再使用虚拟的 `nv`（NVLink）字段：改为 `nvLink:false`、`pcie:32`。
+- 选择 RTX 4090 时：`syncGpuPcieBw` 先把 `pcieBW`（PCIe 带宽输入框）填为该型号的 32 GB/s，并保存进入前的 PCIe 值；`syncGpuNvBw` 再把 `nvBW`（SCALE-UP 互联带宽）设为同一值。之后用户修改 `pcieBW` 时，4090 的 `nvBW` 自动跟随（`syncPcieToNvBw`）；切回有 NVLink 的 GPU 时恢复之前保存的 `pcieBW`，不会把 4090 的 PCIe 值残留给其他 GPU，其他有 NVLink 的 GPU 的 `nvBW` 仍取各自的 NVLink 规格。
+- 这表示 4090 的 TP/PP 实例内通信按 PCIe 带宽（而不是 NVLink）计；默认填入后用户仍可手动覆盖。
