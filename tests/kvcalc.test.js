@@ -821,7 +821,8 @@ test('HF 仓库默认权重：精度、safetensors 张量字节与模型表一�
     glm53flash: { d: 'fp8',  bytes: 328326771576,   params: 321323031390 },
     dsv41:      { d: 'fp8',  bytes: 510286023000,   params: 763205315794 },
     qwen27b:    { d: 'bf16', bytes: 55562855904,    params: 27781427952 },
-    kimi31:     { d: 'fp4',  bytes: 1561217377280,  params: 2780110363392 }
+    kimi31:     { d: 'fp4',  bytes: 1561217377280,  params: 2780110363392 },
+    qwen4:      { d: 'bf16', bytes: 113646523896,   params: 56823261843 }
   };
   for(const [key, e] of Object.entries(expected)){
     const m = api.MODELS[key];
@@ -2620,7 +2621,7 @@ test('覆盖≠容量比例：qwen27b推荐26台容量比例100%且HBM直用后�
 });
 
 test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP约束与推荐形态真实可部署', () => {
-  const models = ['qwen38','glm53','glm53flash','dsv41','qwen27b','kimi31'];
+  const models = ['qwen38','qwen4','glm53','glm53flash','dsv41','qwen27b','kimi31'];
   const mk = (model, TP, PP, dp, epOverride) => {
     const m = api.MODELS[model];
     let ep = 0;
@@ -2662,7 +2663,8 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
       assert.ok(errs.some(x => x.includes('无法加载')), `${model} 架构不支持时必须拒绝`);
       continue;
     }
-    const full = mk(model,64,1,64);
+    const fullTp = model === 'qwen4' ? 16 : 64; // Qwen4 attention 16 heads, TP 上限 16
+    const full = mk(model,fullTp,1,fullTp);
     assert.deepEqual(api.shapeDeployErrors(m,full), [], `${model} full DP应可部署`);
     const nonDp = mk(model,2,1,1);
     assert.deepEqual(api.shapeDeployErrors(m,nonDp), [], `${model} non-DP TP2应可部署`);
@@ -2680,6 +2682,7 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
     // invalid边界等价类：attention/linear heads、EP不整除专家、PP不支持
     const inv = {
       qwen38: mk('qwen38',64,1,1),      // linear key heads=16 不整除64
+      qwen4: mk('qwen4',32,1,1),        // attention/linear key heads=16 不整除32
       glm53: mk('glm53',4,1,1,3),       // EP3不整除256专家
       glm53flash: mk('glm53flash',4,1,1,3),
       dsv41: mk('dsv41',4,2,4),         // PP不支持
@@ -2695,7 +2698,7 @@ test('并行形态等价类审查：每个模型config固化自检、DP/EP/TP/PP
   assert.ok(!api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:3,dpDeg:2}), 'decode PP不同且非1应拒绝');
   assert.ok(!api.pdParallelCompatible({TP:16,PP:2,dpDeg:4},{TP:8,PP:2,dpDeg:1},{config:{hasSwa:true}}), 'SWA混合+PP>1不允许不同attention TP');
   // 3) 每个模型在auto/split/PD与prefill/decode负载等价类下的推荐形态必须通过同一引擎约束校验
-  const wqMap = { qwen38:['bf16','bf16'], glm53:['fp8','fp8'], glm53flash:['fp8','fp8'], dsv41:['fp8','fp4'], qwen27b:['bf16','bf16'], kimi31:['fp4','fp8'] };
+  const wqMap = { qwen38:['bf16','bf16'], qwen4:['bf16','bf16'], glm53:['fp8','fp8'], glm53flash:['fp8','fp8'], dsv41:['fp8','fp4'], qwen27b:['bf16','bf16'], kimi31:['fp4','fp8'] };
   api.setObjective('concurrency');
   try{
     for(const model of models){
@@ -3447,4 +3450,45 @@ test('选择GPU自动填入SCALE-UP/NVLink带宽；GPU算力含INT8/INT4规格',
   assert.equal(api.computeTier(cg,'int4').flops,1000);
   // 既有 INT4 标定口径（W4A16/无官方int4字段）不被破坏
   assert.equal(api.computeTier(api.GPUS.rt4090,'int4').tier,'BF16');
+});
+
+
+test('Qwen4-35B-A3B：HF 参数/KV/QSA indexer/状态与 kvcache.ai 对齐', () => {
+  const m = api.MODELS.qwen4;
+  assert.equal(m.id, 'Qwen/Qwen4-35B-A3B');
+  assert.deepEqual(api.modelConfigIssues(m), [], 'config 固化字段自查通过');
+  assert.equal(m.total * 1e9, 56823261843, 'HF 全部逻辑参数（含 20.48B n-gram 表、0.859B MTP、0.447B 视觉塔）');
+  assert.equal(m.active * 1e9, 3831985315, '文本主干逐 token 激活（8/256 路由专家 + 共享专家 + 全部注意力/PLE 投影/超连接）');
+  assert.equal(m.embedParams * 1e9, 508559360, '单份 token embedding = 248320×2048');
+  assert.ok(Math.abs((m.active - 2 * m.embedParams) - 2.814866595) < 1e-9, 'prefill 激活 = active − embedding − lm_head');
+  assert.equal(m.weightBytes, 113646523896, 'HF 张量字节（metadata.total_size）');
+  assert.equal(m.defaultWq, 'bf16');
+  assert.equal(m.ctx, 1048576);
+  assert.equal(m.layers, 40);
+  assert.equal(m.attnLayers, 10);
+  assert.equal(m.experts, 256);
+  assert.equal(m.moeTopk, 8);
+  assert.equal(m.expertParams, 32.21225472, '路由专家 32.212B');
+  assert.equal(m.attnParams, 1297298560, '30 层 GDN 1.0116B + 10 层 QSA/indexer 0.2857B');
+  assert.equal(m.stateHeads, 32);
+  assert.equal(m.topk, 2048, 'QSA budget 2048 tokens / 512 blocks');
+  // KV：10 层全注意力 × 2 KV heads × 2 × 256；QSA indexer 每 4 token 1 个 128 维 shared key
+  const bf = api.kvProfile(m, 'bf16');
+  assert.equal(bf.kvBytesTok, 20480);
+  assert.equal(bf.idxBytesTok, 640);
+  assert.equal(bf.kvBytesTok + bf.idxBytesTok, 21120, '同 kvcache.ai BF16 默认 21,120 B/token');
+  const fp8 = api.kvProfile(m, 'fp8');
+  assert.equal(fp8.kvBytesTok, 10240);
+  assert.equal(fp8.idxBytesTok, 640, 'QSA indexer 精度与 KV 解耦，固定 BF16');
+  assert.equal(fp8.kvBytesTok + fp8.idxBytesTok, 10880, '同 kvcache.ai FP8 KV + BF16 indexer 10,880 B/token');
+  // 状态：GDN conv/recurrent + QSA pending + PLE continuation（kvcache.ai 逻辑 checkpoint）
+  assert.equal((m.convElem * m.convBpe + m.recurrentElem * m.recurrentBpe), 64389120);
+  assert.equal(m.qsaPendingBytes, 10336);
+  assert.equal(m.pleContinuationBytes, 147472);
+  assert.equal(api.fixedStateBytesOf(m), 64546928, '单 checkpoint 状态 64,546,928 B');
+  assert.equal(1024 * 21120 + api.fixedStateBytesOf(m), 86173808, '同 kvcache.ai state on：21,626,880 + 64,546,928');
+  // 运行时 5 槽状态与 1 个 checkpoint 的缓存前缀容量
+  assert.equal(api.fixedStateBytesOf(m) * api.CAL.mambaSlotsPerReq, 322734640);
+  assert.equal(m.parallel.ppSupported, true);
+  assert.equal(m.parallel.attnDp, 'any');
 });

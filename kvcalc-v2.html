@@ -297,7 +297,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.49 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.50 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -600,6 +600,20 @@ const MODELS = {
     nativeLabel:"HF 全量 BF16（safetensors 参数全部 BF16）",
     src:"HF config/safetensors：2.446T 总参数（含 1 层 MTP），文本主干激活 95.29B；attnParams 含 69 层 GDN + 23 层 GQA 的全部注意力权重"
   },
+  qwen4: {
+    n:"Qwen4-35B-A3B", id:"Qwen/Qwen4-35B-A3B",
+    total:56.823261843, active:3.831985315, embedParams:0.50855936, ctx:1048576, layers:40,
+    kvElem:10240, idxElem:320, idxFixedBpe:2,
+    convElem:737280, convBpe:2, recurrentElem:15728640, recurrentBpe:4, stateHeads:32,
+    qsaPendingBytes:10336, pleContinuationBytes:147472,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV + BF16 QSA indexer（压缩比4，1 shared key head；FP8 KV 时 indexer 仍 BF16）",
+    attnLayers:10, attnParams:1297298560, hidden:2048, moeTopk:8, experts:256, expertParams:32.21225472,
+    kvh:2, heads:16, qheads:16, attnDim:512, topk:2048,
+    arch:"40 层 Qwen4 MoE：10×(3×(Gated DeltaNet + MoE) → (QSA 稀疏注意力 + MoE))；每层 8 路由+1 共享专家；PLE n-gram embedding 在 layer 2",
+    defaultWq:"bf16", weightBytes:113646523896,
+    nativeLabel:"HF 全量 BF16（1463 个 BF16 张量 + 3 个 I64 索引缓冲）",
+    src:"HF config/safetensors：56.823B 总参数（含视觉塔 0.447B、MTP 0.859B、20.48B n-gram 表）；主语言模型 35.04B，逐 token 激活 3.83B（8/256 路由专家 + 1 共享 + 全部注意力/PLE 投影/超连接；含 token embedding+lm_head），prefill 激活 2.81B；attnParams 含 30 层 GDN + 10 层 QSA/indexer；QSA indexer index_qk_proj 13.11M params（10 层合计）、head_dim 128、KV heads 1；KV 仅 10 层全注意力 (2 KV×256)，QSA 压缩比 4"
+  },
   glm53: {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
     total:753.32994048, active:41.081816832, embedParams:0.95158272, ctx:1048576, layers:78,
@@ -671,6 +685,10 @@ const MODEL_CONFIGS = {
     numHiddenLayers:92, numAttentionHeads:64, numKeyValueHeads:4, hiddenSize:8192, intermediateSize:null, moeIntermediateSize:2048,
     sharedIntermediateSize:2048, numExperts:512, numExpertsPerTok:10, linearNumKeyHeads:16, linearNumValueHeads:128,
     linearKeyHeadDim:128, linearValueHeadDim:128, headDim:256, kvLoraRank:null },
+  qwen4: { hfRepo:"Qwen/Qwen4-35B-A3B", architectures:["Qwen4MoeForConditionalGeneration"], modelType:"qwen4_moe_text",
+    numHiddenLayers:40, numAttentionHeads:16, numKeyValueHeads:2, hiddenSize:2048, intermediateSize:null, moeIntermediateSize:512,
+    sharedIntermediateSize:512, numExperts:256, numExpertsPerTok:8, linearNumKeyHeads:16, linearNumValueHeads:32,
+    linearKeyHeadDim:128, linearValueHeadDim:128, headDim:256, kvLoraRank:null },
   glm53: { hfRepo:"zai-org/GLM-5.3", architectures:["GlmMoeDsaForCausalLM"], modelType:"glm_moe_dsa",
     numHiddenLayers:78, numAttentionHeads:64, numKeyValueHeads:64, hiddenSize:6144, intermediateSize:12288, moeIntermediateSize:2048,
     sharedIntermediateSize:null, numExperts:256, numExpertsPerTok:8, kvLoraRank:512, qkNopeHeadDim:192, qkRopeHeadDim:64, vHeadDim:256 },
@@ -694,6 +712,7 @@ const MODEL_CONFIGS = {
 */
 const MODEL_PARALLEL = {
   qwen38: {ppSupported:true, attnDp:"any"},
+  qwen4: {ppSupported:true, attnDp:"any"},
   glm53: {ppSupported:true, attnDp:"any"},
   glm53flash: {ppSupported:true, attnDp:"any"},
   dsv41: {ppSupported:false, attnDp:"full"},
@@ -1049,7 +1068,9 @@ function kvProfile(m, kq){
    参考 kvcache.ai 的逻辑口径只算 1 个 prompt-end checkpoint；本工具为 HBM/吞吐另乘 mambaSlotsPerReq。 */
 function fixedStateBytesOf(m){
   return (m.convElem || 0) * (m.convBpe || 2)
-       + (m.recurrentElem || 0) * (m.recurrentBpe || 4);
+       + (m.recurrentElem || 0) * (m.recurrentBpe || 4)
+       + (m.qsaPendingBytes || 0)
+       + (m.pleContinuationBytes || 0);
 }
 function hasLinearState(m){ return fixedStateBytesOf(m) > 0; }
 /* 混合线性注意力（GDN/KDA）缓存前缀复用需要同时保留 recurrent state checkpoint：
@@ -3721,7 +3742,7 @@ function renderTables(r){
           <td>KV ${bytes(r.kvBytesTok)} + indexer ${bytes(r.idxBytesTok)}（按模型结构与所选精度；packed/scale 已折算）</td>
           <td class="num">${bytes(r.kvTok)}</td></tr>
       <tr><td>每请求固定状态</td><td>${hasLinearState(m)
-          ? `${r.mambaSlots || CAL.mambaSlotsPerReq} 个 mamba 槽（默认 extra_buffer+overlap=5；PP>1 overlap关闭=4）×（conv ${bytes((m.convElem || 0) * (m.convBpe || 2))} BF16 + recurrent ${bytes((m.recurrentElem || 0) * (m.recurrentBpe || 4))} FP32）`
+          ? `${r.mambaSlots || CAL.mambaSlotsPerReq} 个 mamba 槽（默认 extra_buffer+overlap=5；PP>1 overlap关闭=4）×（conv ${bytes((m.convElem || 0) * (m.convBpe || 2))} BF16 + recurrent ${bytes((m.recurrentElem || 0) * (m.recurrentBpe || 4))} FP32${(m.qsaPendingBytes || 0) > 0 ? ` + QSA pending ${bytes(m.qsaPendingBytes)}` : ""}${(m.pleContinuationBytes || 0) > 0 ? ` + PLE continuation ${bytes(m.pleContinuationBytes)}` : ""}）`
           : m.id === "dsv41" ? "DSV 无线性 attention state；SWA(128) 固定项按参考默认 bounded replay 不计" : "无固定状态"}</td>
           <td class="num">${bytes(r.fixedReqBytes)}</td></tr>
       <tr><td>单请求 KV</td><td>${fmt(cfg.ctxLen, 0)} tok × 单 token KV + 固定状态</td>
@@ -3893,7 +3914,7 @@ function renderMethod(){
       <li>KV 实测 <code>17.2 KiB / token / rank</code>（FP8）；本工具 27B 全模型 <code>32 KiB / token</code>（TP2 每 rank 约 16 KiB），与该值同量级。</li>
       <li><b>prefill（chunk 流水 + 有限并发增益）：</b>一次 chunk=${CAL.prefillChunkTokens} token 的算力时间 ÷ 实测算力效率，再加该 chunk 在 TP 组内的 all-reduce 通信时间（消息量 = chunk × hidden bytes，使用输入的节点内带宽 nvBW）；PP 稳态吞吐由最慢 stage 决定。首 token 另加 (PP−1)×stage 时间的流水线填充。MoE 算力效率沿用 GLM-5.3 / 8×H200 / TP8 / 56K 实测反推的 ${CAL.etaPrefillSingleMoE}，稠密沿用 ${CAL.etaPrefillSingleDense}。并发 B 的聚合并发效率按实测有限曲线上升后饱和：PP>1、DPA 或 TP≤2 形态 B=1/2/4/8 → ${PREFILL_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}；纯 TP≥4 卡不启用该增益。</li>
       <li><b>TTFT 尾部：</b>未勾选G1时完全重算，命中=0，按全部输入 tokens 计；勾选G1后HBM前缀缓存参与命中，按现实工作集容量模型折减历史前缀重算，命中读取耗时计入 TTFT。每条请求的服务间隔 = 重算 tokens ÷ 当前并发下的有效 prefill 吞吐 + 缓存读回；B 条 FIFO 排队时第 j 条完成于 j×间隔；均值用 (B+1)/2 个间隔，P50/P75/P95/P99 取实际完成序位。</li>
-      <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA conv(BF16)+recurrent(FP32) state 按每步读写计入，并按 SGLang mamba allocator 的状态槽计容量与带宽（默认 extra_buffer+overlap=5/请求，PP>1 overlap 关闭=4/请求）；state 单独按 linear value heads 切分（stateShard=PP×min(TP,linearHeads)），不借用 KV 的 kvShard（KV 仍按 kvh/DPA 规则）。KV/indexer 字节按模型结构 profile：Flash indexer 11层/Kpool4+scale、Kimi packed MLA、DSV 原生 FP4+MXFP4+scale、Qwen BF16、GLM FP8；与 <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a> 同精度结构口径对齐，但本工具另算权重/运行时槽位/吞吐。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
+      <li><b>decode（共用 roofline，区分并发成本）：</b>逐层包含权重、KV、TP all-reduce；线性注意力的 GDN/KDA conv(BF16)+recurrent(FP32) state 按每步读写计入，并按 SGLang mamba allocator 的状态槽计容量与带宽（默认 extra_buffer+overlap=5/请求，PP>1 overlap 关闭=4/请求）；Qwen4 的固定状态另按 kvcache.ai 逻辑 checkpoint 计入 QSA pending（10,336B）与 PLE continuation（147,472B）；state 单独按 linear value heads 切分（stateShard=PP×min(TP,linearHeads)），不借用 KV 的 kvShard（KV 仍按 kvh/DPA 规则）。KV/indexer 字节按模型结构 profile：Flash indexer 11层/Kpool4+scale、Kimi packed MLA、DSV 原生 FP4+MXFP4+scale、Qwen BF16、Qwen4 QSA 压缩比4/indexer KV heads=1/head_dim 128（indexer 固定 BF16）、GLM FP8；与 <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noopener">kvcache.ai KV Cache Size Calculator</a> 同精度结构口径对齐，但本工具另算权重/运行时槽位/吞吐。DPA 形态下 attention 权重按每卡复制计入，普通 TP 才按 TP 切分；MLA 的 latent KV 仍在 TP rank 间复制。H200 的 η_decode=0.80 由 GLM-5.3 FP8 实测反推，其他卡默认 ${CAL.etaDecode}。稠密 TP/DP 的逐请求 state/KV 已按字节随 B 线性计费，不再叠乘 MoE 经验曲线；稠密 PP 保留流水线气泡因子，MoE 用实测争用曲线。平均 decode 还扣其他请求 prefill 插空（PD 隔离不扣）。MoE 曲线来自 <a href="https://www.localmaxxing.com/hi/inference-benchmarks/cmvq4jbo506l8ng01l6frbeav" target="_blank" rel="noopener">LocalMaxxing GLM-5.3 / 8×H200 / vLLM 0.29</a> 实测：B=1/2/4/8/16 → ${DECODE_CONC_POINTS.map(p => `${p[0]}×${p[1]}`).join(" / ")}。单流速率随 B 下降，但聚合 decode 吞吐 = 单流速率 × B，因此在一定范围内随并发上升后饱和。</li>
       <li><b>第二组实测回归：</b>4×4090 / Qwen3.8-27B-INT4 的 TP4、TP2×PP2、TP2×DP2，在 c1/c4 有效点核对冷 prefill、GDN state 与 decode/prefill 插空；其中 PP c1→c4 聚合 prefill +10.5%、DP 每副本 B1→B2 +7.5%、PD +6.0%，TP4 持平/下降，报告见工作区 <code>tokpress_bench/report_cold_prefill_20261218.md</code>。</li>
     </ul>
     <b>假设：</b>prefill 是算力瓶颈（同一请求 chunked prefill 串行；PP/DPA/TP≤2 用有限聚合增益，纯 TP≥4 卡按饱和处理，不把并发无限乘成算力）；
@@ -4419,12 +4440,12 @@ function renderKV(r, cfg){
         <tr><td>新会话比例</td><td class="num">${fmt(r.peakModel.freshSessionPct || 0, 1)}%</td><td>请求级；新会话无历史前缀、全部重算；有效历史=(1-p)×续会话历史占比 ${fmt((r.peakModel.rawHistShare || 0) * 100, 1)}%</td></tr>
         <tr><td>理想全命中请求率 R85</td><td class="num">${fmt(r.peakModel.idealRate, 2)} req/s</td><td>以原始续会话请求为基准（不随新会话比例缩放）；历史前缀全HBM命中，仅新增提示词仍重算</td></tr>
         <tr><td>参考时间理想请求数</td><td class="num">${fmt(r.peakModel.idealPeakRequests, 0)} 条</td><td>R85 × 参考时间秒数</td></tr>
-        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>原始续会话基准：参考时间内不重复请求数 ×（续会话历史前缀 × 每token KV + 1 个 recurrent checkpoint if 混合线性模型）（不随新会话比例缩放）</td></tr>
+        <tr><td>全量工作集理想池 C_full</td><td class="num">${bytes(r.peakModel.CfullCluster)}</td><td>原始续会话基准：参考时间内不重复请求数 ×（续会话历史前缀 × 每token KV + 1 个状态 checkpoint if 混合线性模型；Qwen4 另含 QSA pending + PLE continuation）（不随新会话比例缩放）</td></tr>
         <tr><td>当前配置总池（去重后） C_pool</td><td class="num">${bytes(r.peakModel.actualCpoolCluster)}</td><td>持久化开启时以G3.5主副本容量为唯一池，未开启时取最大单层副本；再按缓存实例数换算集群总池；不把重复副本容量相加</td></tr>
         <tr><td>容量比例 r</td><td class="num">${fmt((r.peakModel.capacityFraction || 0) * 100, 2)}%</td><td>按KV命中分布F(r)映射；有效覆盖率再受层读回/带宽/慢层约束</td></tr>
         <tr><td>每token KV容量</td><td class="num">${bytes(r.kvTok)} / token</td><td>当前模型与 KV 精度下每 token 输入 KV 容量（不含线性状态临时槽）</td></tr>
         <tr><td>每请求历史前缀KV容量</td><td class="num">${bytes(rawHistLen * r.kvTok)}</td><td>原始续会话 histLen ${fmt(rawHistLen, 0)} tok × 每token KV；不随新会话比例缩放</td></tr>
-        ${checkpointBytesOf(m) > 0 ? `<tr><td>每缓存前缀 recurrent checkpoint</td><td class="num">${bytes(checkpointBytesOf(m))}</td><td>混合线性模型前缀复用需同时保留 1 个状态 checkpoint；已计入 C_full、可存条数、容量比例与 G3.5 容量</td></tr>` : ""}
+        ${checkpointBytesOf(m) > 0 ? `<tr><td>每缓存前缀状态 checkpoint</td><td class="num">${bytes(checkpointBytesOf(m))}</td><td>混合线性模型前缀复用需同时保留 1 个状态 checkpoint（conv/recurrent；Qwen4 另含 QSA pending 与 PLE continuation）；已计入 C_full、可存条数、容量比例与 G3.5 容量</td></tr>` : ""}
         <tr><td>实际总输入命中</td><td class="num">${fmt((k.effHit || 0) * 100, 1)}%</td><td>有效历史占比 ${fmt((k.histShare || 0) * 100, 1)}% × 有效覆盖率 ${fmt((k.cache && k.cache.coverage || 0) * 100, 1)}%</td></tr>
       </tbody>
     </table>` : ""}

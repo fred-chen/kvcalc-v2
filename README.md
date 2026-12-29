@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.49** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.50** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -174,6 +174,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 | 模型 | HuggingFace 仓库 | HF safetensors 逻辑总参数 | HF 默认权重格式 | 实测张量字节（`metadata.total_size`） | checkpoint 文件大小（含 header/索引） | 计算器文本激活 |
 |---|---|---:|---|---:|---:|---:|
 | Qwen3.8-2.4T-A95B | [Qwen/Qwen3.8-2.4T-A95B](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) | 2,446,182,725,504 | 全量 BF16 | 4,892,365,451,008 B | 4,892,365,787,113 B | 95.287866752B |
+| Qwen4-35B-A3B | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 56,823,261,843 | 全量 BF16（1463 个 BF16 + 3 个 I64 索引缓冲） | 113,646,523,896 B | 113,646,872,640 B | 3.831985315B（prefill 2.814866595B） |
 | GLM-5.3 | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3/tree/ba32f8c19c8738e2c57c71798c601d477a7bf844) | 753,329,940,480 | FP8 E4M3（block 128×128）+ BF16 非量化 | 755,617,140,416 B | 755,643,409,571 B | 41.081816832B |
 | GLM-5.3-Flash | [zai-org/GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash/tree/46a050bec13002ad29ee795c16e61cf4fa3c4a9c) | 321,323,031,390 | FP8 E4M3（block 128×128）+ BF16 非量化 | 328,326,771,576 B | 328,345,862,285 B | 17.426254846B |
 | DeepSeek-V4.1-Flash-1017 | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/08c8657f02291e11b6f6b63e0e16014f8e749518) | 763,205,315,794 | FP8 + FP4 打包专家（`expert_dtype=fp4`） | 510,286,023,000 B | 510,304,178,606 B | 16B（prefill 8B，技术报告） |
@@ -183,7 +184,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 文本激活由 HF 模型类在 meta device 上的模块参数求和（GLM-5.3-Flash 用 `Glm5NextModel`，Kimi 用 safetensors 头验证 latent-MoE 形状）；`attnParams` 同样按模块求和，避免旧版只数 16 层 GQA / 11 层 MLA 而漏掉 GDN、KDA 与 indexer。
 - 总/激活参数：逐一读取 HuggingFace 的 `config.json`、`model.safetensors.index.json`/safetensors 头与权重总量（2026-12-18）。总参数为 HF checkpoint 全部逻辑参数；激活参数按文本主干每 token 实际参与的权重求和，含 embedding + lm_head，再扣除它们得到 prefill 激活参数。视觉塔、MTP/草稿权重不计入文本激活；DSV4.1 的 `active=16B`（prefill 8B）仍采用技术报告口径，HF 总参数含 Engram 与 Draft/MTP。
 - 模型表内 `attnParams` 是该模型全部注意力模块权重（含线性注意力 GDN/KDA、DSA indexer），`expertParams` 只含可被 EP 切分的 routed experts；shared experts 留在其他权重中，避免 EP 复制时误把它们当切分项。
-- 已核实的关键值：Qwen3.8-2.4T-A95B 总 2.446T / 激活 95.29B；GLM-5.3 总 753.33B（含 MTP，主干 743.38B）/ 激活 41.08B；GLM-5.3-Flash 总 321.32B / 文本激活 17.43B；DeepSeek-V4.1-Flash-1017 总 763.21B / 原生权重 510.30GB / 激活 16B；Qwen3.8-27B 总 27.78B / 文本激活 26.90B；Kimi-K3.1-Pro 总 2.780T / 文本激活 97.56B（模型卡 104B 为含多模态口径）。
+- 已核实的关键值：Qwen3.8-2.4T-A95B 总 2.446T / 激活 95.29B；Qwen4-35B-A3B 总 56.82B（含 20.48B n-gram 表、0.859B MTP、0.447B 视觉塔）/ 逐 token 激活 3.83B（prefill 2.81B，模型卡口径 3B activated）；GLM-5.3 总 753.33B（含 MTP，主干 743.38B）/ 激活 41.08B；GLM-5.3-Flash 总 321.32B / 文本激活 17.43B；DeepSeek-V4.1-Flash-1017 总 763.21B / 原生权重 510.30GB / 激活 16B；Qwen3.8-27B 总 27.78B / 文本激活 26.90B；Kimi-K3.1-Pro 总 2.780T / 文本激活 97.56B（模型卡 104B 为含多模态口径）。
 - **默认权重精度来自 HuggingFace checkpoint，不再一律按 BF16**：`MODELS` 每个模型有 `defaultWq`/`weightBytes`/`nativeLabel`，切换模型时 UI 自动选默认精度；用户仍可手动改成其他精度。默认值来自各仓库 `config.json` 的 `quantization_config` 与 safetensors 头，`config.dtype=bfloat16` 只是计算 dtype，不能把这个字段当成实际权重存储类型。
   - Qwen3.8-2.4T / Qwen3.8-27B：safetensors 全是 BF16，默认 `bf16`；张量字节分别为 4,892,365,451,008 B / 55,562,855,904 B，与参数 × 2 一致。
   - GLM-5.3：`quant_method=fp8`、`fmt=e4m3`、`activation_scheme=dynamic`、`weight_block_size=[128,128]`；实际张量约 751.226B 个 FP8 元素 + 2.104B 个 BF16 元素 + F32 scale，默认 `fp8`，`metadata.total_size=755,617,140,416 B`。GLM-5.3-Flash 同为默认 FP8（314.397B F8 + 6.926B BF16 + F32 scale），张量 328,326,771,576 B。两者在激活权重中分别按 `activeBytes=43,108,245,504 B`、`23,729,718,782 B` 计（按 safetensors 头中文本主干的 BF16/F8 权重折算，不计 GLM-5.3 的 layer 78 MTP 草稿层与 Flash 的视觉塔/MTP）；attention 权重存储字节分别为 `attnBytes=13,076,073,024 B`、`11,008,841,728 B`。
@@ -192,6 +193,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 - 非默认精度仍按 `total × B/参数` 的均匀量化近似（例如把 GLM FP8 仓库手动切到 BF16 是按均匀 BF16 估算，而非仓库实际文件）；`weightBytes` 取 safetensors index 的 `metadata.total_size`（张量数据字节），checkpoint 文件大小还含 header、scale/index 等文件开销。
 - **KV/indexer 结构**（2026-12-18 对照 kvcache.ai/HF config 修正）：模型表有 `kvElem`/`idxElem`、`defaultKq`、`idxFixedBpe`/`idxScaleBytesPerToken`、`kvPackedBytesPerToken`、`nativeKvBytesPerToken` 等字段；`kvProfile()` 统一生成 KV 与 indexer 的每-token 字节，decode KV 读量也使用同一 profile（不再按 `(kvElem+idxElem)×同一 BPE`）。
   - Qwen：KV 元素×精度（BF16 94208 / 65536 B/token）；无 indexer。
+  - Qwen4-35B-A3B：10 层 QSA 全注意力 × 2 KV heads × 256 dim × K/V → `kvElem=10240`（BF16 20480、FP8 10240 B/token）；QSA indexer 每 4 token 压缩 1 个 key（10 层 × 1 shared key head × 128 dim）→ `idxElem=320`，用 `idxFixedBpe=2` 固定为 BF16（640 B/token，即使 KV 选 FP8 也不随 KV 精度变化）；默认 BF16 合计 21120 B/token，FP8 KV 合计 10880 B/token，与 kvcache.ai Qwen4 输出一致。
   - GLM-5.3：KV 44928 + indexer（21 个 full indexer 层）2688 元素，indexer 随 `kq`；FP8→47616，BF16→95232 B/token；参考默认 BF16，本工具默认部署 FP8。
   - GLM-5.3-Flash：KV 5632 元素；indexer 11 层 ×128÷`index_kpool=4`=352 元素/token + FP8 scale 11B/token=363；KV FP8→5995，BF16→11627（参考默认 BF16）；HF checkpoint 的 indexer 权重只在 layers 3,7,...43 + MTP layer45，`indexer_types` 45 个 full 是歧义字段。
   - DeepSeek-V4.1：原生 global FP4 压缩 cache 720B/token（256B FP4 数据 + 32B E4M3 scale per 288B entry × 2.5 entries/token，其中数据 640B/scale 80B）+ MXFP4 indexer 170B/token（64B FP4 数据 + 4B E8M0 scale per 68B entry × 2.5，其中数据 160B/scale 10B）=890B/token；SWA(128) 固定项默认不计，`fixedReqBytes=0`，不再把 SWA 当线性状态乘 5 槽。
@@ -221,6 +223,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 |---|---:|---:|---:|
 | Qwen3.8-2.4T | 297,885,696 B（BF16 recurrent）/ FP32 587,292,672 B | 587,292,672 B（conv BF16 + recurrent FP32） | 2,936,463,360 B |
 | Qwen3.8-27B | 78,446,592 B（BF16）/ FP32 153,944,064 B | 153,944,064 B | 769,720,320 B |
+| Qwen4-35B-A3B | 64,546,928 B（GDN conv BF16 1,474,560 + recurrent FP32 62,914,560 + QSA pending 10,336 + PLE continuation 147,472） | 64,546,928 B | 322,734,640 B |
 | GLM-5.3-Flash | 147,619,840 B（KDA conv BF16+recurrent FP32） | 147,619,840 B | 738,099,200 B |
 | Kimi-K3.1 | 449,372,160 B（KDA conv BF16+recurrent FP32） | 449,372,160 B | 2,246,860,800 B |
 
@@ -364,7 +367,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 
 ## 并行形态真实可部署性审计（v2.88）
 
-- 固化6个模型config.json关键维度到MODELS.config（同时保存 model_configs/*.json），modelConfigIssues()计算前自查；
+- 固化7个模型config.json关键维度到MODELS.config（同时保存 model_configs/*.json），modelConfigIssues()计算前自查；
 - 增加 shapeDeployErrors()：按SGLang server_args/模型源码校验 attention heads、KV heads、hidden/intermediate/moe_intermediate、GDN/线性attention头、EP/EP|TP|experts、PP支持、full/partial attn_dp_size；
 - 显式建模 attn-dp-size（dpDeg）：TP/DP/EP/PP形态统一包含partial DP；attention DP复制attention权重但其他权重跨TP守恒；EP<TP不复制专家；KV/state/读者按attention TP分片；
 - SGLang PP允许不等层分布（1<=PP<=layers），放宽旧“PP必须整除层数”；DeepSeek-V4.1 禁止PP、仅full DP；
@@ -376,7 +379,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 
 - SGLang 本地源码：`/Volumes/share/agent_space/sglang_mooncake/sglang`（HEAD `8e3e2980db`）；
   核对关键文件：`python/sglang/srt/arg_groups/parallel_hook.py`、`fields/parallel.py`、`attention_hook.py`、`model_hook.py`、`model_overrides/deepseek_v4.py`（V4.1不支持PP/DPA仅full）、`models/qwen3_5.py`、`models/glm4_moe.py`、`models/glm5_next.py`、`models/kimi_k3.py`、`disaggregation/common/conn.py`（PD decode PP=prefill PP或1、attention TP一侧整除）。
-- 模型 `config.json` 已固化到 `model_configs/{qwen38,glm53,glm53flash,dsv41,qwen27b,kimi31}.json`，并嵌入 `MODELS.config`；`modelConfigIssues()` 自查关键维度。
+- 模型 `config.json` 已固化到 `model_configs/{qwen38,qwen4,glm53,glm53flash,dsv41,qwen27b,kimi31}.json`，并嵌入 `MODELS.config`；`modelConfigIssues()` 自查关键维度。
 
 
 ## Reviewer findings 处理（v2.89）
@@ -804,3 +807,17 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - GPU 表 `rt4090` 不再使用虚拟的 `nv`（NVLink）字段：改为 `nvLink:false`、`pcie:32`。
 - 选择 RTX 4090 时：`syncGpuPcieBw` 先把 `pcieBW`（PCIe 带宽输入框）填为该型号的 32 GB/s，并保存进入前的 PCIe 值；`syncGpuNvBw` 再把 `nvBW`（SCALE-UP 互联带宽）设为同一值。之后用户修改 `pcieBW` 时，4090 的 `nvBW` 自动跟随（`syncPcieToNvBw`）；切回有 NVLink 的 GPU 时恢复之前保存的 `pcieBW`，不会把 4090 的 PCIe 值残留给其他 GPU，其他有 NVLink 的 GPU 的 `nvBW` 仍取各自的 NVLink 规格。
 - 这表示 4090 的 TP/PP 实例内通信按 PCIe 带宽（而不是 NVLink）计；默认填入后用户仍可手动覆盖。
+
+
+## 新增 Qwen4-35B-A3B（v2.01.50）
+
+- 模型 `Qwen/Qwen4-35B-A3B`（HF config commit `c93e56b88723044caa5fb44d752795e41f7a0cc8`，模型卡与 config.json 2026-12 拉取）：
+  - 总参数 **56.823261843B**（1466 个张量：1463 BF16 + 3 I64；safetensors `metadata.total_size=113,646,523,896 B`）；主语言模型 35.04B；模型卡口径 35B+3B activated + 20B n-gram embedding + 2B MTP。
+  - 逐 token 激活 **3.831985315B**：8/256 路由专家 + 1 共享专家 + 全部注意力/GDN 投影、PLE 投影与超连接，含 token embedding 与 lm_head；`activePrefill=2.814866595B`（扣除 embedding 与 lm_head），与现有 Qwen 模型口径一致；视觉塔、MTP、n-gram 表不计入文本激活。
+  - 结构：40 层（10 ×（3×(Gated DeltaNet→MoE) → 1×(Qwen Sparse Attention→MoE)））；hidden 2048；token embedding 248320（padded）；MoE 256 experts / top-8 routed + 1 shared、expert intermediate 512；GDN 32 value heads / 16 QK heads / dim 128；QSA 16 Q heads / 2 KV heads / dim 256、RoPE 64；indexer MQA 4 Q heads + 1 shared K head、dim 128、预算 512 blocks/2048 tokens、压缩比 4；Gated Residual 4 branches/bottleneck 256；MTP 1 层（KV 不算）；PLE n-gram embedding 在 layer 2。
+  - 默认权重 BF16（`defaultWq:"bf16"`）；`attnParams=1,297,298,560`（30 层 GDN 1.0116B + 10 层 QSA/indexer 0.2857B）；`expertParams=32.21225472B`（只含 routed experts，shared experts 留在其他权重）。
+  - 每 token KV/indexer：BF16 20480+640=**21120 B/token**；FP8 KV 10240+640=**10880 B/token**（indexer 固定 BF16）。
+  - 固定状态（单 checkpoint，同 kvcache.ai 逻辑口径）：GDN conv 1,474,560×2B + recurrent 15,728,640×4B = 64,389,120 B；另含 **QSA pending 10,336 B**（10 层 × 4 槽 × 1 key head × 128 dim × 2B + 4×3×8B MRoPE 位置）与 **PLE continuation 147,472 B**（PLE conv state 73,728×2B + (ngram−1)=2×8B），合计 **64,546,928 B/checkpoint**；运行时按 5/4 个 mamba 槽计容量与读写带宽（5 槽 = 322,734,640 B/请求）。
+  - 与 kvcache.ai Qwen4 模型交叉验证（tokens=1024、sequences=1）：默认 21,120 B/token / 21,626,880 B；FP8 KV 10,880 B/token / 11,141,120 B；state on 86,173,808 B = 21,626,880 + 64,546,928。
+  - 并行：`MODEL_PARALLEL.qwen4 = {ppSupported:true, attnDp:"any"}`；attention/linear heads=16/32，TP 上限 16（32 不可整除 16 被拒绝），PP 允许不等层。
+  - 已知边界：QSA pending 与 PLE continuation 是每 checkpoint 的固定尾状态，本工具按 kvcache.ai 的 checkpoint 口径计入 `fixedStateBytesOf`，并随 mamba 槽数乘到运行态；这两项的逐字节读写带宽仍按同一状态读写路径合并计费，未单独拆项。
