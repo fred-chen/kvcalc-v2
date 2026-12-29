@@ -297,7 +297,7 @@
   <header class="top">
     <h1>kvcalc-v2</h1>
     <span class="sub">大模型推理容量计算器 · 计算节点 + KV 分层存储</span>
-    <span class="badge" id="ver">v2.01.51 · 2026-12</span>
+    <span class="badge" id="ver">v2.01.52 · 2026-12</span>
   </header>
 
   <!-- ============ 左侧：输入 ============ -->
@@ -602,7 +602,7 @@ const MODELS = {
   },
   qwen4: {
     n:"Qwen4-35B-A3B", id:"Qwen/Qwen4-35B-A3B",
-    total:56.823261843, active:3.831985315, embedParams:0.50855936, ctx:1048576, layers:40,
+    total:56.823261843, active:3.831985315, embedParams:0.50855936, ngramParams:20.480458752, ngramHost:true, ctx:1048576, layers:40,
     kvElem:10240, idxElem:320, idxFixedBpe:2,
     convElem:737280, convBpe:2, recurrentElem:15728640, recurrentBpe:4, stateHeads:32,
     qsaPendingBytes:10336, pleContinuationBytes:147472,
@@ -610,9 +610,9 @@ const MODELS = {
     attnLayers:10, attnParams:1297298560, hidden:2048, moeTopk:8, experts:256, expertParams:32.21225472,
     kvh:2, heads:16, qheads:16, attnDim:512, topk:2048,
     arch:"40 层 Qwen4 MoE：10×(3×(Gated DeltaNet + MoE) → (QSA 稀疏注意力 + MoE))；每层 8 路由+1 共享专家；PLE n-gram embedding 在 layer 2",
-    defaultWq:"bf16", weightBytes:113646523896,
-    nativeLabel:"HF 全量 BF16（1463 个 BF16 张量 + 3 个 I64 索引缓冲）",
-    src:"HF config/safetensors：56.823B 总参数（含视觉塔 0.447B、MTP 0.859B、20.48B n-gram 表）；主语言模型 35.04B，逐 token 激活 3.83B（8/256 路由专家 + 1 共享 + 全部注意力/PLE 投影/超连接；含 token embedding+lm_head），prefill 激活 2.81B；attnParams 含 30 层 GDN + 10 层 QSA/indexer；QSA indexer index_qk_proj 13.11M params（10 层合计）、head_dim 128、KV heads 1；KV 仅 10 层全注意力 (2 KV×256)，QSA 压缩比 4"
+    defaultWq:"bf16", weightBytes:113646523896, ngramBytes:40960917504,
+    nativeLabel:"HF 全量 BF16（1463 个 BF16 张量 + 3 个 I64 索引缓冲；含 20.48B n-gram 表）",
+    src:"HF config/safetensors：56.823B 总参数（含视觉塔 0.447B、MTP 0.859B、20.48B n-gram 表）；主语言模型 35.04B，逐 token 激活 3.83B（8/256 路由专家 + 1 共享 + 全部注意力/PLE 投影/超连接；含 token embedding+lm_head；不含 n-gram 表），prefill 激活 2.81B；attnParams 含 30 层 GDN + 10 层 QSA/indexer；QSA indexer index_qk_proj 13.11M params（10 层合计）、head_dim 128、KV heads 1；KV 仅 10 层全注意力 (2 KV×256)，QSA 压缩比 4；SGLang CUDA BF16 默认 --ple-offload-embedding：n-gram 表驻留主机内存，不计 GPU 权重（GPU 常驻 36.34B / 72.69GB）"
   },
   glm53: {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
@@ -992,6 +992,22 @@ function weightFootprint(shape, wBytes, attnW, expertW){
   return attnW * dp + expertW + other;
 }
 
+/* Qwen4 的 PLE n-gram 表是稀疏查表层，与普通稠密参数不同：
+   - HF checkpoint / 参数表把它计入 total 与 weightBytes（20.48B 参数，BF16 40.96GB）；
+   - SGLang CUDA+BF16 默认 --ple-offload-embedding 把它卸载到主机内存，不占 GPU 显存；
+   - 每 token 仅 16 个 n-gram head 各查 1 行（128 维 BF16），不进入 active 参数/FLOPs 与 GPU 权重。
+   本工具据此把 GPU 常驻权重（wBytes）与主机 n-gram 表（ngramHostBytes）分开计算。 */
+function gpuWeightParamsOf(m){
+  const total = (m && m.total) || 0;
+  const host = (m && m.ngramHost === true) ? (m.ngramParams || 0) : 0;
+  return Math.max(0, total - host);
+}
+function ngramHostBytesOf(m, wb, nativeWeight){
+  if(!(m && m.ngramHost === true && (m.ngramParams || 0) > 0)) return 0;
+  if(nativeWeight && m.ngramBytes != null) return m.ngramBytes;
+  return m.ngramParams * 1e9 * (wb || 0);
+}
+
 /* 模型 config.json 固化值 vs MODELS 汇总字段自查 */
 function modelConfigIssues(m){
   const c = m && m.config || {}; const errs = [];
@@ -1127,7 +1143,9 @@ function shapeCandidates(g, cfg, wBytes, kvBytes, gpuTotal){
     if(mQ.layers) for(let d=1; d<=Math.min(mQ.layers,128); d++) if(mQ.layers % d === 0) ppSet.add(d);
   }
   const pps = Array.from(ppSet).filter(p => p >= 1 && (!mQ.layers || p <= mQ.layers)).sort((a,b) => a - b);
-  const wb = (mQ.total > 0) ? wBytes / (mQ.total * 1e9) : 0;
+  // wBytes 是 GPU 常驻权重（Qwen4 不含主机 n-gram 表）；用同一 GPU 参数口径反推 B/参数
+  const gpuParams = gpuWeightParamsOf(mQ);
+  const wb = (gpuParams > 0) ? wBytes / (gpuParams * 1e9) : 0;
   const attnW = (mQ.attnParams || 0) * wb;
   const expertW = (mQ.expertParams || 0) * wb;
   const moeModel = (mQ.total / mQ.active) > 2;
@@ -2253,6 +2271,10 @@ function computeCore(cfg, noAlt){
     if(m.attnBytes != null) attnW = m.attnBytes;
     if(m.expertBytes != null) expertW = m.expertBytes;
   }
+  // Qwen4 n-gram/PLE 表按 SGLang CUDA BF16 默认（--ple-offload-embedding）驻留主机内存：
+  // 计入 HF checkpoint 权重张量，但不计 GPU 权重显存；active 也不含该表（稀疏查表）。
+  const ngramHostBytes = ngramHostBytesOf(m, wb, nativeWeight);
+  wBytes = Math.max(0, wBytes - ngramHostBytes);
   // KV 与 indexer 分开计字节：Kimi packed MLA、DSV FP4+scale、Flash indexer pool+scale 均由模型 metadata 提供。
   const kvBase = kvProfile(m, cfg.kq);
   const kvBytesTok = kvBase.kvBytesTok, idxBytesTok = kvBase.idxBytesTok;
@@ -2275,7 +2297,7 @@ function computeCore(cfg, noAlt){
   const ratio    = loadRatio(cfg);
   const minGpus  = Math.ceil((wBytes + kvInstance) / budget);
 
-  const base = {cfg, g, m, tier, wb, kb, wBytes, actBytes, kvTok, kvBytesTok, idxBytesTok,
+  const base = {cfg, g, m, tier, wb, kb, wBytes, ngramHostBytes, actBytes, kvTok, kvBytesTok, idxBytesTok,
                 fixedBytes, fixedReqBytes, kvPerReq, kvInstance, gpuTotal, budget, hit, ratio, B, minGpus};
   if(m.parallel && m.parallel.unsupportedReason) return Object.assign(base, {error:m.parallel.unsupportedReason, unsupportedModel:true});
   if(cfg.tpForce){
@@ -3226,6 +3248,9 @@ function renderModelHint(){
     `<b>${esc(m.n)}</b> · ${esc(m.arch)}<br>` +
     `总参数 ${pb(m.total)} · 激活 ${pb(m.active)} · 上下文上限 ${fmt(m.ctx, 0)} tok<br>` +
     `HF 默认权重：${esc(m.nativeLabel || "")} · 实测张量 ${bytes(m.weightBytes || 0)}（默认选项 ${B_LABEL[m.defaultWq] || "—"}）<br>` +
+    (m.ngramHost === true && (m.ngramParams || 0) > 0
+      ? `GPU 常驻权重 ${pb(gpuWeightParamsOf(m))} · 主机 n-gram 表 ${pb(m.ngramParams)}（BF16 ${bytes(m.ngramBytes || 0)}，SGLang CUDA BF16 默认 --ple-offload-embedding，不计 GPU 显存）<br>`
+      : "") +
     `默认 KV：${esc(m.kvDefaultLabel || m.defaultKq)}（默认选项 ${B_LABEL[m.defaultKq] || "—"}）<br>` +
     `<span style="color:#a8b3c2">来源：${esc(m.src)}</span>`;
 }
@@ -3732,15 +3757,17 @@ function renderTables(r){
   <table class="grid">
     <thead><tr><th>项目</th><th>计算</th><th class="num">数值</th></tr></thead>
     <tbody>
-      <tr><td>模型权重总量</td><td>${cfg.wq === m.defaultWq && m.weightBytes != null
-          ? esc(m.nativeLabel)
-          : `${pb(m.total)} × ${B_P[cfg.wq]} B/参数`}</td>
+      <tr><td>模型权重总量（GPU 驻留）</td><td>${cfg.wq === m.defaultWq && m.weightBytes != null
+          ? esc(m.nativeLabel) + ((m.ngramHost === true && (m.ngramParams || 0) > 0) ? "；不含主机 n-gram 表" : "")
+          : `${pb(gpuWeightParamsOf(m))} × ${B_P[cfg.wq]} B/参数${(m.ngramHost === true && (m.ngramParams || 0) > 0) ? "（不含主机 n-gram 表）" : ""}`}</td>
           <td class="num">${bytes(r.wBytes)}</td></tr>
+      ${(m.ngramHost === true && (m.ngramParams || 0) > 0) ? `<tr><td>n-gram / PLE 表（主机内存）</td><td>${pb(m.ngramParams)} 参数 × ${B_P[cfg.wq]} B/参数（BF16 ${bytes(m.ngramBytes || 0)}）；SGLang CUDA BF16 默认 --ple-offload-embedding 卸载，不计 GPU 显存；HF checkpoint 全量张量 ${bytes(m.weightBytes || 0)}</td>
+          <td class="num">${bytes(r.ngramHostBytes)}</td></tr>` : ""}
       <tr><td>实例权重占用</td><td>含 DPA attention 复制 / EP 专家复制</td>
           <td class="num">${bytes(r.wFootprint)}</td></tr>
       <tr><td>每 token 激活权重</td><td>${cfg.wq === m.defaultWq && m.weightBytes != null && m.activeBytes != null
           ? "HF 原生权重按每 token 激活路径折算"
-          : `${pb(m.active)} × ${B_P[cfg.wq]} B/参数`}</td>
+          : `${pb(m.active)} × ${B_P[cfg.wq]} B/参数`}${(m.ngramHost === true && (m.ngramParams || 0) > 0) ? "（不含 n-gram 表；每 token 稀疏查表）" : ""}</td>
           <td class="num">${bytes(r.actBytes)}</td></tr>
       <tr><td>单 token KV</td>
           <td>KV ${bytes(r.kvBytesTok)} + indexer ${bytes(r.idxBytesTok)}（按模型结构与所选精度；packed/scale 已折算）</td>

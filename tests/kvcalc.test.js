@@ -3458,6 +3458,10 @@ test('Qwen4-35B-A3B：HF 参数/KV/QSA indexer/状态与 kvcache.ai 对齐', () 
   assert.equal(m.id, 'Qwen/Qwen4-35B-A3B');
   assert.deepEqual(api.modelConfigIssues(m), [], 'config 固化字段自查通过');
   assert.equal(m.total * 1e9, 56823261843, 'HF 全部逻辑参数（含 20.48B n-gram 表、0.859B MTP、0.447B 视觉塔）');
+  assert.equal(m.ngramParams * 1e9, 20480458752, 'PLE n-gram 表 20.48B 参数（128 shard × 1,250,028 × 128）');
+  assert.equal(m.ngramBytes, 40960917504, 'n-gram 表 BF16 字节（40.96GB）');
+  assert.equal(m.ngramHost, true, '按 SGLang CUDA BF16 默认卸载到主机内存');
+  assert.ok(Math.abs(api.gpuWeightParamsOf(m) * 1e9 - 36342803091) < 1e-3, 'GPU 常驻参数 = 总参数 − n-gram 表');
   assert.equal(m.active * 1e9, 3831985315, '文本主干逐 token 激活（8/256 路由专家 + 共享专家 + 全部注意力/PLE 投影/超连接）');
   assert.equal(m.embedParams * 1e9, 508559360, '单份 token embedding = 248320×2048');
   assert.ok(Math.abs((m.active - 2 * m.embedParams) - 2.814866595) < 1e-9, 'prefill 激活 = active − embedding − lm_head');
@@ -3491,4 +3495,47 @@ test('Qwen4-35B-A3B：HF 参数/KV/QSA indexer/状态与 kvcache.ai 对齐', () 
   assert.equal(api.fixedStateBytesOf(m) * api.CAL.mambaSlotsPerReq, 322734640);
   assert.equal(m.parallel.ppSupported, true);
   assert.equal(m.parallel.attnDp, 'any');
+});
+
+
+test('Qwen4 n-gram/PLE 表与普通权重区分：不计 GPU 显存、不计 active 计算', () => {
+  const m = api.MODELS.qwen4;
+  assert.equal(api.ngramHostBytesOf(m, 2, true), 40960917504, '默认 BF16：主机 ngram 表按 checkpoint 表字节');
+  assert.equal(api.ngramHostBytesOf(m, 1, false), 20480458752, '非默认精度按 ngramParams × B_P[wq] 近似');
+  assert.ok(m.active * 1e9 < m.ngramParams * 1e9, 'active 只是逐 token 路径，不含 20.48B 整张表');
+  const S = api.SCENARIOS.coding;
+  const hist = Math.round(S.inLen * S.hist / 100);
+  const base = { gpu:'h200', gpuPerNode:8, nodes:16, nodesPerDomain:32, nvBW:900, rdmaBW:320,
+    pcieBW:120, ddrBW:960, memUtil:90, model:'qwen4', wq:'bf16', kq:'bf16', scenario:'coding',
+    histLen:hist, newLen:S.inLen-hist, outLen:S.outLen, ttftTarget:7740, tpsTarget:80,
+    pdMode:'split', g1On:true, g2On:true, g25On:true, g4On:true, g2GB:384, g25GB:640,
+    g4CapTB:384, g4Bw:240, g4N:6, nodeStoreBw:80, dwpd:1, lifeYr:5, freshSessionPct:0,
+    wsHours:2, kvHitDist:'uniform', slaPct:'95' };
+  const r = h.compute(base);
+  assert.ok(!r.error, r.error);
+  assert.equal(r.wBytes, 72685606392, 'GPU 常驻权重 = HF 张量 113.65GB − 主机 ngram 表 40.96GB');
+  assert.equal(r.ngramHostBytes, 40960917504);
+  assert.equal(r.wBytes + r.ngramHostBytes, m.weightBytes, 'HF 权重总量 = GPU 常驻 + 主机 ngram 表');
+  assert.equal(r.actBytes, m.active * 1e9 * 2, '每 token 激活权重按 active × 2B（不含 ngram 表）');
+  // 非默认权重精度：GPU 权重扣除 ngram 表，主机表按所选 B_P 近似
+  const rfp8 = h.compute(Object.assign({}, base, { wq:'fp8' }));
+  assert.ok(!rfp8.error, rfp8.error);
+  assert.equal(rfp8.wBytes, 36342803091, 'FP8 均匀近似 GPU 权重 = (56.823B − 20.480B) × 1B');
+  assert.equal(rfp8.ngramHostBytes, 20480458752);
+  assert.equal(rfp8.actBytes, m.active * 1e9);
+  // 页面：权重表明确区分 GPU 常驻权重与主机 n-gram 表
+  h.cfg(base); api.render();
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('模型权重总量（GPU 驻留）'), '权重总量标注 GPU 驻留');
+  assert.ok(html.includes('不含主机 n-gram 表'), '默认权重行明确扣除 ngram 表');
+  assert.ok(html.includes('n-gram / PLE 表（主机内存）'), '单独列出主机 ngram 表');
+  assert.ok(html.includes(`${api.bytes(r.ngramHostBytes)}`), '显示 40.96GB 主机表');
+  assert.ok(html.includes('每 token 稀疏查表'), '激活权重说明不含 ngram 表');
+  // 回归：shapeCandidates 不能用 wBytes/total 反推 B/参数（把 ngram 表摊薄后 Attention 复制被低估）
+  const tiny = {mem:12};
+  const cfg2 = { model:'qwen4', gpuPerNode:8, nodes:1, nodesPerDomain:8, memUtil:91, tpForce:0, ppForce:0 };
+  const cands = api.shapeCandidates(tiny, cfg2, r.wBytes, 0, 8);
+  assert.ok(cands.length > 0, '存在候选形态');
+  assert.ok(!cands.some(s => s.TP === 8 && s.PP === 1 && s.dpDeg === 8), 'TP8 full-DP attention 复制后超预算，不应放行');
+  assert.ok(cands.some(s => s.TP === 8 && s.PP === 1 && s.dpDeg === 1), '非 DPA 的 TP8 仍可行');
 });

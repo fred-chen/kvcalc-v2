@@ -60,11 +60,11 @@ function loadCalculator(htmlPath = path.join(__dirname, '..', 'index.html')) {
     'throughputOf, loadRatio, ttftOf, shapeLabel, bytes, fmt, fmtBw, msf, pb, clamp, ' +
     'kvProfile, fixedStateBytesOf, hasLinearState, kvShardOf, stateShardOf, slotsForShape, ' +
     'MODELS, GPUS, SCENARIOS, CAL, B_P, B_LABEL, makeKVTiers, ' +
-    'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, ' +
+    'weightFootprint, render, renderDeploy, renderTables, renderLatency, renderHbm, renderModelHint, ' +
     'renderKV, renderAlerts, renderMethod, computeAuto, renderGPU, ' +
     'evalCacheCoverage, evalCacheForCandidate, buildCacheTiers, convergeCacheHit, activeKvBytesPerInst, ' +
     'solvePlainShape, kvReadersOf, ' +
-    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer, kvHitFraction, kvNormCdf, TRACE_HIT_CURVE, recommendG4N, flushLayerCompare, shapeAttnDp, shapeAttnTp, shapeDeployErrors, pdParallelCompatible, modelConfigIssues, kvAlertSeverity, g4SizingInfo, syncDecodeTarget, defaultDecodeTarget, syncGpuNvBw, syncGpuPcieBw, syncPcieToNvBw, gpuSpecOf, rpm};'
+    'decodeConcurrencyFactor, prefillConcurrencyFactor, ttftQueueMs, syncModelWeight, syncModelKv, setObjective, syncScenario, syncLoadInputs, handleLoadInput, setTTFTManual, buildCacheTiers, fastestWriteLayer, kvHitFraction, kvNormCdf, TRACE_HIT_CURVE, recommendG4N, flushLayerCompare, shapeAttnDp, shapeAttnTp, shapeDeployErrors, pdParallelCompatible, modelConfigIssues, kvAlertSeverity, g4SizingInfo, syncDecodeTarget, defaultDecodeTarget, syncGpuNvBw, syncGpuPcieBw, syncPcieToNvBw, gpuSpecOf, rpm, gpuWeightParamsOf, ngramHostBytesOf};'
   )();
 
   function setInputs(overrides = {}) {

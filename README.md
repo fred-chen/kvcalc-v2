@@ -1,6 +1,6 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.51** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.52** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
 单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
 
@@ -184,7 +184,7 @@ Qwen3.8-27B-INT4、TP=2（2×RTX4090 48GB 魔改版，每卡 48GB、BF16 165 TF�
 文本激活由 HF 模型类在 meta device 上的模块参数求和（GLM-5.3-Flash 用 `Glm5NextModel`，Kimi 用 safetensors 头验证 latent-MoE 形状）；`attnParams` 同样按模块求和，避免旧版只数 16 层 GQA / 11 层 MLA 而漏掉 GDN、KDA 与 indexer。
 - 总/激活参数：逐一读取 HuggingFace 的 `config.json`、`model.safetensors.index.json`/safetensors 头与权重总量（2026-12-18）。总参数为 HF checkpoint 全部逻辑参数；激活参数按文本主干每 token 实际参与的权重求和，含 embedding + lm_head，再扣除它们得到 prefill 激活参数。视觉塔、MTP/草稿权重不计入文本激活；DSV4.1 的 `active=16B`（prefill 8B）仍采用技术报告口径，HF 总参数含 Engram 与 Draft/MTP。
 - 模型表内 `attnParams` 是该模型全部注意力模块权重（含线性注意力 GDN/KDA、DSA indexer），`expertParams` 只含可被 EP 切分的 routed experts；shared experts 留在其他权重中，避免 EP 复制时误把它们当切分项。
-- 已核实的关键值：Qwen3.8-2.4T-A95B 总 2.446T / 激活 95.29B；Qwen4-35B-A3B 总 56.82B（含 20.48B n-gram 表、0.859B MTP、0.447B 视觉塔）/ 逐 token 激活 3.83B（prefill 2.81B，模型卡口径 3B activated）；GLM-5.3 总 753.33B（含 MTP，主干 743.38B）/ 激活 41.08B；GLM-5.3-Flash 总 321.32B / 文本激活 17.43B；DeepSeek-V4.1-Flash-1017 总 763.21B / 原生权重 510.30GB / 激活 16B；Qwen3.8-27B 总 27.78B / 文本激活 26.90B；Kimi-K3.1-Pro 总 2.780T / 文本激活 97.56B（模型卡 104B 为含多模态口径）。
+- 已核实的关键值：Qwen3.8-2.4T-A95B 总 2.446T / 激活 95.29B；Qwen4-35B-A3B 总 56.82B（含 20.48B n-gram 表、0.859B MTP、0.447B 视觉塔）/ GPU 常驻权重 36.34B（72.69GB BF16）/ 逐 token 激活 3.83B（prefill 2.81B，模型卡口径 3B activated；不含 ngram 表）；GLM-5.3 总 753.33B（含 MTP，主干 743.38B）/ 激活 41.08B；GLM-5.3-Flash 总 321.32B / 文本激活 17.43B；DeepSeek-V4.1-Flash-1017 总 763.21B / 原生权重 510.30GB / 激活 16B；Qwen3.8-27B 总 27.78B / 文本激活 26.90B；Kimi-K3.1-Pro 总 2.780T / 文本激活 97.56B（模型卡 104B 为含多模态口径）。
 - **默认权重精度来自 HuggingFace checkpoint，不再一律按 BF16**：`MODELS` 每个模型有 `defaultWq`/`weightBytes`/`nativeLabel`，切换模型时 UI 自动选默认精度；用户仍可手动改成其他精度。默认值来自各仓库 `config.json` 的 `quantization_config` 与 safetensors 头，`config.dtype=bfloat16` 只是计算 dtype，不能把这个字段当成实际权重存储类型。
   - Qwen3.8-2.4T / Qwen3.8-27B：safetensors 全是 BF16，默认 `bf16`；张量字节分别为 4,892,365,451,008 B / 55,562,855,904 B，与参数 × 2 一致。
   - GLM-5.3：`quant_method=fp8`、`fmt=e4m3`、`activation_scheme=dynamic`、`weight_block_size=[128,128]`；实际张量约 751.226B 个 FP8 元素 + 2.104B 个 BF16 元素 + F32 scale，默认 `fp8`，`metadata.total_size=755,617,140,416 B`。GLM-5.3-Flash 同为默认 FP8（314.397B F8 + 6.926B BF16 + F32 scale），张量 328,326,771,576 B。两者在激活权重中分别按 `activeBytes=43,108,245,504 B`、`23,729,718,782 B` 计（按 safetensors 头中文本主干的 BF16/F8 权重折算，不计 GLM-5.3 的 layer 78 MTP 草稿层与 Flash 的视觉塔/MTP）；attention 权重存储字节分别为 `attnBytes=13,076,073,024 B`、`11,008,841,728 B`。
@@ -816,6 +816,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
   - 逐 token 激活 **3.831985315B**：8/256 路由专家 + 1 共享专家 + 全部注意力/GDN 投影、PLE 投影与超连接，含 token embedding 与 lm_head；`activePrefill=2.814866595B`（扣除 embedding 与 lm_head），与现有 Qwen 模型口径一致；视觉塔、MTP、n-gram 表不计入文本激活。
   - 结构：40 层（10 ×（3×(Gated DeltaNet→MoE) → 1×(Qwen Sparse Attention→MoE)））；hidden 2048；token embedding 248320（padded）；MoE 256 experts / top-8 routed + 1 shared、expert intermediate 512；GDN 32 value heads / 16 QK heads / dim 128；QSA 16 Q heads / 2 KV heads / dim 256、RoPE 64；indexer MQA 4 Q heads + 1 shared K head、dim 128、预算 512 blocks/2048 tokens、压缩比 4；Gated Residual 4 branches/bottleneck 256；MTP 1 层（KV 不算）；PLE n-gram embedding 在 layer 2。
   - 默认权重 BF16（`defaultWq:"bf16"`）；`attnParams=1,297,298,560`（30 层 GDN 1.0116B + 10 层 QSA/indexer 0.2857B）；`expertParams=32.21225472B`（只含 routed experts，shared experts 留在其他权重）。
+  - **n-gram/PLE 表与普通参数分开**（v2.01.52 修正）：HF 张量 113,646,523,896 B 中含 ngram 表 40,960,917,504 B（20.48B 参数，BF16）；按 SGLang CUDA BF16 默认 `--ple-offload-embedding` 卸载到主机内存，GPU 常驻权重 36.34B / 72,685,606,392 B；`active` 3.832B 不含该表（每 token 只稀疏查 16 个 head × 128 维）。
   - 每 token KV/indexer：BF16 20480+640=**21120 B/token**；FP8 KV 10240+640=**10880 B/token**（indexer 固定 BF16）。
   - 固定状态（单 checkpoint，同 kvcache.ai 逻辑口径）：GDN conv 1,474,560×2B + recurrent 15,728,640×4B = 64,389,120 B；另含 **QSA pending 10,336 B**（10 层 × 4 槽 × 1 key head × 128 dim × 2B + 4×3×8B MRoPE 位置）与 **PLE continuation 147,472 B**（PLE conv state 73,728×2B + (ngram−1)=2×8B），合计 **64,546,928 B/checkpoint**；运行时按 5/4 个 mamba 槽计容量与读写带宽（5 槽 = 322,734,640 B/请求）。
   - 与 kvcache.ai Qwen4 模型交叉验证（tokens=1024、sequences=1）：默认 21,120 B/token / 21,626,880 B；FP8 KV 10,880 B/token / 11,141,120 B；state on 86,173,808 B = 21,626,880 + 64,546,928。
@@ -829,3 +830,18 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 覆盖范围：请求吞吐率 KPI 主卡（PD 与不分离）、理论能力三视角卡片与顶部 pills（全部重算地板 / 全命中天花板 / D-only）、未达吞吐上限告警（当前/理论/缺口）、P/D 推荐卡供给与可服务速率、告警限制因素说明、HBM“按到达速率可覆盖”的到达率、分层叠加收益表“请求吞吐率”主行、现实工作集模型“R85”行、G3.5 按带宽台数说明中的目标请求率、G3.5 经济推荐说明中的吞吐值与提升量。
 - 新增 `rpm(v, d)` 显示 helper（`fmt(v×60, d)`），测试 harness 同步导出；`R85×参考时间` 的页面说明同步改为 `R85(reqs/min) × 参考时间分钟数`，与显示单位一致。
 - 评估/推荐逻辑未变：`r.pd.best.rate`、`clusterReqRate()`、`R85`、`reqPerSec` 等内部值仍是 req/s；同一配置换算前后的显示值严格相差 60 倍。
+
+
+## Qwen4 n-gram/PLE 表与普通权重的 GPU 显存区分（v2.01.52）
+
+问题核验：Qwen4 的 20.48B PLE n-gram 表是稀疏查表层，与普通稠密权重不同；v2.01.50 只把它从 `active` 激活参数中排除，`weightBytes` 仍把整张表算进 GPU 权重，导致 BF16 下 GPU 权重被高估 40.96GB。
+
+- HF safetensors 实测：1466 个张量 / 56,823,261,843 参数 / 113,646,523,896 B；其中 128 个 `ngram_embedding.shard_*.weight` 合计 20,480,458,752 参数（BF16 40,960,917,504 B = 38.15 GiB）。GPU 常驻（HF 张量 − ngram 表）= 36,342,803,091 参数 / 72,685,606,392 B（67.69 GiB）。
+- 依据：SGLang `arg_groups/model_overrides/qwen4_exp.py`：`ple_offload_embedding` 未显式指定时，CUDA + `model_config.dtype == bfloat16` 自动为 true；`fields/exec_.py` 帮助文本写明 “Enabled by default for BF16 Qwen4-Exp on CUDA; use --no-ple-offload-embedding to disable.”，主机表由 `Qwen4ExpPinnedHostEmbedding` 从 CPU pinned memory（或 file 后端）稀疏 gather。SGLang 官方 Qwen4-35B-A3B cookbook 也标注 BF16 checkpoint 约 106 GiB 含约 38 GiB PLE 表、VRAM 占用取决于 PLE 放置位置，GPU 主干（不含 PLE）= 72.69GB。模型卡 “without extra compute or accelerator memory overhead” 与 active 不含该表一致。
+- 修正后的口径：
+  - `MODELS.qwen4` 新增 `ngramParams=20.480458752`、`ngramBytes=40960917504`、`ngramHost=true`；`total` 与 `weightBytes` 保持 HF checkpoint 口径不变。
+  - `computeCore` 的 `wBytes` 改为 GPU 常驻权重：BF16 默认 = `weightBytes − ngramBytes` = 72,685,606,392 B；非默认权重精度按 `(total − ngramParams) × B/参数` 均匀近似；同时输出 `ngramHostBytes`（BF16 40,960,917,504 B；非默认精度按 `ngramParams × B/参数` 近似）。
+  - `shapeCandidates` 反推每参数字节的 `wb` 改为按 GPU 参数口径（`gpuWeightParamsOf(m)`）计算，避免把 ngram 表摊薄后低估 DPA 的 attention 权重复制；新增回归：TP8 full-DP（dpDeg=8）在 8×12GB·memUtil91% 的预算下被正确排除，非 DPA TP8 保留。
+  - `active` 仍为 3.831985315B（不含 ngram 表），`activePrefill=2.814866595B`，每 token 激活权重与 decode roofline 不因 ngram 表变化；每 token 的 ngram 查表（16 head × 128 维 × BF16 ≈ 4 KB/token 主机读）未单独计入带宽/延迟模型（相对 7.66GB/token 的激活权重读取可忽略，SGLang 异步预取掩盖 PCIe 延迟）。
+  - UI：“模型权重总量（GPU 驻留）”显示扣除后的 GPU 权重，并新增“n-gram / PLE 表（主机内存）”行显示 40.96GB；每 token 激活权重标注不含 ngram 表；模型提示显示 GPU 常驻权重 36.34B / 主机 ngram 表 20.48B。
+- 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
