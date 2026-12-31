@@ -6,7 +6,7 @@ const DEFAULT_INPUTS = {
   model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 123840, newLen: 5160, outLen: 200, freshSessionPct: 5,
   reqRate: 100, reqUnit: 'hour',
-  hitInterval: 2, hitIntervalUnit: 'hour', g25SharePct: 20, totalBwReq: 0,
+  hitInterval: 2, hitIntervalUnit: 'hour', computeNodes: 128, g25SharePct: 20, totalBwReq: 0,
   g25CapGB: 640, g25Bw: 224, g4CapTB: 384, g4Bw: 240, dwpd: 1, lifeYr: 5
 };
 
