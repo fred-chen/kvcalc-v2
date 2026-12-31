@@ -342,6 +342,45 @@ test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参�
   assert.ok(html.includes('addEventListener("input", recalc)'), '数字输入应绑定动态重算');
 });
 
+test('KV 精度选项：只提供模型实际支持的 KV 格式，Kimi packed/plain FP8 区分', () => {
+  const expected = {
+    qwen38: ['bf16','fp8','fp4'],
+    qwen4: ['bf16','fp8'],
+    glm53: ['bf16','fp8','fp4'],
+    glm53flash: ['bf16','fp8','fp4'],
+    dsv41: ['fp4'],
+    qwen27b: ['bf16','fp8','fp4'],
+    kimi31: ['fp8_plain','fp8']
+  };
+  for (const [key, opts] of Object.entries(expected)) {
+    assert.deepEqual(api.MODELS[key].kvOptions, opts, `${key} KV 精度选项`);
+    assert.ok(api.MODELS[key].kvOptions.includes(api.MODELS[key].defaultKq), `${key} 默认精度应在选项中`);
+  }
+  assert.equal(api.MODELS.dsv41.kvLabels.fp4, 'FP4（原生固定）');
+  assert.equal(api.MODELS.kimi31.kvLabels.fp8_plain, 'FP8 / INT8');
+  assert.equal(api.MODELS.kimi31.kvLabels.fp8, 'FP8 (SGLang packed, 656 B/row)');
+  const bytesOf = (key, kq) => {
+    const p = api.kvProfile(api.MODELS[key], kq);
+    return p.kvBytesTok + p.idxBytesTok;
+  };
+  assert.equal(bytesOf('qwen4', 'bf16'), 21120);
+  assert.equal(bytesOf('qwen4', 'fp8'), 10880);
+  assert.equal(bytesOf('dsv41', 'fp4'), 890);
+  assert.equal(bytesOf('kimi31', 'fp8_plain'), 16992);
+  assert.equal(bytesOf('kimi31', 'fp8'), 18912);
+  const hM = loadStorageCalculator();
+  for (const [model, opts] of Object.entries(expected)) {
+    for (const kq of opts) {
+      const r = hM.compute({ model, kq });
+      assert.ok(!r.error, `${model}/${kq} 应可计算: ${r.error}`);
+    }
+  }
+  for (const [model, kq] of [['qwen4','fp4'], ['dsv41','bf16'], ['dsv41','fp8'], ['kimi31','bf16'], ['kimi31','fp4']]) {
+    const r = hM.compute({ model, kq });
+    assert.match(r.error, /不支持该 KV 量化精度/, `${model}/${kq} 应被拒绝`);
+  }
+});
+
 test('存储页 KV profile 与主计算器一致（所有模型与 KV 精度）', () => {
   const { loadCalculator } = require('./harness.js');
   const main = loadCalculator();

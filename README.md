@@ -859,11 +859,11 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
 
 
-## 新增 storage-only KV 存储配比计算器（v1.10，主页面 v2.01.53）
+## 新增 storage-only KV 存储配比计算器（v1.11，主页面 v2.01.53）
 
 - 新页面：`storage.html`（发布副本 `kvcalc-storage.html`），独立于计算容量主页面；主页面页头加入“存储配比 ↗”入口。它**只计算 KV 存储容量与读写带宽，不包含 GPU、GPU 互联、RDMA 网络、TP/PP/PD、TTFT/decode SLA**；原由计算模型推导的完成请求条数改为用户输入。
 - 输入：
-  - 模型：模型选择、KV 量化精度；单 token KV 由 `kvProfile` 给出（KV + indexer）。权重量化精度不影响本页计算，已移除该输入项。
+  - 模型：模型选择、KV 量化精度（只提供模型实际支持的格式：Qwen4-35B-A3B 为 BF16/FP8；DeepSeek-V4.1-Flash-1017 固定 FP4；Kimi-K3.1-Pro 为 FP8/INT8 与 FP8 SGLang packed；其余模型为 BF16/FP8/FP4）；单 token KV 由 `kvProfile` 给出（KV + indexer）；indexer 精度为模型固定值（Qwen4 QSA indexer 固定 BF16、Kimi indexer 固定 FP8 等），不从 KV 精度下拉单独选择。权重量化精度不影响本页计算，已移除该输入项。
   - 负载：负载场景（默认“自定义（手动填长度）”；预设场景会自动填入长度并显示红字提示“场景参数为业界数据搜集，仅供参考。”及来源链接）、历史前缀 tok（默认空、必填、标红色 *）、每请求新增前缀 tok（默认空、必填、标红色 *）、输出长度 tok（默认空、必填、标红色 *）、历史前缀占比（只读）、新会话比例 %（默认 5%、必填、标红色 *）；完成请求条数（默认空、必填、标红色 *；单位可选每分钟/每小时，默认每小时；数字输入框已加宽以容纳 5 位数，单位下拉框收窄）。
   - KV 存储：期望保留时长（默认空、必填、标红色 *；单位可选分钟/小时/天，默认小时）；总带宽需求不再手填，由本页读、写带宽自动汇总（读 + 写）；“包含 G2.5 CXL 设备”开关（默认不勾选；未勾选时持久化KV存储承担全部需求）、G2.5 热数据容量占比 %（默认 20%，持久化KV存储承担剩余比例）、单台 CXL 设备容量 TB（默认 6）、单台 CXL 设备带宽 GB/s（默认 1,536）；持久化KV存储单设备容量 TB / 单设备带宽 GB/s（直接使用输入值，不再打 8 折）/ DWPD / 目标写入寿命年。已移除 HBM（G1）前缀缓存、G2 主机内存层、计算节点台数、总带宽需求输入、忙时/闲时时段输入、设备台数手填和节点存储链路输入。
   - 输入变化后右侧结果自动实时重算并刷新（无需按钮；保留输出区滚动位置）；输出栏标题仍为“推荐配比”。
@@ -884,6 +884,8 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 新会话比例必填（v1.09）：新会话比例 % 增加红色 *、required 标记与空值校验；默认值保留 5%。
 - 存储指标与带宽口径（v1.10）：顶部“存储相关指标”改为 读带宽、写带宽、每小时写入、每小时读出、SSD预测寿命；“每小时 KV 容量”改为“每小时 KV 总容量”（历史读入 + 新增写入）。SSD 寿命超过 5 年时只显示 5 年（底层 `projectedLifeYr` 仍按公式计算）。持久化KV存储单设备带宽不再 ×80%，直接使用输入值参与带宽约束和台数推荐；如需打折由用户填写折后带宽。未勾选 G2.5 时不再弹出黄色提示条。
 - 命名（v1.10）：原“G3.5 持久化存储”在输入区、推荐卡、明细表、提示与口径中统一改称“持久化KV存储”，界面不再特别提 G3.5。
-- 测试：`node --test tests/storage.test.js`（15 项：默认数值、容量单位、单位换算、新会话、期望保留时长、容量/带宽分摊、CXL 容量/带宽约束与 持久化KV存储寿命约束、包含/不包含 G2.5 开关、输入校验、输出渲染、动态更新、负载默认/必填/场景提示、输入项清理/无按钮/标签、与主页面 `kvProfile` 一致性）。
+- 与 kvcache.ai 核对（v1.11，2026-12-31）：在关闭线性注意力状态、draft、SWA、SConv、allocator/page padding 后，7 个模型 × 16 个受支持 KV 精度组合的逐 token KV+indexer 与 kvcache.ai 完全一致；128/1024/8192 tokens × 1/8 sequences 的数值也按线性缩放一致（96 个比对点中的 16 个独立字节值）。原不一致来自本页多开放了模型不支持的 KV 精度（Qwen4 FP4、DeepSeek BF16/FP8、Kimi BF16/FP4），以及 Kimi 的 packed FP8 与普通 FP8 同名；v1.11 已按模型收敛 KV 精度选项、为 Kimi 区分 SGLang packed 与普通 FP8，并在计算入口拒绝不支持的组合。GLM-5.3 / GLM-5.3-Flash 保留 FP8 默认（原生 checkpoint / 部署默认；kvcache.ai 页面默认 BF16，同精度下数值一致）。
+- 口径边界：本页不计线性注意力状态 checkpoint（含 QSA pending / PLE continuation）、draft/MTP、SWA、SConv、allocator/page padding；kvcache.ai 对混合模型默认包含线性状态，因此对比时须关闭相应状态选项。线性状态是否计入容量，待确认 serving 是否将状态与 KV 一起持久化后再评估；本版不增加状态计算。
+- 测试：`node --test tests/storage.test.js`（16 项：默认数值、容量单位、单位换算、新会话、期望保留时长、容量/带宽分摊、CXL 容量/带宽约束与持久化KV存储寿命约束、包含/不包含 G2.5 开关、输入校验、输出渲染、动态更新、负载默认/必填/场景提示、输入项清理/无按钮/标签、KV 精度按模型限制与 Kimi packed/plain 区分、与主页面 `kvProfile` 一致性）。
 - 部署：`kvcalc-storage.html` 发布到 GitHub Pages 根、NAS `/usr/share/nginx/html/`、chenp/big.chenp `/var/www/kvcalc-v2/`、www `/var/www/html/`；主页面新增入口并重新发布。
 - URL：<https://fred-chen.github.io/kvcalc-v2/kvcalc-storage.html> · <http://nas.chenp.net/kvcalc-storage.html> · <https://chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://big.chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://www.chenp.net/kvcalc-storage.html>

@@ -447,7 +447,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.10 · 2026-12</span>
+    <span class="badge" id="ver">v1.11 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -455,11 +455,7 @@
       <div class="hd"><div class="no">1</div><h2>模型</h2><span class="tag" id="modelTag">KV 参数</span></div>
       <div class="bd">
         <div class="row"><label>模型</label><select id="model"></select></div>
-        <div class="row"><label>KV 量化精度</label><select id="kq">
-          <option value="bf16">BF16</option>
-          <option value="fp8">FP8</option>
-          <option value="fp4">FP4</option>
-        </select></div>
+        <div class="row"><label>KV 量化精度</label><select id="kq"></select></div>
         <div class="hint" id="modelHint"></div>
       </div>
     </section>
@@ -531,7 +527,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.10 · KV 存储配比计算器（G2.5 CXL 设备 + 持久化KV存储）。
+    kvcalc-storage v1.11 · KV 存储配比计算器（G2.5 CXL 设备 + 持久化KV存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -540,8 +536,8 @@
 <script>
 const $ = id => document.getElementById(id);
 
-const B_P = {bf16:2, fp16:2, fp8:1, fp4:0.5, int8:1, int4:0.5};
-const B_LABEL = {bf16:"BF16", fp16:"FP16", fp8:"FP8", fp4:"FP4", int8:"INT8", int4:"INT4"};
+const B_P = {bf16:2, fp16:2, fp8:1, fp8_plain:1, fp4:0.5, int8:1, int4:0.5};
+const B_LABEL = {bf16:"BF16", fp16:"FP16", fp8:"FP8", fp8_plain:"FP8 / INT8", fp4:"FP4", int8:"INT8", int4:"INT4"};
 
 const MODELS = {
   qwen38: {
@@ -549,7 +545,7 @@ const MODELS = {
     total:2446.182725504, active:95.287866752, embedParams:2.03423744, ctx:262144, layers:92,
     kvElem:47104, idxElem:0,
     convElem:4239360, convBpe:2, recurrentElem:144703488, recurrentBpe:4, stateHeads:128,
-    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
+    defaultKq:"bf16", kvOptions:["bf16","fp8","fp4"], kvDefaultLabel:"BF16 KV（参考默认基线）",
     attnLayers:23, attnParams:39895618944, hidden:8192, moeTopk:10, experts:512, expertParams:2370.821947392,
     kvh:4, heads:64, qheads:64, attnDim:512, topk:0,
     arch:"23 层全注意力(GQA 4KV×256) + 69 层 Gated DeltaNet 线性注意力",
@@ -563,7 +559,7 @@ const MODELS = {
     kvElem:10240, idxElem:320, idxFixedBpe:2,
     convElem:737280, convBpe:2, recurrentElem:15728640, recurrentBpe:4, stateHeads:32,
     qsaPendingBytes:10336, pleContinuationBytes:147472,
-    defaultKq:"bf16", kvDefaultLabel:"BF16 KV + BF16 QSA indexer（压缩比4，1 shared key head；FP8 KV 时 indexer 仍 BF16）",
+    defaultKq:"bf16", kvOptions:["bf16","fp8"], kvDefaultLabel:"BF16 KV + BF16 QSA indexer（压缩比4，1 shared key head；FP8 KV 时 indexer 仍 BF16）",
     attnLayers:10, attnParams:1297298560, hidden:2048, moeTopk:8, experts:256, expertParams:32.21225472,
     kvh:2, heads:16, qheads:16, attnDim:512, topk:2048,
     arch:"40 层 Qwen4 MoE：10×(3×(Gated DeltaNet + MoE) → (QSA 稀疏注意力 + MoE))；每层 8 路由+1 共享专家；PLE n-gram embedding 在 layer 2",
@@ -574,7 +570,7 @@ const MODELS = {
   glm53: {
     n:"GLM-5.3", id:"zai-org/GLM-5.3",
     total:753.32994048, active:41.081816832, embedParams:0.95158272, ctx:1048576, layers:78,
-    kvElem:44928, idxElem:2688, defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（本工具部署默认；参考基线 BF16）",
+    kvElem:44928, idxElem:2688, defaultKq:"fp8", kvOptions:["bf16","fp8","fp4"], kvDefaultLabel:"FP8 KV + FP8 indexer（本工具部署默认；参考基线 BF16）",
     attnLayers:78, attnParams:13068542208, hidden:6144, moeTopk:8, experts:256, expertParams:724.7757312,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048，21 层建 indexer K)",
@@ -587,7 +583,7 @@ const MODELS = {
     total:321.32303139, active:17.426254846, embedParams:0.63438848, ctx:1048576, layers:45,
     kvElem:5632, idxElem:352, idxFixedBpe:1, idxScaleBytesPerToken:11,
     convElem:2506752, convBpe:2, recurrentElem:35651584, recurrentBpe:4, stateHeads:64,
-    defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（indexer 11 层/pool4；参考 BF16 基线=11627 B/tok）",
+    defaultKq:"fp8", kvOptions:["bf16","fp8","fp4"], kvDefaultLabel:"FP8 KV + FP8 indexer（indexer 11 层/pool4；参考 BF16 基线=11627 B/tok）",
     attnLayers:11, attnParams:6056956544, hidden:4096, moeTopk:8, experts:288, expertParams:304.405807104,
     kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
     arch:"11 层 MLA + 34 层 KDA 线性注意力",
@@ -598,7 +594,7 @@ const MODELS = {
   dsv41: {
     n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
     total:763.205315794, active:16, activePrefill:8, embedParams:0.6619136, ctx:1048576, layers:40,
-    kvElem:1280, idxElem:320, defaultKq:"fp4", nativeKvBytesPerToken:720, nativeIdxBytesPerToken:170,
+    kvElem:1280, idxElem:320, defaultKq:"fp4", kvOptions:["fp4"], kvLabels:{fp4:"FP4（原生固定）"}, nativeKvBytesPerToken:720, nativeIdxBytesPerToken:170,
     kvDefaultLabel:"原生 FP4 global KV + MXFP4 indexer（含 scale；SWA 默认不计）",
     attnLayers:40, attnParams:4.49e9, hidden:5120, moeTopk:6, experts:384, expertParams:543.5817984,
     kvh:1, heads:64, qheads:64, attnDim:1024, topk:512,
@@ -612,7 +608,7 @@ const MODELS = {
     total:27.781427952, active:26.895998464, embedParams:1.2713984, ctx:262144, layers:64,
     kvElem:32768, idxElem:0,
     convElem:1474560, convBpe:2, recurrentElem:37748736, recurrentBpe:4, stateHeads:48,
-    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
+    defaultKq:"bf16", kvOptions:["bf16","fp8","fp4"], kvDefaultLabel:"BF16 KV（参考默认基线）",
     attnLayers:16, attnParams:7239780864, hidden:5120, kvh:4, heads:24, qheads:24, attnDim:512, topk:0,
     arch:"16 层全注意力(GQA 4KV×256) + 48 层 Gated DeltaNet 线性注意力",
     defaultWq:"bf16", weightBytes:55562855904,
@@ -625,7 +621,7 @@ const MODELS = {
     kvElem:13824, idxElem:3072, idxFixedBpe:1, idxScaleBytesPerToken:96,
     kvPackedBytesPerToken:15744, kvDefaultLabel:"SGLang packed FP8 MLA（656 B/row）+ FP8 indexer",
     convElem:7630848, convBpe:2, recurrentElem:108527616, recurrentBpe:4, stateHeads:96,
-    defaultKq:"fp8",
+    defaultKq:"fp8", kvOptions:["fp8_plain","fp8"], kvLabels:{fp8_plain:"FP8 / INT8", fp8:"FP8 (SGLang packed, 656 B/row)"},
     attnLayers:24, attnParams:28385187136, hidden:7168, moeTopk:16, experts:896, expertParams:2722.740830208,
     kvh:1, heads:96, qheads:96, attnDim:320, topk:2048,
     arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
@@ -723,14 +719,18 @@ function pb(v){
 /* 选项与联动 */
 function syncModelKv(){
   const m = MODELS[stVal("model", "")];
-  if(m && m.defaultKq && $("kq")) $("kq").value = m.defaultKq;
+  const el = $("kq");
+  if(!m || !el) return;
+  const opts = Array.isArray(m.kvOptions) && m.kvOptions.length ? m.kvOptions : ["bf16","fp8","fp4"];
+  el.innerHTML = opts.map(k => `<option value="${k}">${esc((m.kvLabels && m.kvLabels[k]) || B_LABEL[k] || k)}</option>`).join("");
+  el.value = opts.includes(m.defaultKq) ? m.defaultKq : opts[0];
 }
 function updateModelHint(){
   const m = MODELS[stVal("model", "")];
   const el = $("modelHint");
   if(!m || !el) return;
   let kq = stVal("kq", m.defaultKq);
-  if(!(kq in B_P)) kq = m.defaultKq;
+  if(!(kq in B_P) || (Array.isArray(m.kvOptions) && m.kvOptions.length && !m.kvOptions.includes(kq))) kq = m.defaultKq;
   const kv = kvProfile(m, kq);
   const total = kv.kvBytesTok + kv.idxBytesTok;
   el.innerHTML = `<b>${esc(m.n)}</b> · ${esc(m.arch || "")}<br>` +
@@ -796,6 +796,8 @@ function computeStorage(cfg){
   const m = MODELS[cfg.model];
   if(!m) return {error:"未选择模型"};
   if(!(cfg.kq in B_P)) return {error:"KV 量化精度无效"};
+  const allowedKq = Array.isArray(m.kvOptions) && m.kvOptions.length ? m.kvOptions : ["bf16","fp8","fp4"];
+  if(!allowedKq.includes(cfg.kq)) return {error:`${m.n} 不支持该 KV 量化精度`};
   const kv = kvProfile(m, cfg.kq);
   const kvTok = (kv.kvBytesTok || 0) + (kv.idxBytesTok || 0);
   if(!(kvTok > 0)) return {error:"当前模型的 KV 字节为 0"};
@@ -1105,7 +1107,7 @@ function renderResults(r){
         <h3>口径与假设</h3>
       </div>
       <div class="st-note" style="padding-top:14px">
-        <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
+        <b>模型：</b>单 token KV = KV + indexer，按当前模型实际支持的 KV 量化精度计算；indexer 精度为模型固定值，不从 KV 精度下拉单独选择。本页不计线性注意力状态 checkpoint（含 QSA pending / PLE continuation）、draft/MTP KV、SWA cache 与 allocator/page padding。与 kvcache.ai 对比时，应在对方页面关闭 “Include prefix continuation snapshot / Include linear-attention state” 等状态选项，并选择相同 KV 精度（Kimi 的 packed FP8 对应 “FP8 SGLang packed MLA”）。<br>
         <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。完成请求条数按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
         <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望保留时长 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与持久化KV存储；G2.5 未启用时其占比按 0% 计、全部由持久化KV存储承担。新 KV 写入量按流量单独列出，不另乘以期望保留时长计入容量。<br>
         <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；总带宽需求 = 读带宽 + 写带宽（流量合计），再按 G2.5 热数据容量占比分摊到 G2.5 与持久化KV存储。<br>
