@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_INPUTS = {
-  model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
+  model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'custom',
   histLen: 123840, newLen: 5160, outLen: 200, freshSessionPct: 5,
   reqRate: 100, reqUnit: 'hour',
   hitInterval: 2, hitIntervalUnit: 'hour', g25On: true, g25SharePct: 20, totalBwReq: 0,

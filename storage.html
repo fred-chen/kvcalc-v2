@@ -90,6 +90,7 @@
   .row.three label,.row.two label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   label{font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.2px}
   label .q{color:#98a2b3;font-weight:500}
+  .req{color:var(--warn);font-weight:750;margin-left:2px}
   input[type=number],input[type=text],select{
     width:100%;padding:7px 9px;border:1px solid var(--line2);border-radius:7px;
     background:#fff;color:var(--ink);font:13px var(--mono);outline:none}
@@ -97,6 +98,10 @@
   input:focus,select:focus{border-color:var(--brand);
     box-shadow:0 0 0 3px var(--brand-soft)}
   .hint{font-size:11.5px;color:#8b95a5;line-height:1.45}
+  .scenario-hint{margin-top:2px;padding:7px 9px;border-left:3px solid #d92d20;border-radius:0 6px 6px 0;
+    background:#fff5f4;color:#b42318;font-size:11.5px;line-height:1.55}
+  .scenario-hint[hidden]{display:none}
+  .scenario-hint a{color:#b42318;text-decoration:underline}
   .help-btn{margin-left:0;width:21px;height:21px;border-radius:50%;border:1px solid var(--line2);
     background:#fff;color:var(--dim);font-size:12px;font-weight:750;cursor:pointer;padding:0;
     line-height:1;flex:0 0 auto}
@@ -314,7 +319,8 @@
   .panel .row.two label,.panel .row.three label{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.35}
 
   /* ---------- storage-only 输出：独立视觉系统 ----------
-     深墨绿仪表盘（汇总）+ 青绿/琥珀双色推荐卡（G2.5 CXL 设备 / G3.5 持久层）
+     深梅紫仪表盘（取自公司 logo 中间方块 #762d58 的深色衍生）
+     + 青绿/琥珀双色推荐卡（G2.5 CXL 设备 / G3.5 持久层）
      + 浅青账本式明细面板。刻意不用主计算器 v2 的蓝色白卡语言。 */
   .results{
     --st-ink:#0b2029; --st-ink2:#0c2732; --st-ink-soft:#12333f;
@@ -323,40 +329,41 @@
     --st-paper:#fbfdfc; --st-line:#d3e2df; --st-dim:#5d7a76; --st-faint:#7b9590;
   }
 
-  /* 汇总：深色仪表盘，五格数据用细线分隔而非白色小卡 */
-  .st-summary{position:relative;overflow:hidden;border-radius:18px;color:#e9f7f3;
-    border:1px solid #08181f;
+  /* 汇总：深梅紫仪表盘（品牌紫 #762d58 的深色衍生，保证文字高对比度） */
+  .st-summary{position:relative;overflow:hidden;border-radius:18px;color:#f9f1f6;
+    border:1px solid #170912;
     background:
-      radial-gradient(700px 260px at 92% -30%,rgba(53,208,170,.22),transparent 70%),
-      linear-gradient(135deg,#0a1e27 0%,#0c2732 55%,#12343d 100%);
-    box-shadow:0 16px 36px rgba(8,32,40,.22)}
+      radial-gradient(700px 260px at 92% -30%,rgba(118,45,88,.62),transparent 72%),
+      linear-gradient(135deg,#1a0c17 0%,#2e1428 52%,#5a2445 100%);
+    box-shadow:0 16px 36px rgba(34,12,27,.28)}
   .st-summary::after{content:"";position:absolute;right:-70px;bottom:-80px;width:260px;height:260px;
-    border-radius:50%;border:34px solid rgba(94,234,212,.07);pointer-events:none}
+    border-radius:50%;border:34px solid rgba(244,181,221,.07);pointer-events:none}
   .st-sum-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:16px 22px 14px;position:relative;z-index:1}
-  .st-eyebrow{font:800 10px/1 var(--mono);letter-spacing:2.2px;color:#07241f;
-    background:#6ee7c8;border-radius:5px;padding:6px 8px;white-space:nowrap}
-  .st-sum-top h3{margin:0;font-size:16px;font-weight:700;color:#f3fffc;letter-spacing:.3px}
+  .st-eyebrow{font:800 10px/1 var(--mono);letter-spacing:2.2px;color:#2a0e23;
+    background:#e9b3d5;border-radius:5px;padding:6px 8px;white-space:nowrap}
+  .st-sum-top h3{margin:0;font-size:16px;font-weight:700;color:#fff7fc;letter-spacing:.3px}
   .st-chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .st-chip{font:11.5px/1.3 var(--mono);padding:4px 9px;border-radius:6px;white-space:nowrap;
-    border:1px solid rgba(180,235,225,.22);background:rgba(255,255,255,.055);color:#bfe4dc}
+    border:1px solid rgba(244,206,230,.24);background:rgba(255,255,255,.06);color:#f2dbe9}
   .st-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 10px;
-    border-top:1px solid rgba(190,240,230,.12);position:relative;z-index:1}
-  .st-kpi{padding:15px 14px 18px;border-left:1px solid rgba(190,240,230,.11);min-width:0}
+    border-top:1px solid rgba(244,206,230,.15);position:relative;z-index:1}
+  .st-kpi{padding:15px 14px 18px;border-left:1px solid rgba(244,206,230,.13);min-width:0}
   .st-kpi:first-child{border-left:0}
-  .st-kpi .k{font-size:11px;font-weight:650;color:#95bdb4;letter-spacing:.4px}
+  .st-kpi .k{font-size:11px;font-weight:650;color:#e0c7d9;letter-spacing:.4px}
   .st-kpi .v{margin-top:6px;font-family:var(--mono);font-size:24px;font-weight:750;
-    letter-spacing:-.8px;line-height:1.15;color:#f5fffc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .st-kpi .v .u{margin-left:4px;font-size:11px;font-weight:600;color:#7fddc6;letter-spacing:0}
-  .st-kpi .s{margin-top:4px;font-size:11px;line-height:1.5;color:#86aaa3;min-height:2.9em}
+    letter-spacing:-.8px;line-height:1.15;color:#fff7fc;display:flex;flex-wrap:wrap;align-items:baseline;
+    column-gap:4px;row-gap:0;min-width:0}
+  .st-kpi .v .u{margin-left:0;font-size:11px;font-weight:600;color:#f4b5dd;letter-spacing:0}
+  .st-kpi .s{margin-top:4px;font-size:11px;line-height:1.5;color:#d0b4c9;min-height:2.9em}
   @media (max-width:1250px){
     .st-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
     .st-kpi:nth-child(4){border-left:0}
-    .st-kpi:nth-child(n+4){border-top:1px solid rgba(190,240,230,.11)}
+    .st-kpi:nth-child(n+4){border-top:1px solid rgba(244,206,230,.13)}
   }
   @media (max-width:900px){
     .st-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
-    .st-kpi{border-left:0;border-top:1px solid rgba(190,240,230,.11)}
-    .st-kpi:nth-child(2n){border-left:1px solid rgba(190,240,230,.11)}
+    .st-kpi{border-left:0;border-top:1px solid rgba(244,206,230,.13)}
+    .st-kpi:nth-child(2n){border-left:1px solid rgba(244,206,230,.13)}
     .st-sum-top{padding:14px 16px 12px}
     .st-chips{margin-left:0;justify-content:flex-start}
   }
@@ -436,7 +443,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.05 · 2026-12</span>
+    <span class="badge" id="ver">v1.06 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -466,12 +473,18 @@
       <div class="hd"><div class="no">2</div><h2>负载</h2><span class="tag" id="loadTag">请求 / 前缀</span></div>
       <div class="bd">
         <div class="row"><label>负载场景</label><select id="scenario"></select></div>
-        <div class="row two">
-          <div><label>历史前缀 <span class="q">tok（续会话可复用）</span></label><input type="number" id="histLen" value="123840" min="0" max="4194304" autocomplete="off"></div>
-          <div><label>每请求新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="5160" min="1" max="4194304" autocomplete="off"></div>
+        <div id="scenarioHint" class="scenario-hint" hidden>
+          <b>场景参数为业界数据搜集，仅供参考。</b>数据来源：
+          <a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener">arXiv:2612.11778v1</a>（coding/agent 生产 trace）、
+          <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener">arXiv:2608.00101v1</a>（AI coding 分位交叉参考）、
+          <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener">Qwen-Bailian 匿名 KVCache trace</a>（GitHub）；其余场景为初始估计。
         </div>
         <div class="row two">
-          <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="200" min="1" max="65536" autocomplete="off"></div>
+          <div><label>历史前缀<span class="req" title="必填">*</span> <span class="q">tok（续会话可复用）</span></label><input type="number" id="histLen" value="" min="0" max="4194304" placeholder="必填" required aria-required="true" autocomplete="off"></div>
+          <div><label>每请求新增前缀<span class="req" title="必填">*</span> <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="" min="1" max="4194304" placeholder="必填" required aria-required="true" autocomplete="off"></div>
+        </div>
+        <div class="row two">
+          <div><label>输出长度<span class="req" title="必填">*</span> <span class="q">tok</span></label><input type="number" id="outLen" value="" min="1" max="65536" placeholder="必填" required aria-required="true" autocomplete="off"></div>
           <div><label>历史前缀占比 <span class="q">%</span></label><input type="text" id="hitShow" value="96%" readonly style="background:#f6f8fb"></div>
         </div>
         <div class="row two">
@@ -481,7 +494,7 @@
           </div>
           <div><label>新会话比例 <span class="q">%</span></label><input type="number" id="freshSessionPct" value="5" min="0" max="100" step="0.1" autocomplete="off"></div>
         </div>
-        <div class="hint">请求完成速率按全天平均计，默认每小时；新会话无历史可复用，全部按新增 KV 计。有效历史占比 = 历史前缀占比 × (1 − 新会话比例)。</div>
+        <div class="hint">请求完成速率按全天平均计，默认每小时；新会话无历史可复用，全部按新增 KV 计。选择预设场景会自动填入带 <span class="req">*</span> 的长度项；选择“自定义”时需手动填写。有效历史占比 = 历史前缀占比 × (1 − 新会话比例)。</div>
       </div>
     </section>
 
@@ -525,7 +538,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.05 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
+    kvcalc-storage v1.06 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -664,6 +677,14 @@ function stVal(id, def){
   const el = $(id);
   return el ? el.value : def;
 }
+function reqNum(id){
+  const el = $(id);
+  if(!el) return NaN;
+  const v = String(el.value).trim();
+  if(v === "") return NaN;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : NaN;
+}
 function fmt(v, d = 1){
   if(v == null || !isFinite(v)) return "–";
   const a = Math.abs(v);
@@ -730,9 +751,10 @@ function updateModelHint(){
     `当前权重精度 ${B_LABEL[stVal("wq", m.defaultWq)] || "—"}（仅参考，不影响 KV 存储）· HF 默认权重 ${esc(m.nativeLabel || "")}`;
 }
 function syncScenario(){
-  const key = stVal("scenario", "coding");
+  const key = stVal("scenario", "custom");
   const s = SCENARIOS[key];
   if(!s) return;
+  if($("scenarioHint")) $("scenarioHint").hidden = key === "custom";
   if($("loadTag")) $("loadTag").textContent = s.n;
   if(key === "custom") return;
   const hist = Math.round(s.inLen * (s.hist || 0) / 100);
@@ -741,15 +763,21 @@ function syncScenario(){
   if($("outLen")) $("outLen").value = s.outLen;
 }
 function syncLoadInputs(){
-  const custom = stVal("scenario", "coding") === "custom";
+  const custom = stVal("scenario", "custom") === "custom";
   for(const id of ["histLen","newLen","outLen"]){
     const el = $(id);
     if(el) el.disabled = !custom;
   }
 }
 function updateHitShow(){
-  const h = Math.max(0, stNum($("histLen") ? $("histLen").value : 0, 0));
-  const n = Math.max(1, stNum($("newLen") ? $("newLen").value : 1, 1));
+  const hv = $("histLen") ? String($("histLen").value).trim() : "";
+  const nv = $("newLen") ? String($("newLen").value).trim() : "";
+  if(hv === "" || nv === ""){
+    if($("hitShow")) $("hitShow").value = "—";
+    return;
+  }
+  const h = Math.max(0, stNum(hv, 0));
+  const n = Math.max(0, stNum(nv, 0));
   if($("hitShow")) $("hitShow").value = Math.round(h / Math.max(1, h + n) * 100) + "%";
 }
 
@@ -758,10 +786,10 @@ function readCfg(){
     model: stVal("model", "glm53"),
     wq: stVal("wq", "fp8"),
     kq: stVal("kq", "fp8"),
-    scenario: stVal("scenario", "coding"),
-    histLen: stNum(stVal("histLen", 123840), 123840),
-    newLen: stNum(stVal("newLen", 5160), 5160),
-    outLen: stNum(stVal("outLen", 200), 200),
+    scenario: stVal("scenario", "custom"),
+    histLen: reqNum("histLen"),
+    newLen: reqNum("newLen"),
+    outLen: reqNum("outLen"),
     freshSessionPct: stNum(stVal("freshSessionPct", 5), 5),
     reqRate: stNum(stVal("reqRate", 100), 100),
     reqUnit: stVal("reqUnit", "hour"),
@@ -788,9 +816,12 @@ function computeStorage(cfg){
   if(!(kvTok > 0)) return {error:"当前模型的 KV 字节为 0"};
 
   const errors = [];
-  if(!(cfg.histLen >= 0)) errors.push("历史前缀长度需≥0");
-  if(!(cfg.newLen >= 1)) errors.push("每请求新增前缀需≥1");
-  if(!(cfg.outLen >= 1)) errors.push("输出长度需≥1");
+  if(!Number.isFinite(cfg.histLen)) errors.push("请填写历史前缀长度");
+  else if(!(cfg.histLen >= 0)) errors.push("历史前缀长度需≥0");
+  if(!Number.isFinite(cfg.newLen)) errors.push("请填写每请求新增前缀");
+  else if(!(cfg.newLen >= 1)) errors.push("每请求新增前缀需≥1");
+  if(!Number.isFinite(cfg.outLen)) errors.push("请填写输出长度");
+  else if(!(cfg.outLen >= 1)) errors.push("输出长度需≥1");
   if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
   if(!(cfg.reqRate >= 0)) errors.push("请求完成速率需≥0");
   if(!(cfg.hitInterval >= 0)) errors.push("历史 KV 命中时间间隔需≥0");
@@ -1116,7 +1147,7 @@ function fillSelects(){
   }
   if($("scenario")){
     $("scenario").innerHTML = Object.entries(SCENARIOS).map(([k, v]) => `<option value="${k}">${esc(v.n)}</option>`).join("");
-    $("scenario").value = "coding";
+    $("scenario").value = "custom";
   }
   syncModelWeight();
   syncModelKv();

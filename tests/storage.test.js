@@ -253,6 +253,33 @@ test('动态更新：输入变化后 recalc 立即重算并刷新输出，无需
   assert.ok(h2.document.getElementById('out').innerHTML.includes('请求速率 200 次/小时'));
 });
 
+test('负载默认：自定义场景、关联参数为空必填；预设场景显示红字提示与数据来源', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
+  assert.ok(html.includes('$("scenario").value = "custom"'), '场景下拉默认应为自定义');
+  for (const id of ['histLen', 'newLen', 'outLen']) {
+    assert.ok(html.includes(`id="${id}" value=""`), `${id} 默认应为空`);
+    assert.ok(new RegExp(`id="${id}"[^>]*\\brequired\\b`).test(html), `${id} 应标记必填`);
+    assert.ok(new RegExp(`id="${id}"[^>]*aria-required="true"`).test(html), `${id} 应设置 aria-required`);
+  }
+  assert.ok((html.match(/class="req"/g) || []).length >= 4, '三个关联长度项与提示说明需红色星号');
+  assert.ok(html.includes('.req{color:var(--warn)'), '必填星号需为红色');
+  assert.ok(html.includes('id="scenarioHint" class="scenario-hint" hidden'));
+  assert.ok(html.includes('场景参数为业界数据搜集，仅供参考。'));
+  assert.ok(html.includes('https://arxiv.org/html/2612.11778v1'));
+  assert.ok(html.includes('https://arxiv.org/html/2608.00101v1'));
+  assert.ok(html.includes('https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon'));
+  assert.ok(html.includes('$("scenarioHint").hidden = key === "custom"'), '仅预设场景显示提示');
+  const hReq = loadStorageCalculator();
+  const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '' });
+  assert.ok(blank.error, '必填项为空时应报错');
+  assert.match(blank.error, /请填写历史前缀长度/);
+  assert.match(blank.error, /请填写每请求新增前缀/);
+  assert.match(blank.error, /请填写输出长度/);
+  const oneMissing = hReq.compute({ outLen: '' });
+  assert.match(oneMissing.error, /请填写输出长度/);
+  assert.ok(!oneMissing.error.includes('请填写历史前缀长度'));
+});
+
 test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留；无推荐按钮', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
   const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="recoBtn"','id="dirtyNote"'];
