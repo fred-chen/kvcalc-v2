@@ -155,9 +155,9 @@ test('推荐配比：G2.5 CXL 按容量/带宽约束取最大；G3.5 按容量/�
   assert.equal(r.g25.devices, Math.max(r.g25.capDevices, r.g25.bwDevices));
   assert.equal(r.g25.actualCapGB, r.g25.devices * 100);
   assert.equal(r.g25.actualBw, r.g25.devices * 1);
-  const eff = 10 * 0.8;
+  assert.equal(r.g35.bwGBs, 10);
   assert.equal(r.g35.bwNeed, r.volumes.bwUsed * 0.7);
-  assert.equal(r.g35.bwDevices, Math.ceil(r.g35.bwNeed / eff));
+  assert.equal(r.g35.bwDevices, Math.ceil(r.g35.bwNeed / 10), 'G3.5 单设备带宽不再打 8 折');
   assert.equal(r.g35.capDevices, Math.ceil(r.g35.capBytes / 1e9 / 1000));
   assert.equal(r.g35.devices, Math.max(r.g35.capDevices, r.g35.bwDevices, r.g35.lifeDevices));
   // 带宽约束主导的 G2.5 推荐
@@ -183,14 +183,15 @@ test('包含/不包含 G2.5：关闭后全部容量与带宽由 G3.5 承担', ()
   assert.equal(off.g35.capBytes, off.capacity.historyBytes);
   assert.equal(off.g35.bwNeed, off.volumes.bwUsed);
   assert.ok(off.g35.devices > 0);
-  assert.ok(off.warnings.some(x => x.includes('未包含 G2.5 CXL 设备')));
+  assert.ok(!off.warnings.some(x => x.includes('未包含 G2.5 CXL 设备')), '关闭 G2.5 不再给出提示');
   api.renderResults(off);
   const html = h.document.getElementById('out').innerHTML;
   assert.ok(!/undefined|NaN/.test(html), '关闭 G2.5 时输出不得出现 undefined/NaN');
-  assert.ok(html.includes('不包含 G2.5 CXL 设备'));
+  assert.ok(!html.includes('不包含 G2.5 CXL 设备'), '关闭 G2.5 时不再显示状态提示');
+  assert.ok(!html.includes('G2.5 未包含'), '关闭 G2.5 时不再显示 G2.5 未包含标签');
   assert.ok(html.includes('st-rec-grid one'));
   assert.ok(!html.includes('推荐 G2.5 CXL 设备台数'), '关闭时应隐藏 G2.5 推荐卡/表');
-  assert.ok(html.includes('全部容量与带宽需求由 G3.5 承担'));
+  assert.ok(!html.includes('未包含 G2.5 CXL 设备：'), '关闭 G2.5 不再输出提示文案');
   // 关闭时忽略 G2.5 输入是否有效
   const offInvalid = h.compute({ g25On: false, g25SharePct: 150, g25CapTB: 0, g25Bw: 0 });
   assert.ok(!offInvalid.error, offInvalid.error);
@@ -206,9 +207,9 @@ test('G3.5 写入寿命约束：高写入但低历史容量时由 DWPD 决定台
   assert.ok(r.warnings.some(x => x.includes('写入寿命约束')));
 });
 
-test('输入校验：G2.5 CXL 单台参数与 G3.5 设备参数', () => {
-  assert.match(h.compute({ g25SharePct: 50, g4CapTB: 0 }).error, /G3.5 单设备容量/);
-  assert.match(h.compute({ g25SharePct: 50, g4Bw: 0 }).error, /G3.5 单设备带宽/);
+test('输入校验：G2.5 CXL 单台参数与持久化KV存储设备参数', () => {
+  assert.match(h.compute({ g25SharePct: 50, g4CapTB: 0 }).error, /持久化KV存储单设备容量/);
+  assert.match(h.compute({ g25SharePct: 50, g4Bw: 0 }).error, /持久化KV存储单设备带宽/);
   assert.match(h.compute({ g25SharePct: 150 }).error, /G2.5 热数据容量占比/);
   assert.match(h.compute({ g25SharePct: 50, g25CapTB: 0 }).error, /G2.5 单台 CXL 设备容量/);
   assert.match(h.compute({ g25SharePct: 50, g25Bw: 0 }).error, /G2.5 单台 CXL 设备带宽/);
@@ -225,16 +226,25 @@ test('输出渲染：包含全部容量/读写量表、CXL 推荐与开关状态
   const r = h.compute();
   api.renderResults(r);
   const html = h.document.getElementById('out').innerHTML;
-  for (const s of ['单 token KV', '每请求历史 KV', '每请求新增 KV', '每日历史 KV（读）', '每日新增 KV（写）', '每小时写入量', '每日写入量', '每周写入量', '写带宽', '每小时读入量', '每日读入量', '每周读入量', '读带宽', 'G2.5 CXL 设备', 'G3.5 持久化存储', '推荐配比', 'G2.5 热数据容量占比']) {
+  for (const s of ['单 token KV', '每请求历史 KV', '每请求新增 KV', '每日历史 KV（读）', '每日新增 KV（写）', '每小时写入量', '每日写入量', '每周写入量', '写带宽', '每小时读入量', '每日读入量', '每周读入量', '读带宽', 'G2.5 CXL 设备', '持久化KV存储', '推荐配比', 'G2.5 热数据容量占比']) {
     assert.ok(html.includes(s), `输出缺少：${s}`);
   }
-  for (const s of ['业务产出', '存储相关指标', '单 token KV 大小', '每请求 KV 大小', '每小时 KV 容量', '每小时新增 KV 容量', '每小时读写量', '每日读写量', 'SSD 预期寿命']) {
+  for (const s of ['业务产出', '存储相关指标', '单 token KV 大小', '每请求 KV 大小', '每小时 KV 总容量', '每小时新增 KV 容量', '每小时写入', '每小时读出', 'SSD预测寿命']) {
     assert.ok(html.includes(s), `顶部汇总缺少：${s}`);
   }
   assert.ok(!html.includes('STORAGE ONLY'), '不再显示 STORAGE ONLY 字样');
-  assert.ok(html.indexOf('业务产出') < html.indexOf('每小时新增 KV 容量'));
+  assert.ok(html.includes('<div class="k">每小时 KV 总容量</div>'));
+  assert.ok(html.includes('<div class="k">每小时写入</div>'));
+  assert.ok(html.includes('<div class="k">每小时读出</div>'));
+  assert.ok(html.includes('<div class="k">SSD预测寿命</div>'));
+  assert.ok(!html.includes('<div class="k">每小时读写量</div>'));
+  assert.ok(!html.includes('<div class="k">每日读写量</div>'));
+  assert.ok(!html.includes('<div class="k">SSD 预期寿命</div>'));
+  assert.ok(html.includes('<div class="k">SSD预测寿命</div><div class="v">5<span class="u">年</span></div>'), 'SSD 寿命超过 5 年时只显示 5 年');
+  assert.ok(html.indexOf('业务产出') < html.indexOf('每小时 KV 总容量'));
+  assert.ok(html.indexOf('每小时 KV 总容量') < html.indexOf('每小时新增 KV 容量'));
   assert.ok(html.indexOf('每小时新增 KV 容量') < html.indexOf('存储相关指标'));
-  assert.ok(html.indexOf('存储相关指标') < html.indexOf('SSD 预期寿命'));
+  assert.ok(html.indexOf('存储相关指标') < html.indexOf('SSD预测寿命'));
   assert.ok(!/undefined|NaN/.test(html), '输出不得出现 undefined/NaN');
   assert.ok(html.includes('推荐 G2.5 CXL 设备台数'));
   assert.ok(html.includes('6 TB'));
@@ -325,6 +335,8 @@ test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参�
   assert.ok(!html.includes('权重量化精度'), '已移除权重量化精度输入');
   assert.ok(!html.includes('仅参考，不影响KV存储'));
   assert.ok(!html.includes('STORAGE ONLY'));
+  assert.ok(!html.includes('有效 80%'), 'G3.5 带宽不再显示 80% 折算');
+  assert.ok(!html.includes('G3.5'), '界面不再特别提 G3.5');
   assert.ok(!html.includes('<button'), '页面不应再有“推荐配比”按钮');
   assert.ok(html.includes('右侧结果随左侧输入自动更新'));
   assert.ok(html.includes('addEventListener("input", recalc)'), '数字输入应绑定动态重算');

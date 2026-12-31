@@ -321,7 +321,7 @@
 
   /* ---------- storage-only 输出：独立视觉系统 ----------
      深梅紫仪表盘（取自公司 logo 中间方块 #762d58 的深色衍生）
-     + 青绿/琥珀双色推荐卡（G2.5 CXL 设备 / G3.5 持久层）
+     + 青绿/琥珀双色推荐卡（G2.5 CXL 设备 / 持久化KV存储）
      + 浅青账本式明细面板。刻意不用主计算器 v2 的蓝色白卡语言。 */
   .results{
     --st-ink:#0b2029; --st-ink2:#0c2732; --st-ink-soft:#12333f;
@@ -447,7 +447,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.09 · 2026-12</span>
+    <span class="badge" id="ver">v1.10 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -494,14 +494,14 @@
     </section>
 
     <section class="card b-kv" id="kvCard">
-      <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 CXL / G3.5</span></div>
+      <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 CXL / 持久化KV存储</span></div>
       <div class="bd">
         <div class="row">
           <label>期望保留时长<span class="req" title="必填">*</span></label>
           <div class="unit-row"><input type="number" id="hitInterval" value="" min="0" max="100000" step="0.1" placeholder="必填" required aria-required="true">
             <select id="hitIntervalUnit"><option value="minute">分钟</option><option value="hour" selected>小时</option><option value="day">天</option></select></div>
         </div>
-        <div class="hint">期望保留时长用于计算所需历史 KV 容量（完成请求条数换算为每小时 × 期望保留时长 × 每请求有效历史 KV）。G2.5 与 G3.5 按 G2.5 热数据容量占比分摊容量与带宽需求；总带宽需求由本页读、写带宽自动计算。</div>
+        <div class="hint">期望保留时长用于计算所需历史 KV 容量（完成请求条数换算为每小时 × 期望保留时长 × 每请求有效历史 KV）。G2.5 与持久化KV存储按 G2.5 热数据容量占比分摊容量与带宽需求；总带宽需求由本页读、写带宽自动计算。</div>
         <div class="kv-settings">
           <div class="kv-group" id="g25Group">
             <label class="chk"><input type="checkbox" id="g25On"><span>包含 G2.5 CXL 设备</span></label>
@@ -514,14 +514,14 @@
             <div class="hint">默认单台容量 6 TB；单台带宽按 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销，可手动修改）。</div>
           </div>
           <div class="kv-group">
-            <div class="kv-subhead">G3.5 持久化存储（单设备）</div>
+            <div class="kv-subhead">持久化KV存储（单设备）</div>
             <div class="kv-field-row"><label>单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="1000000" step="1"></div>
-            <div class="kv-field-row"><label title="持久化 KV 存储单设备物理带宽；计算按 80% 折算为有效带宽">单设备带宽 <span class="q">GB/s（有效 80%）</span></label><input type="number" id="g4Bw" value="240" min="0" max="100000" step="1"></div>
+            <div class="kv-field-row"><label>单设备带宽 <span class="q">GB/s</span></label><input type="number" id="g4Bw" value="240" min="0" max="100000" step="1"></div>
             <div class="kv-field-row"><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="1000" step="0.1"></div>
             <div class="kv-field-row"><label>目标写入寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="0.1" max="50" step="0.1"></div>
           </div>
         </div>
-        <div class="hint">G2.5 CXL 设备独立于计算节点，默认不勾选；勾选“包含 G2.5 CXL 设备”后，按 G2.5 热数据容量占比与 G3.5 分摊容量和带宽需求，未勾选时 G3.5 承担全部容量与带宽需求。G3.5 带宽按输入 × 80% 有效折算；SSD 额定写入寿命按 DWPD × 5 年折算；未计副本/冗余/安全余量。</div>
+        <div class="hint">G2.5 CXL 设备独立于计算节点，默认不勾选；勾选“包含 G2.5 CXL 设备”后，按 G2.5 热数据容量占比与持久化KV存储分摊容量和带宽需求，未勾选时持久化KV存储承担全部容量与带宽需求。持久化KV存储带宽直接使用输入值，如需打折请填写折后带宽；SSD 额定写入寿命按 DWPD × 5 年折算；未计副本/冗余/安全余量。</div>
       </div>
     </section>
 
@@ -531,7 +531,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.09 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
+    kvcalc-storage v1.10 · KV 存储配比计算器（G2.5 CXL 设备 + 持久化KV存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -659,7 +659,6 @@ function kvProfile(m, kq){
 }
 
 const ST_RATED_LIFE_YR = 5;
-const ST_G4_BW_EFF = 0.8;
 
 function stClamp(v, lo, hi){ return Math.min(hi, Math.max(lo, v)); }
 function stNum(v, def){
@@ -828,8 +827,8 @@ function computeStorage(cfg){
   }
   const share = g25On ? cfg.g25SharePct / 100 : 0;
   if(share < 1){
-    if(!(cfg.g4CapTB > 0)) errors.push("G3.5 单设备容量需>0");
-    if(!(cfg.g4Bw > 0)) errors.push("G3.5 单设备带宽需>0");
+    if(!(cfg.g4CapTB > 0)) errors.push("持久化KV存储单设备容量需>0");
+    if(!(cfg.g4Bw > 0)) errors.push("持久化KV存储单设备带宽需>0");
     if(!(cfg.dwpd > 0)) errors.push("DWPD 需>0");
     if(!(cfg.lifeYr > 0)) errors.push("目标写入寿命需>0");
   }
@@ -878,31 +877,30 @@ function computeStorage(cfg){
   const g25ActualBw = g25Devices * g25Bw;
 
   const devCapGB = (share < 1 && cfg.g4CapTB > 0) ? cfg.g4CapTB * 1000 : 0;
-  const devEffBw = (share < 1 && cfg.g4Bw > 0) ? cfg.g4Bw * ST_G4_BW_EFF : 0;
+  const devBw = (share < 1 && cfg.g4Bw > 0) ? cfg.g4Bw : 0;
   const g35CapDevices = (share < 1 && g35CapBytes > 0 && devCapGB > 0)
     ? Math.ceil(g35CapBytes / 1e9 / devCapGB) : 0;
-  const g35BwDevices = (share < 1 && g35BwNeed > 0 && devEffBw > 0)
-    ? Math.ceil(g35BwNeed / devEffBw) : 0;
+  const g35BwDevices = (share < 1 && g35BwNeed > 0 && devBw > 0)
+    ? Math.ceil(g35BwNeed / devBw) : 0;
   const dailyWriteG35GB = (share < 1 && cfg.dwpd > 0 && cfg.lifeYr > 0)
     ? (writeDay * (1 - share)) / 1e9 : 0;
   const g35LifeDevices = (share < 1 && dailyWriteG35GB > 0 && devCapGB > 0 && cfg.dwpd > 0 && cfg.lifeYr > 0)
     ? Math.ceil(dailyWriteG35GB * cfg.lifeYr / (devCapGB * cfg.dwpd * ST_RATED_LIFE_YR)) : 0;
   const g35Devices = Math.max(g35CapDevices, g35BwDevices, g35LifeDevices);
   const g35ActualCapGB = g35Devices * devCapGB;
-  const g35ActualBw = g35Devices * devEffBw;
+  const g35ActualBw = g35Devices * devBw;
   const g35ProjectedLife = (g35Devices > 0 && dailyWriteG35GB > 0 && devCapGB > 0 && cfg.dwpd > 0)
     ? (g35Devices * devCapGB * cfg.dwpd * ST_RATED_LIFE_YR / dailyWriteG35GB)
     : (dailyWriteG35GB > 0 ? 0 : Infinity);
 
   const warnings = [];
   if(g35LifeDevices > Math.max(g35CapDevices, g35BwDevices)){
-    warnings.push(`G3.5 推荐台数由写入寿命约束决定（寿命需 ${g35LifeDevices} 台，容量需 ${g35CapDevices} 台、带宽需 ${g35BwDevices} 台）。`);
+    warnings.push(`持久化KV存储推荐台数由写入寿命约束决定（寿命需 ${g35LifeDevices} 台，容量需 ${g35CapDevices} 台、带宽需 ${g35BwDevices} 台）。`);
   }
   if(reqPerHour === 0) warnings.push("完成请求条数为 0，按流量规划的容量与带宽需求均为 0；推荐数量为 0。");
-  if(!g25On) warnings.push("未包含 G2.5 CXL 设备：G2.5 容量占比按 0% 计，全部容量与带宽需求由 G3.5 承担。");
-  else if(share === 0) warnings.push("G2.5 热数据容量占比为 0%，无需配置 G2.5 CXL 设备。");
-  else if(g25BwDevices > g25CapDevices) warnings.push(`G2.5 CXL 设备台数由带宽约束决定（带宽需 ${g25BwDevices} 台，容量需 ${g25CapDevices} 台）。`);
-  if(share === 1) warnings.push("G2.5 容量占比为 100%，G3.5 持久化层不承担容量/流量，不推荐 G3.5 设备。");
+  if(g25On && share === 0) warnings.push("G2.5 热数据容量占比为 0%，无需配置 G2.5 CXL 设备。");
+  else if(g25On && g25BwDevices > g25CapDevices) warnings.push(`G2.5 CXL 设备台数由带宽约束决定（带宽需 ${g25BwDevices} 台，容量需 ${g25CapDevices} 台）。`);
+  if(share === 1) warnings.push("G2.5 容量占比为 100%，持久化KV存储不承担容量/流量，不推荐设备。");
 
   return {
     cfg, m, kv, kvTok,
@@ -917,7 +915,7 @@ function computeStorage(cfg){
     },
     capacity: {historyBytes:historyCapBytes, share, g25Enabled:g25On, g25Bytes:g25CapBytes, g35Bytes:g35CapBytes},
     g25: {enabled:g25On, capBytes:g25CapBytes, bwNeed:g25BwNeed, capTB:cfg.g25CapTB, capGB:g25CapGB, bwGBs:g25Bw, capDevices:g25CapDevices, bwDevices:g25BwDevices, devices:g25Devices, actualCapGB:g25ActualCapGB, actualBw:g25ActualBw},
-    g35: {capBytes:g35CapBytes, bwNeed:g35BwNeed, capGB:devCapGB, capTB:cfg.g4CapTB, bwGBs:cfg.g4Bw, effBwGBs:devEffBw, capDevices:g35CapDevices, bwDevices:g35BwDevices, lifeDevices:g35LifeDevices, devices:g35Devices, actualCapGB:g35ActualCapGB, actualBw:g35ActualBw, dailyWriteGB:dailyWriteG35GB, projectedLifeYr:g35ProjectedLife, targetLifeYr:cfg.lifeYr, dwpd:cfg.dwpd, ratedLifeYr:ST_RATED_LIFE_YR},
+    g35: {capBytes:g35CapBytes, bwNeed:g35BwNeed, capGB:devCapGB, capTB:cfg.g4CapTB, bwGBs:cfg.g4Bw, capDevices:g35CapDevices, bwDevices:g35BwDevices, lifeDevices:g35LifeDevices, devices:g35Devices, actualCapGB:g35ActualCapGB, actualBw:g35ActualBw, dailyWriteGB:dailyWriteG35GB, projectedLifeYr:g35ProjectedLife, targetLifeYr:cfg.lifeYr, dwpd:cfg.dwpd, ratedLifeYr:ST_RATED_LIFE_YR},
     warnings
   };
 }
@@ -931,7 +929,9 @@ function renderResults(r){
   }
   const c = r.cfg, m = r.m, kv = r.kv, w = r.volumes;
   const pct = (r.capacity.share * 100);
-  const life = isFinite(r.g35.projectedLifeYr) ? `${fmt(r.g35.projectedLifeYr, 1)} 年` : "—（无 G3.5 写入）";
+  const lifeKnown = isFinite(r.g35.projectedLifeYr);
+  const lifeShown = lifeKnown ? Math.min(r.g35.projectedLifeYr, 5) : null;
+  const life = lifeShown != null ? `${fmt(lifeShown, 1)} 年` : "—（无持久化KV存储写入）";
   const warningsHtml = r.warnings.length ? `<div class="alerts">${r.warnings.map(x => `<div class="alert warn" style="margin:10px 0"><div class="h"><span class="x">!</span>提示</div><div style="font-size:12px;line-height:1.6;color:#93370d">${esc(x)}</div></div>`).join("")}</div>` : "";
   const kpi = (label, value, unit, sub) => `<div class="st-kpi"><div class="k">${label}</div><div class="v">${value}${unit ? `<span class="u">${unit}</span>` : ""}</div><div class="s">${sub}</div></div>`;
   const g25Enabled = !!r.g25.enabled;
@@ -958,10 +958,10 @@ function renderResults(r){
     </article>`;
   const recG35 = `<article class="st-rec persist">
       <div class="st-rec-top">
-        <span class="st-rec-badge">G3.5 持久化存储 · 独立设备</span>
+        <span class="st-rec-badge">持久化KV存储 · 独立设备</span>
         <span class="st-rec-state neutral">预计写入寿命 ${life}</span>
       </div>
-      <div class="st-rec-label">推荐 G3.5 设备台数</div>
+      <div class="st-rec-label">推荐持久化KV存储设备台数</div>
       <div class="st-rec-big"><span class="n">${fmt(r.g35.devices, 0)}</span><span class="u">台</span></div>
       <div class="st-rec-facts">
         <div class="st-fact"><div class="k">容量需求</div><div class="v">${bytes(r.g35.capBytes)}</div></div>
@@ -969,10 +969,10 @@ function renderResults(r){
         <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g35.capDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">带宽约束</div><div class="v">${fmt(r.g35.bwDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">写入寿命约束</div><div class="v">${fmt(r.g35.lifeDevices, 0)} 台</div></div>
-        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${capTB(r.g35.capTB)} · ${fmtBw(r.g35.effBwGBs, 1)} 有效</div></div>
+        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${capTB(r.g35.capTB)} · ${fmtBw(r.g35.bwGBs, 1)}</div></div>
       </div>
       <div class="st-rec-line">实配容量 ${bytes(r.g35.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g35.actualBw, 1)}</div>
-      <div class="st-rec-note">台数取容量、带宽、DWPD 写入寿命三项约束的最大值；带宽按输入 × 80% 有效折算。</div>
+      <div class="st-rec-note">台数取容量、带宽、DWPD 写入寿命三项约束的最大值；单设备带宽直接使用输入值。</div>
     </article>`;
   const rowKV = (label, val, sub = "") => `<tr><td>${label}</td><td class="num">${bytes(val)}</td><td>${sub}</td></tr>`;
   const timeRow = (label, read, write, bwR, bwW, bwSum) => `<tr><td>${label}</td><td class="num">${bytes(read)}</td><td class="num">${bytes(write)}</td><td class="num">${fmtBw(bwR, 2)}</td><td class="num">${fmtBw(bwW, 2)}</td><td class="num">${fmtBw(bwSum, 2)}</td></tr>`;
@@ -982,7 +982,7 @@ function renderResults(r){
         <h3>KV 存储配比结果</h3>
         <div class="st-chips">
           <span class="st-chip">${esc(m.n)}</span><span class="st-chip">${B_LABEL[c.kq] || c.kq}</span>
-          <span class="st-chip">期望保留时长 ${fmt(r.intervalH, 2)} h</span><span class="st-chip">${g25Enabled ? `G2.5 CXL 设备 ${fmt(r.g25.devices, 0)} 台` : "不包含 G2.5 CXL 设备"}</span>${g25Enabled ? `<span class="st-chip">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>` : ""}
+          <span class="st-chip">期望保留时长 ${fmt(r.intervalH, 2)} h</span>${g25Enabled ? `<span class="st-chip">G2.5 CXL 设备 ${fmt(r.g25.devices, 0)} 台</span><span class="st-chip">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>` : ""}
         </div>
       </div>
       <div class="st-sum-section">
@@ -990,18 +990,18 @@ function renderResults(r){
         <div class="st-kpis k4">
           ${kpi("单 token KV 大小", bytes(r.kvTok), "/token", `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}`)}
           ${kpi("每请求 KV 大小", bytes(r.perReq.totalReqBytes), "", `历史 ${bytes(r.perReq.histBytes)} · 新增 ${bytes(r.perReq.newBytes)}`)}
-          ${kpi("每小时 KV 容量", bytes(w.read.hour), "", `历史 KV 读入 · ${fmt(r.req.perHour, 2)} 次/小时`)}
+          ${kpi("每小时 KV 总容量", bytes(w.read.hour + w.write.hour), "", `历史读 ${bytes(w.read.hour)} + 新增写 ${bytes(w.write.hour)}`)}
           ${kpi("每小时新增 KV 容量", bytes(w.write.hour), "", "新增 KV 写入 · 含输出")}
         </div>
       </div>
       <div class="st-sum-section">
         <div class="st-sum-label">存储相关指标</div>
         <div class="st-kpis k5">
-          ${kpi("读带宽", fmtBw(w.read.bw, 2), "", `每小时读入量 ${bytes(w.read.hour)}`)}
-          ${kpi("写带宽", fmtBw(w.write.bw, 2), "", `每小时写入量 ${bytes(w.write.hour)}`)}
-          ${kpi("每小时读写量", bytes(w.read.hour + w.write.hour), "", `读 ${bytes(w.read.hour)} + 写 ${bytes(w.write.hour)}`)}
-          ${kpi("每日读写量", bytes(w.read.day + w.write.day), "", `读 ${bytes(w.read.day)} + 写 ${bytes(w.write.day)}`)}
-          ${kpi("SSD 预期寿命", isFinite(r.g35.projectedLifeYr) ? fmt(r.g35.projectedLifeYr, 1) : "—", isFinite(r.g35.projectedLifeYr) ? "年" : "", isFinite(r.g35.projectedLifeYr) ? `G3.5 持久化 · 目标 ${fmt(r.g35.targetLifeYr, 1)} 年` : "未配置 G3.5 写入")}
+          ${kpi("读带宽", fmtBw(w.read.bw, 2), "", "每小时读出量 ÷ 3600")}
+          ${kpi("写带宽", fmtBw(w.write.bw, 2), "", "每小时写入量 ÷ 3600")}
+          ${kpi("每小时写入", bytes(w.write.hour), "", "新增 KV 写入")}
+          ${kpi("每小时读出", bytes(w.read.hour), "", "历史 KV 读入")}
+          ${kpi("SSD预测寿命", lifeShown != null ? fmt(lifeShown, 1) : "—", lifeShown != null ? "年" : "", lifeKnown ? `持久化KV存储 · 目标 ${fmt(r.g35.targetLifeYr, 1)} 年` : "未配置持久化KV存储写入")}
         </div>
       </div>
     </div>
@@ -1011,20 +1011,18 @@ function renderResults(r){
         <span class="st-idx">01 · SIZING</span>
         <h3>推荐配比</h3>
         <div class="st-tags">
-          ${g25Enabled ? `<span class="st-tag teal">G2.5 ${fmt(r.g25.devices, 0)} 台</span>` : `<span class="st-tag">G2.5 未包含</span>`}
-          <span class="st-tag amber">G3.5 ${fmt(r.g35.devices, 0)} 台</span>
+          ${g25Enabled ? `<span class="st-tag teal">G2.5 ${fmt(r.g25.devices, 0)} 台</span>` : ""}
+          <span class="st-tag amber">持久化KV存储 ${fmt(r.g35.devices, 0)} 台</span>
         </div>
       </div>
       <div class="st-rec-grid${g25Enabled ? "" : " one"}">${g25Enabled ? recG25 : ""}${recG35}</div>
       ${warningsHtml}
       <div class="st-note" style="padding-top:12px">
         所需历史 KV 容量：<b>${bytes(r.capacity.historyBytes)}</b> = 请求速率 ${fmt(r.req.perHour, 2)} 次/小时 × 期望保留时长 ${fmt(r.intervalH, 2)} h × 每请求历史 KV ${bytes(r.perReq.histBytes)}。<br>
-        ${g25Enabled
-          ? `G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、带宽需求 ${fmtBw(r.g25.bwNeed, 2)}；单台 CXL 设备 ${capTB(r.g25.capTB)} / ${fmtBw(r.g25.bwGBs, 1)}；容量约束 ${fmt(r.g25.capDevices, 0)} 台、带宽约束 ${fmt(r.g25.bwDevices, 0)} 台，推荐 <b>${fmt(r.g25.devices, 0)} 台</b>。`
-          : `未包含 G2.5 CXL 设备：G2.5 容量占比按 0% 计，全部容量与带宽需求由 G3.5 承担（容量 ${bytes(r.capacity.historyBytes)}、带宽 ${fmtBw(w.bwUsed, 2)}）。`}<br>
-        G3.5 占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
+        ${g25Enabled ? `G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、带宽需求 ${fmtBw(r.g25.bwNeed, 2)}；单台 CXL 设备 ${capTB(r.g25.capTB)} / ${fmtBw(r.g25.bwGBs, 1)}；容量约束 ${fmt(r.g25.capDevices, 0)} 台、带宽约束 ${fmt(r.g25.bwDevices, 0)} 台，推荐 <b>${fmt(r.g25.devices, 0)} 台</b>。<br>` : ""}
+        持久化KV存储占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
         总带宽需求：读 ${fmtBw(w.read.bw, 2)} + 写 ${fmtBw(w.write.bw, 2)} = <b>${fmtBw(w.bwUsed, 2)}</b>。<br>
-        G3.5 预计写入寿命：<b>${life}</b>（目标 ${fmt(r.g35.targetLifeYr, 1)} 年，DWPD ${fmt(r.g35.dwpd, 2)}，额定 5 年折算）。
+        持久化KV存储预计写入寿命：<b>${life}</b>（目标 ${fmt(r.g35.targetLifeYr, 1)} 年，DWPD ${fmt(r.g35.dwpd, 2)}，额定 5 年折算）。
       </div>
       ${g25Enabled ? `<div class="st-sect">G2.5 CXL 设备（独立设备，按容量 / 带宽推荐）</div>
       <div class="st-table">
@@ -1041,19 +1039,19 @@ function renderResults(r){
           </tbody>
         </table>
       </div>` : ""}
-      <div class="st-sect">G3.5 持久化存储（独立设备）</div>
+      <div class="st-sect">持久化KV存储（独立设备）</div>
       <div class="st-table">
         <table class="grid">
           <thead><tr><th>约束</th><th class="num">需求 / 口径</th><th class="num">单设备能力</th><th class="num">约束台数</th></tr></thead>
           <tbody>
             <tr><td>容量</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${capTB(r.g35.capTB)}</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td></tr>
-            <tr><td>带宽</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.effBwGBs, 1)}（有效）</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td></tr>
+            <tr><td>带宽</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.bwGBs, 1)}</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td></tr>
             <tr><td>写入寿命</td><td class="num">${bytes(r.g35.dailyWriteGB * 1e9)}/日 · 目标 ${fmt(r.g35.targetLifeYr, 1)} 年</td><td class="num">DWPD ${fmt(r.g35.dwpd, 2)} × 额定 5 年</td><td class="num">${fmt(r.g35.lifeDevices, 0)} 台</td></tr>
             <tr class="hi"><td><b>推荐台数</b></td><td>取容量 / 带宽 / 寿命三项最大值</td><td>实配 ${bytes(r.g35.actualCapGB * 1e9)} · ${fmtBw(r.g35.actualBw, 1)}</td><td class="num"><b>${fmt(r.g35.devices, 0)} 台</b></td></tr>
           </tbody>
         </table>
       </div>
-      <div class="st-note" style="padding-top:0">G2.5 CXL 设备独立于计算节点，台数取容量与带宽约束的最大值；未包含 G2.5 时全部需求由 G3.5 承担。G3.5 单设备有效带宽 = 输入带宽 × 80%；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
+      <div class="st-note" style="padding-top:0">G2.5 CXL 设备独立于计算节点，台数取容量与带宽约束的最大值。持久化KV存储单设备带宽直接使用输入值（如需打折请填写折后带宽）；持久化KV存储台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
     </div>
 
     <div class="st-panel">
@@ -1109,9 +1107,9 @@ function renderResults(r){
       <div class="st-note" style="padding-top:14px">
         <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
         <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。完成请求条数按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
-        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望保留时长 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与 G3.5；未包含 G2.5 CXL 设备时 G2.5 占比按 0% 计、全部由 G3.5 承担。新 KV 写入量按流量单独列出，不另乘以期望保留时长计入容量。<br>
-        <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；总带宽需求 = 读带宽 + 写带宽（流量合计），再按 G2.5 热数据容量占比分摊到 G2.5 与 G3.5。<br>
-        <b>设备：</b>G2.5 CXL 设备独立于计算节点，不依赖计算节点台数：G2.5 台数 = max(⌈G2.5 容量需求/单台 CXL 容量⌉, ⌈G2.5 带宽需求/单台 CXL 带宽⌉)；未包含 G2.5 时该项为 0。G3.5 台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。G3.5 写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。<br>
+        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望保留时长 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与持久化KV存储；G2.5 未启用时其占比按 0% 计、全部由持久化KV存储承担。新 KV 写入量按流量单独列出，不另乘以期望保留时长计入容量。<br>
+        <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；总带宽需求 = 读带宽 + 写带宽（流量合计），再按 G2.5 热数据容量占比分摊到 G2.5 与持久化KV存储。<br>
+        <b>设备：</b>G2.5 CXL 设备独立于计算节点，不依赖计算节点台数：G2.5 台数 = max(⌈G2.5 容量需求/单台 CXL 容量⌉, ⌈G2.5 带宽需求/单台 CXL 带宽⌉)；G2.5 未启用时该项为 0。持久化KV存储台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/单设备带宽⌉, 写入寿命约束台数)。持久化KV存储写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。<br>
         <b>默认值：</b>G2.5 CXL 单台容量 6 TB；单台带宽按 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销；可手动修改）。
       </div>
     </div>`;
