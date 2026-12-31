@@ -859,7 +859,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
 
 
-## 新增 storage-only KV 存储配比计算器（v1.01，主页面 v2.01.53）
+## 新增 storage-only KV 存储配比计算器（v1.02，主页面 v2.01.53）
 
 - 新页面：`storage.html`（发布副本 `kvcalc-storage.html`），独立于计算容量主页面；主页面页头加入“存储配比 ↗”入口。它**只计算 KV 存储容量与读写带宽，不包含 GPU、GPU 互联、RDMA 网络、TP/PP/PD、TTFT/decode SLA**；原由计算模型推导的请求完成速率改为用户输入。
 - 输入：
@@ -874,6 +874,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
   - 推荐配比：G2.5 RDMA 内存池位于计算节点内，按计算节点台数均摊——每计算节点 G2.5 内存需求 = G2.5 总容量需求 ÷ 计算节点台数，每计算节点 G2.5 带宽需求 = G2.5 总带宽需求 ÷ 计算节点台数；再用当前每节点 G2.5 容量/带宽校核是否满足（不足时告警并给出至少需要的每节点配置），不再推荐独立的 G2.5 “节点数”。G3.5 持久化设备独立于计算节点：G3.5 台数 = max(⌈G3.5 容量需求/单设备容量⌉, ⌈G3.5 带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。写入寿命约束按 DWPD × 5 年额定 TBW 与目标寿命折算；预计寿命 = 推荐台数×单台容量×DWPD×5 / G3.5 日写入量。
   - 读写流量按 G2.5 容量占比同比例分摊；历史 KV 按 100% 命中计（容量按命中时间间隔配置）；未建模副本/冗余、安全余量、功耗和成本；不包含 GPU 计算能力与 SLA 推荐。G2.5 的每节点内存/带宽为需求值，当前单节点配置不足时不会自动增加 G2.5 节点（节点数由计算侧决定）。
 - 输出：单 token KV、每请求历史/新增 KV、每小时/每日/每周历史/新增 KV、读写量、读/写带宽、所需历史 KV 容量、G2.5/G3.5 推荐节点/台数、容量/带宽/寿命约束分解、预计写入寿命和口径说明。
+- 视觉（v1.02）：storage-only 输出区使用独立于主计算器 v2 的视觉系统——顶部汇总为深墨绿“STORAGE ONLY”仪表盘（五格数据以细线分隔，不用白底小卡）；推荐配比为 G2.5 青绿 / G3.5 琥珀双色卡片（顶部色条 + 徽标 + 事实格 + 主值）；明细与口径使用浅青账本面板（`01 · SIZING`、`02 · KV LEDGER`、`03 · BANDWIDTH`、`04 · NOTES` 编号章），表格改为虚线分隔 + 隔行浅底 + 关键行高亮；页面主色由蓝色改为青绿，主按钮为深青渐变色。窄屏下页头自动换行，输入标签允许换行不再截断。
 - 测试：`node --test tests/storage.test.js`（11 项：默认数值、单位换算、新会话、命中间隔、容量/带宽分摊、寿命约束、输入校验、输出渲染、输入项清理、与主页面 `kvProfile` 一致性）。
 - 部署：`kvcalc-storage.html` 发布到 GitHub Pages 根、NAS `/usr/share/nginx/html/`、chenp/big.chenp `/var/www/kvcalc-v2/`、www `/var/www/html/`；主页面新增入口并重新发布。
 - URL：<https://fred-chen.github.io/kvcalc-v2/kvcalc-storage.html> · <http://nas.chenp.net/kvcalc-storage.html> · <https://chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://big.chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://www.chenp.net/kvcalc-storage.html>

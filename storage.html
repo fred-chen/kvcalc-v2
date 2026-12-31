@@ -10,7 +10,7 @@
   :root{
     --bg:#f6f8fb; --panel:#fff; --ink:#1b2430; --dim:#5b6675;
     --line:#e2e8f0; --line2:#cfd8e3;
-    --brand:#2f6fdb; --brand-soft:#eaf1fd;
+    --brand:#0b7a6b; --brand-soft:#e4f4f0;
     --gpu:#2f6fdb; --model:#7a4fd0; --load:#0f9d76;
     --warn:#d92d20; --warn-bg:#fef3f2; --warn-line:#fda29b;
     --ok:#067647; --ok-bg:#ecfdf3;
@@ -39,8 +39,10 @@
        background:#c7d0dd;border-radius:4px}
   @media (max-width:1080px){
     body{overflow:auto}
-    .app{grid-template-columns:1fr;height:auto;overflow:visible;grid-template-rows:auto}
+    .app{grid-template-columns:minmax(0,1fr);height:auto;overflow:visible;grid-template-rows:auto}
     .app>.panel,.app>.results{overflow:visible;height:auto}
+    header.top{flex-wrap:wrap;row-gap:4px}
+    header.top .sub{flex:1 1 100%}
   }
 
   header.top{grid-column:1/-1;display:flex;align-items:baseline;gap:14px;
@@ -302,8 +304,8 @@
   .unit-row select{width:112px;flex:0 0 auto}
   .stor-action{display:flex;flex-direction:column;gap:6px;padding:2px 2px 4px}
   .big-btn{width:100%;padding:15px 18px;border:0;border-radius:12px;
-    background:linear-gradient(135deg,#2f6fdb,#1e4fa8);color:#fff;font-size:17px;
-    font-weight:750;letter-spacing:1.2px;cursor:pointer;box-shadow:0 6px 16px rgba(47,111,219,.25)}
+    background:linear-gradient(135deg,#0f7c6c,#0b3a43);color:#fff;font-size:17px;
+    font-weight:750;letter-spacing:1.2px;cursor:pointer;box-shadow:0 8px 18px rgba(10,50,55,.28)}
   .big-btn:hover{filter:brightness(1.06)}
   .big-btn:active{transform:translateY(1px)}
   .dirty-note{color:#b54708;font-weight:650}
@@ -314,6 +316,121 @@
   .tag-ok{color:var(--ok)}
   .tag-bad{color:var(--warn);font-weight:700}
 
+  /* storage-only 输入区：较长的字段说明允许换行，避免被 nowrap 截断 */
+  .panel .row.two label,.panel .row.three label{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.35}
+
+  /* ---------- storage-only 输出：独立视觉系统 ----------
+     深墨绿仪表盘（汇总）+ 青绿/琥珀双色推荐卡（G2.5 内存池 / G3.5 持久层）
+     + 浅青账本式明细面板。刻意不用主计算器 v2 的蓝色白卡语言。 */
+  .results{
+    --st-ink:#0b2029; --st-ink2:#0c2732; --st-ink-soft:#12333f;
+    --st-teal:#0e7c6b; --st-teal-deep:#0a6659; --st-teal-bg:#e8f6f2; --st-teal-line:#bfe3da;
+    --st-amber:#b25e09; --st-amber-bg:#fdf2df; --st-amber-line:#f0d4a5;
+    --st-paper:#fbfdfc; --st-line:#d3e2df; --st-dim:#5d7a76; --st-faint:#7b9590;
+  }
+
+  /* 汇总：深色仪表盘，五格数据用细线分隔而非白色小卡 */
+  .st-summary{position:relative;overflow:hidden;border-radius:18px;color:#e9f7f3;
+    border:1px solid #08181f;
+    background:
+      radial-gradient(700px 260px at 92% -30%,rgba(53,208,170,.22),transparent 70%),
+      linear-gradient(135deg,#0a1e27 0%,#0c2732 55%,#12343d 100%);
+    box-shadow:0 16px 36px rgba(8,32,40,.22)}
+  .st-summary::after{content:"";position:absolute;right:-70px;bottom:-80px;width:260px;height:260px;
+    border-radius:50%;border:34px solid rgba(94,234,212,.07);pointer-events:none}
+  .st-sum-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:16px 22px 14px;position:relative;z-index:1}
+  .st-eyebrow{font:800 10px/1 var(--mono);letter-spacing:2.2px;color:#07241f;
+    background:#6ee7c8;border-radius:5px;padding:6px 8px;white-space:nowrap}
+  .st-sum-top h3{margin:0;font-size:16px;font-weight:700;color:#f3fffc;letter-spacing:.3px}
+  .st-chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .st-chip{font:11.5px/1.3 var(--mono);padding:4px 9px;border-radius:6px;white-space:nowrap;
+    border:1px solid rgba(180,235,225,.22);background:rgba(255,255,255,.055);color:#bfe4dc}
+  .st-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 10px;
+    border-top:1px solid rgba(190,240,230,.12);position:relative;z-index:1}
+  .st-kpi{padding:15px 14px 18px;border-left:1px solid rgba(190,240,230,.11);min-width:0}
+  .st-kpi:first-child{border-left:0}
+  .st-kpi .k{font-size:11px;font-weight:650;color:#95bdb4;letter-spacing:.4px}
+  .st-kpi .v{margin-top:6px;font-family:var(--mono);font-size:24px;font-weight:750;
+    letter-spacing:-.8px;line-height:1.15;color:#f5fffc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .st-kpi .v .u{margin-left:4px;font-size:11px;font-weight:600;color:#7fddc6;letter-spacing:0}
+  .st-kpi .s{margin-top:4px;font-size:11px;line-height:1.5;color:#86aaa3;min-height:2.9em}
+  @media (max-width:1250px){
+    .st-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .st-kpi:nth-child(4){border-left:0}
+    .st-kpi:nth-child(n+4){border-top:1px solid rgba(190,240,230,.11)}
+  }
+  @media (max-width:900px){
+    .st-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .st-kpi{border-left:0;border-top:1px solid rgba(190,240,230,.11)}
+    .st-kpi:nth-child(2n){border-left:1px solid rgba(190,240,230,.11)}
+    .st-sum-top{padding:14px 16px 12px}
+    .st-chips{margin-left:0;justify-content:flex-start}
+  }
+
+  /* 明细面板：浅青账本卡片，方形编号章 + 标签 */
+  .st-panel{background:var(--st-paper);border:1px solid var(--st-line);border-radius:16px;
+    overflow:hidden;box-shadow:0 1px 0 rgba(10,42,48,.04)}
+  .st-panel-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 20px;
+    background:linear-gradient(180deg,#eef7f5,#e8f3f1);border-bottom:1px solid var(--st-line)}
+  .st-idx{font:800 9.5px/1 var(--mono);letter-spacing:1.6px;color:var(--st-teal-deep);
+    background:#d6ede7;border:1px solid #b4dcd3;border-radius:5px;padding:5px 7px;white-space:nowrap}
+  .st-panel-hd h3{margin:0;font-size:14.5px;font-weight:700;color:#102c35;letter-spacing:.2px}
+  .st-tags{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .st-tag{font:11px/1.35 var(--mono);padding:3px 8px;border:1px solid #c5dad6;border-radius:5px;
+    background:#fbfdfc;color:#486763;white-space:nowrap}
+  .st-tag.teal{border-color:var(--st-teal-line);background:var(--st-teal-bg);color:var(--st-teal-deep);font-weight:650}
+  .st-tag.amber{border-color:var(--st-amber-line);background:var(--st-amber-bg);color:var(--st-amber);font-weight:650}
+
+  /* 推荐配比：顶部色条 + 徽标 + 事实格，取代主计算器的左粗边大卡 */
+  .st-rec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:16px 20px 6px}
+  .st-rec{position:relative;border:1px solid var(--st-line);border-radius:14px;padding:15px 16px;
+    background:#fff;overflow:hidden;min-width:0}
+  .st-rec::before{content:"";position:absolute;left:0;top:0;right:0;height:4px;background:var(--st-teal)}
+  .st-rec.persist::before{background:linear-gradient(90deg,#d97706,#f2b25c)}
+  .st-rec.pool{background:linear-gradient(180deg,#f2fbf8 0%,#fff 46%)}
+  .st-rec.persist{background:linear-gradient(180deg,#fffaf2 0%,#fff 46%)}
+  .st-rec-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .st-rec-badge{font:700 11px/1.3 var(--mono);letter-spacing:.3px;color:var(--st-teal-deep);
+    background:var(--st-teal-bg);border:1px solid var(--st-teal-line);border-radius:6px;padding:3px 8px}
+  .st-rec.persist .st-rec-badge{color:var(--st-amber);background:var(--st-amber-bg);border-color:var(--st-amber-line)}
+  .st-rec-state{margin-left:auto;font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;
+    border:1px solid;white-space:nowrap}
+  .st-rec-state.ok{color:#086a56;background:#e7f6ef;border-color:#b4e0d0}
+  .st-rec-state.bad{color:#b42318;background:#fef3f2;border-color:#fda29b}
+  .st-rec-state.neutral{color:var(--st-amber);background:var(--st-amber-bg);border-color:var(--st-amber-line)}
+  .st-rec-label{margin-top:14px;font-size:11.5px;font-weight:650;color:var(--st-dim);letter-spacing:.2px}
+  .st-rec-big{display:flex;align-items:baseline;gap:8px;margin-top:1px;flex-wrap:wrap}
+  .st-rec-big .n{font-family:var(--mono);font-size:40px;font-weight:800;line-height:1.02;
+    letter-spacing:-1.8px;color:#0c2731}
+  .st-rec-big .u{font-size:13px;font-weight:650;color:#587671}
+  .st-rec-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:13px}
+  .st-fact{background:rgba(243,249,247,.9);border:1px solid #dfece9;border-radius:8px;padding:7px 9px;min-width:0}
+  .st-rec.persist .st-fact{background:rgba(253,247,238,.75);border-color:#f0e2cb}
+  .st-fact .k{font-size:10.5px;color:#78928d;font-weight:600}
+  .st-fact .v{font-family:var(--mono);font-size:12.5px;font-weight:650;color:#17343c;margin-top:2px;overflow-wrap:anywhere}
+  .st-rec-line{margin-top:11px;font-family:var(--mono);font-size:11.5px;line-height:1.6;
+    color:#47635f;overflow-wrap:anywhere}
+  .st-rec-note{margin-top:6px;font-size:11px;line-height:1.55;color:#8aa19c;overflow-wrap:anywhere}
+  @media (max-width:1100px){ .st-rec-grid{grid-template-columns:1fr} }
+
+  /* 面板内说明、小标题与表格 */
+  .st-note{padding:0 20px 16px;font-size:11.5px;line-height:1.65;color:#617d79}
+  .st-note b{color:#1b3d43;font-weight:650}
+  .st-panel>.alerts{padding:0 20px}
+  .st-panel>.alerts .alert{margin:12px 0 0}
+  .st-sect{margin:14px 20px 8px;font-size:11px;font-weight:750;letter-spacing:.8px;color:var(--st-teal-deep);
+    display:flex;align-items:center;gap:8px}
+  .st-sect::before{content:"";width:14px;height:2px;background:var(--st-teal);border-radius:1px}
+  .st-table{padding:0 20px 18px}
+  .results .st-table table.grid{width:100%;margin:0;border-collapse:collapse;font-size:12.5px}
+  .results .st-table table.grid th{background:#eff7f5;color:#54706c;font-size:11px;font-weight:700;
+    letter-spacing:.3px;border-bottom:1px solid var(--st-line);padding:8px 10px}
+  .results .st-table table.grid td{border-bottom:1px dashed #d9e6e3;padding:8px 10px}
+  .results .st-table table.grid tbody tr:nth-child(even) td{background:#f7fbfa}
+  .results .st-table table.grid tbody tr:last-child td{border-bottom:0}
+  .results .st-table table.grid tr.hi td{background:#e7f5f0 !important}
+  .st-note code{background:#eef5f3;padding:1px 4px;border-radius:4px;font-family:var(--mono);font-size:11px}
+
 </style>
 </head>
 <body>
@@ -322,7 +439,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.01 · 2026-12</span>
+    <span class="badge" id="ver">v1.02 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -414,7 +531,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.01 · KV 存储配比计算器（G2.5 RDMA 内存池 + G3.5 持久化存储）。
+    kvcalc-storage v1.02 · KV 存储配比计算器（G2.5 RDMA 内存池 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -789,35 +906,66 @@ function renderResults(r){
   const out = $("out");
   if(!out) return;
   if(!r || r.error){
-    out.innerHTML = `<div class="hero"><div class="t"><h3>推荐配比</h3></div><div class="alert"><div class="h"><span class="x">!</span>参数需要调整</div><div>${esc((r && r.error) || "无法计算")}</div></div><div class="note">请修改左侧输入后再次点击“推荐配比”。</div></div>`;
+    out.innerHTML = `<div class="st-panel"><div class="st-panel-hd"><span class="st-idx">STORAGE ONLY</span><h3>推荐配比</h3></div><div class="alert" style="margin:16px 20px 0"><div class="h"><span class="x">!</span>参数需要调整</div><div>${esc((r && r.error) || "无法计算")}</div></div><div class="st-note" style="padding-top:12px">请修改左侧输入后再次点击“推荐配比”。</div></div>`;
     return;
   }
   const c = r.cfg, m = r.m, kv = r.kv, w = r.volumes;
   const pct = (r.capacity.share * 100);
   const life = isFinite(r.g35.projectedLifeYr) ? `${fmt(r.g35.projectedLifeYr, 1)} 年` : "—（无 G3.5 写入）";
   const warningsHtml = r.warnings.length ? `<div class="alerts">${r.warnings.map(x => `<div class="alert warn" style="margin:10px 0"><div class="h"><span class="x">!</span>提示</div><div style="font-size:12px;line-height:1.6;color:#93370d">${esc(x)}</div></div>`).join("")}</div>` : "";
-  const kpi = (label, value, unit, sub) => `<div class="kpi"><div class="k">${label}</div><div class="v">${value}${unit ? `<span class="u">${unit}</span>` : ""}</div><div class="s">${sub}</div></div>`;
-  const recG25 = `<div class="rec-card" style="border-left-color:#7b5cd6">
-      <div class="rec-h">G2.5 RDMA 内存池（计算节点内）</div>
-      <div class="rec-big">${fmt(r.g25.memPerNodeGB, 2)}<span class="rec-unit">GB / 计算节点</span></div>
-      <div class="rec-line">总容量需求 ${bytes(r.g25.capBytes)} ÷ ${fmt(c.computeNodes, 0)} 台节点 · 每节点带宽需求 ${fmtBw(r.g25.bwPerNode, 2)}</div>
-      <div class="rec-sub">当前每节点容量 ${fmt(r.g25.capGB, 0)} GB（${r.g25.capOk ? "满足" : "不足"}） · 当前每节点带宽 ${fmtBw(r.g25.bwGBs, 1)}（${r.g25.bwOk ? "满足" : "不足"}）</div>
-    </div>`;
-  const recG35 = `<div class="rec-card" style="border-left-color:#10b981">
-      <div class="rec-h">G3.5 持久化存储</div>
-      <div class="rec-big">${fmt(r.g35.devices, 0)}<span class="rec-unit">台</span></div>
-      <div class="rec-line">容量需求 ${bytes(r.g35.capBytes)} · 带宽需求 ${fmtBw(r.g35.bwNeed, 2)}</div>
-      <div class="rec-sub">单设备 ${fmt(r.g35.capTB, 0)} TB / ${fmtBw(r.g35.effBwGBs, 1)}（有效） · 容量约束 ${fmt(r.g35.capDevices, 0)} 台 · 带宽约束 ${fmt(r.g35.bwDevices, 0)} 台 · 寿命约束 ${fmt(r.g35.lifeDevices, 0)} 台</div>
-    </div>`;
+  const kpi = (label, value, unit, sub) => `<div class="st-kpi"><div class="k">${label}</div><div class="v">${value}${unit ? `<span class="u">${unit}</span>` : ""}</div><div class="s">${sub}</div></div>`;
+  const g25State = pct <= 0
+    ? { cls: "ok", txt: "无需配置" }
+    : (r.g25.capOk && r.g25.bwOk
+        ? { cls: "ok", txt: "当前配置满足" }
+        : { cls: "bad", txt: "当前配置不足" });
+  const recG25 = `<article class="st-rec pool">
+      <div class="st-rec-top">
+        <span class="st-rec-badge">G2.5 RDMA 内存池 · 计算节点内</span>
+        <span class="st-rec-state ${g25State.cls}">${g25State.txt}</span>
+      </div>
+      <div class="st-rec-label">每计算节点内存需求</div>
+      <div class="st-rec-big"><span class="n">${fmt(r.g25.memPerNodeGB, 2)}</span><span class="u">GB / 计算节点</span></div>
+      <div class="st-rec-facts">
+        <div class="st-fact"><div class="k">G2.5 总容量需求（${fmt(pct, 1)}%）</div><div class="v">${bytes(r.g25.capBytes)}</div></div>
+        <div class="st-fact"><div class="k">计算节点台数</div><div class="v">${fmt(c.computeNodes, 0)} 台</div></div>
+        <div class="st-fact"><div class="k">每节点带宽需求</div><div class="v">${fmtBw(r.g25.bwPerNode, 2)}</div></div>
+        <div class="st-fact"><div class="k">当前每节点配置</div><div class="v">${fmt(r.g25.capGB, 0)} GB · ${fmtBw(r.g25.bwGBs, 1)}</div></div>
+      </div>
+      <div class="st-rec-line">当前容量 ${r.g25.capOk ? "满足" : "不足"} · 当前带宽 ${r.g25.bwOk ? "满足" : "不足"} · 当前集群可用 ${bytes(r.g25.availableCapGB * 1e9)} / ${fmtBw(r.g25.availableBw, 1)}</div>
+      <div class="st-rec-note">G2.5 位于计算节点内部，随计算节点台数配置，不单独推荐“存储节点”。</div>
+    </article>`;
+  const recG35 = `<article class="st-rec persist">
+      <div class="st-rec-top">
+        <span class="st-rec-badge">G3.5 持久化存储 · 独立设备</span>
+        <span class="st-rec-state neutral">预计写入寿命 ${life}</span>
+      </div>
+      <div class="st-rec-label">推荐 G3.5 设备台数</div>
+      <div class="st-rec-big"><span class="n">${fmt(r.g35.devices, 0)}</span><span class="u">台</span></div>
+      <div class="st-rec-facts">
+        <div class="st-fact"><div class="k">容量需求</div><div class="v">${bytes(r.g35.capBytes)}</div></div>
+        <div class="st-fact"><div class="k">带宽需求</div><div class="v">${fmtBw(r.g35.bwNeed, 2)}</div></div>
+        <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g35.capDevices, 0)} 台</div></div>
+        <div class="st-fact"><div class="k">带宽约束</div><div class="v">${fmt(r.g35.bwDevices, 0)} 台</div></div>
+        <div class="st-fact"><div class="k">写入寿命约束</div><div class="v">${fmt(r.g35.lifeDevices, 0)} 台</div></div>
+        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${fmt(r.g35.capTB, 0)} TB · ${fmtBw(r.g35.effBwGBs, 1)} 有效</div></div>
+      </div>
+      <div class="st-rec-line">实配容量 ${bytes(r.g35.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g35.actualBw, 1)}</div>
+      <div class="st-rec-note">台数取容量、带宽、DWPD 写入寿命三项约束的最大值；带宽按输入 × 80% 有效折算。</div>
+    </article>`;
   const rowKV = (label, val, sub = "") => `<tr><td>${label}</td><td class="num">${bytes(val)}</td><td>${sub}</td></tr>`;
   const timeRow = (label, read, write, bwR, bwW, bwSum) => `<tr><td>${label}</td><td class="num">${bytes(read)}</td><td class="num">${bytes(write)}</td><td class="num">${fmtBw(bwR, 2)}</td><td class="num">${fmtBw(bwW, 2)}</td><td class="num">${fmtBw(bwSum, 2)}</td></tr>`;
   const html = `
-    <div class="hero">
-      <div class="t"><h3>KV 存储配比结果</h3>
-        <span class="pill">${esc(m.n)}</span><span class="pill">${B_LABEL[c.kq] || c.kq}</span>
-        <span class="pill">命中间隔 ${fmt(r.intervalH, 2)} h</span><span class="pill">计算节点 ${fmt(c.computeNodes, 0)} 台</span><span class="pill">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>
+    <div class="st-summary">
+      <div class="st-sum-top">
+        <span class="st-eyebrow">STORAGE ONLY</span>
+        <h3>KV 存储配比结果</h3>
+        <div class="st-chips">
+          <span class="st-chip">${esc(m.n)}</span><span class="st-chip">${B_LABEL[c.kq] || c.kq}</span>
+          <span class="st-chip">命中间隔 ${fmt(r.intervalH, 2)} h</span><span class="st-chip">计算节点 ${fmt(c.computeNodes, 0)} 台</span><span class="st-chip">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>
+        </div>
       </div>
-      <div class="kpis">
+      <div class="st-kpis">
         ${kpi("单 token KV", bytes(r.kvTok), "/token", `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}`)}
         ${kpi("每请求 KV", bytes(r.perReq.totalReqBytes), "", `历史 ${bytes(r.perReq.histBytes)} · 新增 ${bytes(r.perReq.newBytes)}`)}
         ${kpi("每日 KV 容量", bytes(r.volumes.read.day + r.volumes.write.day), "", `历史 ${bytes(r.volumes.read.day)} · 新增 ${bytes(r.volumes.write.day)}`)}
@@ -826,75 +974,104 @@ function renderResults(r){
       </div>
     </div>
 
-    <div class="hero">
-      <div class="t"><h3>推荐配比</h3><span class="pill">G2.5 ${fmt(r.g25.memPerNodeGB, 2)} GB/节点</span><span class="pill">G3.5 ${fmt(r.g35.devices, 0)} 台</span></div>
-      <div class="rec-cards">${recG25}${recG35}</div>
+    <div class="st-panel">
+      <div class="st-panel-hd">
+        <span class="st-idx">01 · SIZING</span>
+        <h3>推荐配比</h3>
+        <div class="st-tags">
+          <span class="st-tag teal">G2.5 ${fmt(r.g25.memPerNodeGB, 2)} GB/节点</span>
+          <span class="st-tag amber">G3.5 ${fmt(r.g35.devices, 0)} 台</span>
+        </div>
+      </div>
+      <div class="st-rec-grid">${recG25}${recG35}</div>
       ${warningsHtml}
-      <div class="note">
+      <div class="st-note" style="padding-top:12px">
         所需历史 KV 容量：<b>${bytes(r.capacity.historyBytes)}</b> = 请求速率 ${fmt(r.req.perHour, 2)} 次/小时 × 命中间隔 ${fmt(r.intervalH, 2)} h × 每请求历史 KV ${bytes(r.perReq.histBytes)}。<br>
         G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、每计算节点内存需求 <b>${fmt(r.g25.memPerNodeGB, 2)} GB</b>（总容量 ÷ ${fmt(c.computeNodes, 0)} 台节点）、每节点带宽需求 ${fmtBw(r.g25.bwPerNode, 2)}；当前每节点配置容量 ${fmt(r.g25.capGB, 0)} GB（${r.g25.capOk ? "满足" : "不足"}）、带宽 ${fmtBw(r.g25.bwGBs, 1)}（${r.g25.bwOk ? "满足" : "不足"}）。<br>
         G3.5 占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
         流量计算带宽：读 ${fmtBw(w.read.bw, 2)} + 写 ${fmtBw(w.write.bw, 2)} = <b>${fmtBw(w.bwAuto, 2)}</b>；输入总带宽需求 ${fmtBw(w.bwInput, 2)}；采用 <b>${fmtBw(w.bwUsed, 2)}</b>。<br>
         G3.5 预计写入寿命：<b>${life}</b>（目标 ${fmt(r.g35.targetLifeYr, 1)} 年，DWPD ${fmt(r.g35.dwpd, 2)}，额定 5 年折算）。
       </div>
-      <div class="sect">G2.5 RDMA 内存池（随计算节点配置）</div>
-      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
-        <thead><tr><th>项目</th><th class="num">数值</th><th>说明</th></tr></thead>
-        <tbody>
-          <tr><td>G2.5 总容量需求</td><td class="num">${bytes(r.g25.capBytes)}</td><td>历史 KV 容量 ${bytes(r.capacity.historyBytes)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
-          <tr><td>计算节点台数</td><td class="num">${fmt(c.computeNodes, 0)} 台</td><td>G2.5 RDMA 内存池位于计算节点内部，随节点配置</td></tr>
-          <tr><td><b>每计算节点 G2.5 内存需求</b></td><td class="num"><b>${fmt(r.g25.memPerNodeGB, 2)} GB/节点</b></td><td>总容量需求 ÷ 计算节点台数</td></tr>
-          <tr><td>当前每节点 G2.5 容量</td><td class="num">${fmt(r.g25.capGB, 2)} GB/节点</td><td><span class="${r.g25.capOk ? "ok" : "warn"}">${r.g25.capOk ? "满足" : "不足"}</span>；当前集群合计 ${bytes(r.g25.availableCapGB * 1e9)}</td></tr>
-          <tr><td>每计算节点 G2.5 带宽需求</td><td class="num">${fmtBw(r.g25.bwPerNode, 2)}/节点</td><td>G2.5 带宽需求 ${fmtBw(r.g25.bwNeed, 2)} ÷ 计算节点台数</td></tr>
-          <tr><td>当前每节点 G2.5 带宽</td><td class="num">${fmtBw(r.g25.bwGBs, 2)}/节点</td><td><span class="${r.g25.bwOk ? "ok" : "warn"}">${r.g25.bwOk ? "满足" : "不足"}</span>；当前集群合计 ${fmtBw(r.g25.availableBw, 2)}</td></tr>
-        </tbody>
-      </table>
-      <div class="sect">G3.5 持久化存储（独立设备）</div>
-      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
-        <thead><tr><th>存储层</th><th class="num">容量需求</th><th class="num">单设备容量</th><th class="num">容量约束</th><th class="num">带宽需求</th><th class="num">单设备有效带宽</th><th class="num">带宽约束</th><th class="num">寿命约束</th><th class="num">推荐台数</th><th class="num">实配容量</th><th class="num">实配带宽</th></tr></thead>
-        <tbody>
-          <tr><td>G3.5 持久化存储</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${fmt(r.g35.capTB, 0)} TB</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.effBwGBs, 1)}</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td><td class="num">${fmt(r.g35.lifeDevices, 0)} 台</td><td class="num"><b>${fmt(r.g35.devices, 0)} 台</b></td><td class="num">${bytes(r.g35.actualCapGB * 1e9)}</td><td class="num">${fmtBw(r.g35.actualBw, 1)}</td></tr>
-        </tbody>
-      </table>
-      <div class="note" style="padding-top:0">G2.5 每节点容量/带宽为当前计算节点可提供的配置，用于校核推荐值；如不满足，请提高每节点 G2.5 内存/带宽或增加计算节点台数。G3.5 单设备有效带宽 = 输入带宽 × 80%；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
+      <div class="st-sect">G2.5 RDMA 内存池（随计算节点配置）</div>
+      <div class="st-table">
+        <table class="grid">
+          <thead><tr><th>项目</th><th class="num">数值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>G2.5 总容量需求</td><td class="num">${bytes(r.g25.capBytes)}</td><td>历史 KV 容量 ${bytes(r.capacity.historyBytes)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
+            <tr><td>计算节点台数</td><td class="num">${fmt(c.computeNodes, 0)} 台</td><td>G2.5 RDMA 内存池位于计算节点内部，随节点配置</td></tr>
+            <tr class="hi"><td><b>每计算节点 G2.5 内存需求</b></td><td class="num"><b>${fmt(r.g25.memPerNodeGB, 2)} GB/节点</b></td><td>总容量需求 ÷ 计算节点台数</td></tr>
+            <tr><td>当前每节点 G2.5 容量</td><td class="num">${fmt(r.g25.capGB, 2)} GB/节点</td><td><span class="${r.g25.capOk ? "ok" : "warn"}">${r.g25.capOk ? "满足" : "不足"}</span>；当前集群合计 ${bytes(r.g25.availableCapGB * 1e9)}</td></tr>
+            <tr><td>每计算节点 G2.5 带宽需求</td><td class="num">${fmtBw(r.g25.bwPerNode, 2)}/节点</td><td>G2.5 带宽需求 ${fmtBw(r.g25.bwNeed, 2)} ÷ 计算节点台数</td></tr>
+            <tr><td>当前每节点 G2.5 带宽</td><td class="num">${fmtBw(r.g25.bwGBs, 2)}/节点</td><td><span class="${r.g25.bwOk ? "ok" : "warn"}">${r.g25.bwOk ? "满足" : "不足"}</span>；当前集群合计 ${fmtBw(r.g25.availableBw, 2)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="st-sect">G3.5 持久化存储（独立设备）</div>
+      <div class="st-table">
+        <table class="grid">
+          <thead><tr><th>约束</th><th class="num">需求 / 口径</th><th class="num">单设备能力</th><th class="num">约束台数</th></tr></thead>
+          <tbody>
+            <tr><td>容量</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${fmt(r.g35.capTB, 0)} TB</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td></tr>
+            <tr><td>带宽</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.effBwGBs, 1)}（有效）</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td></tr>
+            <tr><td>写入寿命</td><td class="num">${bytes(r.g35.dailyWriteGB * 1e9)}/日 · 目标 ${fmt(r.g35.targetLifeYr, 1)} 年</td><td class="num">DWPD ${fmt(r.g35.dwpd, 2)} × 额定 5 年</td><td class="num">${fmt(r.g35.lifeDevices, 0)} 台</td></tr>
+            <tr class="hi"><td><b>推荐台数</b></td><td>取容量 / 带宽 / 寿命三项最大值</td><td>实配 ${bytes(r.g35.actualCapGB * 1e9)} · ${fmtBw(r.g35.actualBw, 1)}</td><td class="num"><b>${fmt(r.g35.devices, 0)} 台</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="st-note" style="padding-top:0">G2.5 每节点容量/带宽为当前计算节点可提供的配置，用于校核推荐值；如不满足，请提高每节点 G2.5 内存/带宽或增加计算节点台数。G3.5 单设备有效带宽 = 输入带宽 × 80%；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
     </div>
 
-    <div class="hero">
-      <div class="t"><h3>KV 容量明细</h3><span class="pill">请求速率 ${fmt(r.req.perHour, 2)} 次/小时</span></div>
-      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
-        <thead><tr><th>项目</th><th class="num">容量</th><th>说明</th></tr></thead>
-        <tbody>
-          ${rowKV("单 token KV（KV + indexer）", r.kvTok, `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}；${B_LABEL[c.kq] || c.kq}`)}
-          ${rowKV("每请求历史 KV", r.perReq.histBytes, `有效历史 tok = histLen × (1 − 新会话比例) = ${fmt(r.tokens.histEff, 0)} tok`)}
-          ${rowKV("每请求新增 KV", r.perReq.newBytes, `新增前缀 ${fmt(r.tokens.newPromptEff, 0)} tok（含新会话全量）+ 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
-          ${rowKV("每请求合计 KV", r.perReq.totalReqBytes, `输入 ${fmt(r.tokens.histLen + r.tokens.newLen, 0)} + 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
-          ${rowKV("每小时历史 KV（读）", r.volumes.read.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求历史 KV`)}
-          ${rowKV("每小时新增 KV（写）", r.volumes.write.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求新增 KV`)}
-          ${rowKV("每日历史 KV（读）", r.volumes.read.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求历史 KV`)}
-          ${rowKV("每日新增 KV（写）", r.volumes.write.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求新增 KV`)}
-          ${rowKV("每周历史 KV（读）", r.volumes.read.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求历史 KV`)}
-          ${rowKV("每周新增 KV（写）", r.volumes.write.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求新增 KV`)}
-        </tbody>
-      </table>
+    <div class="st-panel">
+      <div class="st-panel-hd">
+        <span class="st-idx">02 · KV LEDGER</span>
+        <h3>KV 容量明细</h3>
+        <div class="st-tags"><span class="st-tag teal">请求速率 ${fmt(r.req.perHour, 2)} 次/小时</span></div>
+      </div>
+      <div class="st-table" style="padding-top:12px">
+        <table class="grid">
+          <thead><tr><th>项目</th><th class="num">容量</th><th>说明</th></tr></thead>
+          <tbody>
+            ${rowKV("单 token KV（KV + indexer）", r.kvTok, `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}；${B_LABEL[c.kq] || c.kq}`)}
+            ${rowKV("每请求历史 KV", r.perReq.histBytes, `有效历史 tok = histLen × (1 − 新会话比例) = ${fmt(r.tokens.histEff, 0)} tok`)}
+            ${rowKV("每请求新增 KV", r.perReq.newBytes, `新增前缀 ${fmt(r.tokens.newPromptEff, 0)} tok（含新会话全量）+ 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
+            ${rowKV("每请求合计 KV", r.perReq.totalReqBytes, `输入 ${fmt(r.tokens.histLen + r.tokens.newLen, 0)} + 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
+            ${rowKV("每小时历史 KV（读）", r.volumes.read.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求历史 KV`)}
+            ${rowKV("每小时新增 KV（写）", r.volumes.write.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求新增 KV`)}
+            ${rowKV("每日历史 KV（读）", r.volumes.read.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求历史 KV`)}
+            ${rowKV("每日新增 KV（写）", r.volumes.write.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求新增 KV`)}
+            ${rowKV("每周历史 KV（读）", r.volumes.read.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求历史 KV`)}
+            ${rowKV("每周新增 KV（写）", r.volumes.write.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求新增 KV`)}
+          </tbody>
+        </table>
+      </div>
     </div>
 
-    <div class="hero">
-      <div class="t"><h3>读写量与带宽</h3><span class="pill">平均请求速率口径</span></div>
-      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
-        <thead><tr><th>时段</th><th class="num">读入量</th><th class="num">读带宽</th><th class="num">写入量</th><th class="num">写带宽</th><th class="num">读写合计带宽</th></tr></thead>
-        <tbody>
-          ${timeRow("每小时", r.volumes.read.hour, r.volumes.write.hour, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
-          ${timeRow("每日", r.volumes.read.day, r.volumes.write.day, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
-          ${timeRow("每周", r.volumes.read.week, r.volumes.write.week, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
-        </tbody>
-      </table>
-      <div class="note" style="padding-top:0">读写带宽为对应时段平均（按数值自动换算显示为 KB/s、MB/s、GB/s 或 TB/s），按 1 GB = 10⁹ 字节；读入量按历史 KV 100% 命中计，写入量按新增 KV 计；每小时/每日/每周读写带宽相同（平均速率恒定），总带宽需求输入高于流量时按输入值推荐。<br>
+    <div class="st-panel">
+      <div class="st-panel-hd">
+        <span class="st-idx">03 · BANDWIDTH</span>
+        <h3>读写量与带宽</h3>
+        <div class="st-tags"><span class="st-tag teal">平均请求速率口径</span></div>
+      </div>
+      <div class="st-table" style="padding-top:12px">
+        <table class="grid">
+          <thead><tr><th>时段</th><th class="num">读入量</th><th class="num">读带宽</th><th class="num">写入量</th><th class="num">写带宽</th><th class="num">读写合计带宽</th></tr></thead>
+          <tbody>
+            ${timeRow("每小时", r.volumes.read.hour, r.volumes.write.hour, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+            ${timeRow("每日", r.volumes.read.day, r.volumes.write.day, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+            ${timeRow("每周", r.volumes.read.week, r.volumes.write.week, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+          </tbody>
+        </table>
+      </div>
+      <div class="st-note" style="padding-top:0">读写带宽为对应时段平均（按数值自动换算显示为 KB/s、MB/s、GB/s 或 TB/s），按 1 GB = 10⁹ 字节；读入量按历史 KV 100% 命中计，写入量按新增 KV 计；每小时/每日/每周读写带宽相同（平均速率恒定），总带宽需求输入高于流量时按输入值推荐。<br>
         逐项：每小时写入量 ${bytes(w.write.hour)}、每日写入量 ${bytes(w.write.day)}、每周写入量 ${bytes(w.write.week)}；每小时读入量 ${bytes(w.read.hour)}、每日读入量 ${bytes(w.read.day)}、每周读入量 ${bytes(w.read.week)}。每日 KV 容量：历史 ${bytes(w.read.day)} / 新增 ${bytes(w.write.day)}。</div>
     </div>
 
-    <div class="hero">
-      <div class="t"><h3>口径与假设</h3></div>
-      <div class="note">
+    <div class="st-panel">
+      <div class="st-panel-hd">
+        <span class="st-idx">04 · NOTES</span>
+        <h3>口径与假设</h3>
+      </div>
+      <div class="st-note" style="padding-top:14px">
         <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定；权重量化精度不参与本页计算。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
         <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。请求完成速率按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
         <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。该容量按 G2.5 热数据占比分给 G2.5 与 G3.5；读写流量与带宽按同一比例分摊。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
