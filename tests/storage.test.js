@@ -317,6 +317,8 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.match(blank.error, /请填写请求速率/);
   assert.match(blank.error, /请填写期望保留时长/);
   assert.match(blank.error, /请填写新会话比例/);
+  hReq.api.renderResults(blank);
+  assert.ok(hReq.document.getElementById('out').innerHTML.includes('请填入必要参数'), '初始缺参提示标题应为“请填入必要参数”');
   const oneMissing = hReq.compute({ outLen: '' });
   assert.match(oneMissing.error, /请填写输出长度/);
   assert.ok(!oneMissing.error.includes('请填写历史前缀长度'));

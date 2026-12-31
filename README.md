@@ -859,7 +859,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
 
 
-## 新增 storage-only KV 存储配比计算器（v1.13，主页面 v2.01.53）
+## 新增 storage-only KV 存储配比计算器（v1.14，主页面 v2.01.53）
 
 - 新页面：`storage.html`（发布副本 `kvcalc-storage.html`），独立于计算容量主页面；主页面页头加入“存储配比 ↗”入口。它**只计算 KV 存储容量与读写带宽，不包含 GPU、GPU 互联、RDMA 网络、TP/PP/PD、TTFT/decode SLA**；原由计算模型推导的请求速率（RPM）改为用户输入。
 - 输入：
@@ -888,6 +888,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 口径边界：本页不计线性注意力状态 checkpoint（含 QSA pending / PLE continuation）、draft/MTP、SWA、SConv、allocator/page padding；kvcache.ai 对混合模型默认包含线性状态，因此对比时须关闭相应状态选项。线性状态是否计入容量，待确认 serving 是否将状态与 KV 一起持久化后再评估；本版不增加状态计算。
 - 卡片布局（v1.12）：持久化KV存储推荐卡的事实格顺序调整为“容量需求、带宽需求、单设备配置、容量约束、带宽约束、写入寿命约束”；单卡全宽（未启用 G2.5）时，单设备配置位于上排，三项约束集中在下一排，且容量约束在带宽约束之前。
 - 输入名称与单位（v1.13）：“完成请求条数”改为“请求速率（RPM）”，单位默认改为“每分钟”；切换为“每小时”时标签相应显示“请求速率（RPH）”。
+- 缺参提示（v1.14）：初始输出区的错误标题由“参数需要调整”改为“请填入必要参数”。
 - 测试：`node --test tests/storage.test.js`（16 项：默认数值、容量单位、单位换算、新会话、期望保留时长、容量/带宽分摊、CXL 容量/带宽约束与持久化KV存储寿命约束、包含/不包含 G2.5 开关、输入校验、输出渲染、动态更新、负载默认/必填/场景提示、输入项清理/无按钮/标签、KV 精度按模型限制与 Kimi packed/plain 区分、与主页面 `kvProfile` 一致性）。
 - 部署：`kvcalc-storage.html` 发布到 GitHub Pages 根、NAS `/usr/share/nginx/html/`、chenp/big.chenp `/var/www/kvcalc-v2/`、www `/var/www/html/`；主页面新增入口并重新发布。
 - URL：<https://fred-chen.github.io/kvcalc-v2/kvcalc-storage.html> · <http://nas.chenp.net/kvcalc-storage.html> · <https://chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://big.chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://www.chenp.net/kvcalc-storage.html>
