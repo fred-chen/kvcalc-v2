@@ -29,7 +29,7 @@ test('storage-only 默认：KV 容量/读写带宽与 G2.5 CXL 默认配置', ()
   approx(r.volumes.read.bw, r.volumes.read.hour / 3600 / 1e9);
   approx(r.volumes.write.bw, r.volumes.write.hour / 3600 / 1e9);
   approx(r.volumes.bwAuto, r.volumes.read.bw + r.volumes.write.bw);
-  assert.equal(r.capacity.historyBytes, 100 * 2 * 117648 * 47616, '2h 命中间隔');
+  assert.equal(r.capacity.historyBytes, 100 * 2 * 117648 * 47616, '2h 期望保留时长');
   // 默认 G2.5 20% / G3.5 80%
   assert.equal(r.g25.capBytes, r.capacity.historyBytes * 0.2);
   assert.equal(r.g35.capBytes, r.capacity.historyBytes * 0.8);
@@ -64,7 +64,7 @@ test('容量单位显示：GB/TB/PB 自动切换，不出现 k GB 等前缀混�
   assert.ok(!/\d+(?:\.\d+)?k (?:GB|TB|PB)/.test(html), '不得出现 k GB / k TB / k PB 这类显示');
 });
 
-test('请求速率单位：每分钟×1 等于每小时×60；命中间隔单位换算一致', () => {
+test('请求速率单位：每分钟×1 等于每小时×60；期望保留时长单位换算一致', () => {
   const hour = h.compute({ reqRate: 60, reqUnit: 'hour' });
   const minute = h.compute({ reqRate: 1, reqUnit: 'minute' });
   assert.ok(!hour.error && !minute.error);
@@ -97,7 +97,7 @@ test('新会话比例：有效历史下降，新增前缀含新会话全量；10
   assert.equal(p100.capacity.historyBytes, 0);
 });
 
-test('命中时间间隔：容量线性增长，带宽不变；G2.5/G3.5 容量按占比分摊', () => {
+test('期望保留时长：容量线性增长，带宽不变；G2.5/G3.5 容量按占比分摊', () => {
   const a = h.compute({ hitInterval: 1 });
   const b = h.compute({ hitInterval: 2 });
   const c = h.compute({ hitInterval: 4 });
@@ -122,7 +122,7 @@ test('命中时间间隔：容量线性增长，带宽不变；G2.5/G3.5 容量�
   assert.equal(s100.g35.capBytes, 0);
   assert.ok(s100.g25.capBytes > 0);
   assert.ok(s100.g25.devices > 0);
-  // 命中间隔拉长后，G2.5 CXL 设备由容量约束决定台数
+  // 期望保留时长拉长后，G2.5 CXL 设备由容量约束决定台数
   const longHold = h.compute({ hitInterval: 168 });
   assert.ok(!longHold.error, longHold.error);
   assert.equal(longHold.g25.capDevices, 4, '默认 168h 下 G2.5 容量约 18.82 TB，6 TB/台需 4 台');
@@ -130,41 +130,44 @@ test('命中时间间隔：容量线性增长，带宽不变；G2.5/G3.5 容量�
   assert.equal(longHold.g25.devices, 4);
 });
 
-test('总带宽需求：输入作为需求；低于流量计算时取流量值并告警', () => {
-  const autoR = h.compute({ totalBwReq: 0 });
-  const high = h.compute({ totalBwReq: 10 });
-  assert.equal(high.volumes.bwUsed, 10);
-  assert.equal(high.g25.bwNeed, 2);
-  assert.equal(high.g35.bwNeed, 8);
-  assert.equal(high.g25.bwDevices, Math.ceil(2 / 1536));
-  assert.ok(high.g35.devices >= Math.ceil(8 / (240 * 0.8)));
-  assert.ok(!high.warnings.some(x => x.includes('低于流量')));
-  assert.equal(high.g25.bwNeed, 10 * 0.2);
-  const low = h.compute({ totalBwReq: 0.001 });
-  approx(low.volumes.bwUsed, autoR.volumes.bwAuto);
-  assert.ok(low.warnings.some(x => x.includes('低于流量')));
+test('总带宽需求：由读带宽 + 写带宽自动计算，无需输入', () => {
+  const r = h.compute();
+  assert.ok(!r.error, r.error);
+  approx(r.volumes.bwAuto, r.volumes.read.bw + r.volumes.write.bw);
+  assert.equal(r.volumes.bwUsed, r.volumes.bwAuto);
+  assert.equal(r.g25.bwNeed, r.volumes.bwUsed * 0.2);
+  assert.equal(r.g35.bwNeed, r.volumes.bwUsed * 0.8);
+  assert.ok(!('bwInput' in r.volumes));
+  assert.ok(!r.warnings.some(x => x.includes('低于流量')));
+  // 完成请求条数翻倍，总带宽同步翻倍
+  const dbl = h.compute({ reqRate: 200 });
+  assert.ok(!dbl.error, dbl.error);
+  approx(dbl.volumes.bwUsed, 2 * r.volumes.bwUsed);
+  approx(dbl.g35.bwNeed, 2 * r.g35.bwNeed);
 });
 
 test('推荐配比：G2.5 CXL 按容量/带宽约束取最大；G3.5 按容量/带宽/寿命取最大', () => {
-  const r = h.compute({ g25SharePct: 30, g25CapTB: 0.1, g25Bw: 1, g4CapTB: 1, g4Bw: 10, totalBwReq: 2 });
+  const r = h.compute({ g25SharePct: 30, g25CapTB: 0.1, g25Bw: 1, g4CapTB: 1, g4Bw: 10 });
   assert.ok(!r.error, r.error);
-  assert.equal(r.g25.bwNeed, 0.6);
+  assert.equal(r.g25.bwNeed, r.volumes.bwUsed * 0.3);
   assert.equal(r.g25.capDevices, Math.ceil(r.g25.capBytes / 1e9 / 100));
-  assert.equal(r.g25.bwDevices, Math.ceil(0.6 / 1));
+  assert.equal(r.g25.bwDevices, Math.ceil(r.g25.bwNeed / 1));
   assert.equal(r.g25.devices, Math.max(r.g25.capDevices, r.g25.bwDevices));
   assert.equal(r.g25.actualCapGB, r.g25.devices * 100);
   assert.equal(r.g25.actualBw, r.g25.devices * 1);
   const eff = 10 * 0.8;
-  assert.equal(r.g35.bwDevices, Math.ceil(1.4 / eff));
+  assert.equal(r.g35.bwNeed, r.volumes.bwUsed * 0.7);
+  assert.equal(r.g35.bwDevices, Math.ceil(r.g35.bwNeed / eff));
   assert.equal(r.g35.capDevices, Math.ceil(r.g35.capBytes / 1e9 / 1000));
   assert.equal(r.g35.devices, Math.max(r.g35.capDevices, r.g35.bwDevices, r.g35.lifeDevices));
   // 带宽约束主导的 G2.5 推荐
-  const bwBound = h.compute({ g25SharePct: 100, g25CapTB: 6, g25Bw: 1, totalBwReq: 2.5 });
+  const bwBound = h.compute({ g25SharePct: 100, g25CapTB: 6, g25Bw: 0.01 });
   assert.ok(!bwBound.error, bwBound.error);
-  assert.equal(bwBound.g25.bwNeed, 2.5);
-  assert.equal(bwBound.g25.bwDevices, 3);
+  approx(bwBound.g25.bwNeed, bwBound.volumes.bwUsed);
+  assert.equal(bwBound.g25.bwDevices, Math.ceil(bwBound.g25.bwNeed / 0.01));
   assert.equal(bwBound.g25.capDevices, Math.ceil(bwBound.g25.capBytes / 1e9 / 6000));
-  assert.equal(bwBound.g25.devices, 3);
+  assert.ok(bwBound.g25.bwDevices > bwBound.g25.capDevices);
+  assert.equal(bwBound.g25.devices, bwBound.g25.bwDevices);
   assert.equal(bwBound.g35.devices, 0);
   assert.ok(bwBound.warnings.some(x => x.includes('带宽约束决定')));
 });
@@ -209,7 +212,8 @@ test('输入校验：G2.5 CXL 单台参数与 G3.5 设备参数', () => {
   assert.match(h.compute({ g25SharePct: 150 }).error, /G2.5 热数据容量占比/);
   assert.match(h.compute({ g25SharePct: 50, g25CapTB: 0 }).error, /G2.5 单台 CXL 设备容量/);
   assert.match(h.compute({ g25SharePct: 50, g25Bw: 0 }).error, /G2.5 单台 CXL 设备带宽/);
-  assert.match(h.compute({ hitInterval: -1 }).error, /历史 KV 命中时间间隔/);
+  assert.match(h.compute({ hitInterval: -1 }).error, /期望保留时长/);
+  assert.match(h.compute({ reqRate: -1 }).error, /完成请求条数/);
   assert.match(h.compute({ histLen: -1 }).error, /历史前缀长度/);
   assert.match(h.compute({ freshSessionPct: 101 }).error, /新会话比例/);
   // share=0 时不要求 G2.5 CXL 单台参数；share=100 时不要求 G3.5 参数
@@ -268,7 +272,16 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
     assert.ok(new RegExp(`id="${id}"[^>]*\\brequired\\b`).test(html), `${id} 应标记必填`);
     assert.ok(new RegExp(`id="${id}"[^>]*aria-required="true"`).test(html), `${id} 应设置 aria-required`);
   }
-  assert.ok((html.match(/class="req"/g) || []).length >= 4, '三个关联长度项与提示说明需红色星号');
+  for (const id of ['reqRate', 'hitInterval']) {
+    assert.ok(html.includes(`id="${id}" value=""`), `${id} 默认应为空`);
+    assert.ok(new RegExp(`id="${id}"[^>]*\\brequired\\b`).test(html), `${id} 应标记必填`);
+    assert.ok(new RegExp(`id="${id}"[^>]*aria-required="true"`).test(html), `${id} 应设置 aria-required`);
+  }
+  assert.ok(html.includes('<label>完成请求条数<span class="req" title="必填">*</span></label>'));
+  assert.ok(html.includes('<label>期望保留时长<span class="req" title="必填">*</span></label>'));
+  assert.ok(!html.includes('请求完成速率'));
+  assert.ok(html.includes('.unit-row select{width:88px'), '单位下拉框宽度已收窄');
+  assert.ok((html.match(/class="req"/g) || []).length >= 6, '必填项与提示说明需红色星号');
   assert.ok(html.includes('.req{color:var(--warn)'), '必填星号需为红色');
   assert.ok(html.includes('id="scenarioHint" class="scenario-hint" hidden'));
   assert.ok(html.includes('场景参数为业界数据搜集，仅供参考。'));
@@ -278,11 +291,13 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.ok(html.includes('$("scenarioHint").hidden = key === "custom"'), '仅预设场景显示提示');
   assert.ok(!html.includes('其余场景为初始估计'), '红字提示中不再包含“其余场景为初始估计”');
   const hReq = loadStorageCalculator();
-  const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '' });
+  const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '', reqRate: '', hitInterval: '' });
   assert.ok(blank.error, '必填项为空时应报错');
   assert.match(blank.error, /请填写历史前缀长度/);
   assert.match(blank.error, /请填写每请求新增前缀/);
   assert.match(blank.error, /请填写输出长度/);
+  assert.match(blank.error, /请填写完成请求条数/);
+  assert.match(blank.error, /请填写期望保留时长/);
   const oneMissing = hReq.compute({ outLen: '' });
   assert.match(oneMissing.error, /请填写输出长度/);
   assert.ok(!oneMissing.error.includes('请填写历史前缀长度'));
@@ -290,16 +305,18 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
 
 test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留；无推荐按钮', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
-  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="wq"','id="recoBtn"','id="dirtyNote"'];
+  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="wq"','id="totalBwReq"','id="recoBtn"','id="dirtyNote"'];
   for (const f of forbidden) assert.ok(!html.includes(f), `不应包含输入：${f}`);
-  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="totalBwReq"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"']) {
+  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"']) {
     assert.ok(html.includes(f), `缺少输入：${f}`);
   }
   assert.ok(html.includes('id="g25CapTB" value="6"'), '默认单台 CXL 容量 6 TB');
   assert.ok(html.includes('id="g25Bw" value="1536"'), '默认单台 CXL 带宽 1,536 GB/s');
   assert.ok(html.includes('包含 G2.5 CXL 设备'));
-  assert.ok(html.includes('<label>历史 KV 命中时间间隔</label>'), '标签已缩短');
-  assert.ok(!html.includes('历史前缀需保留多久'));
+  assert.ok(html.includes('<input type="checkbox" id="g25On">'), 'G2.5 CXL 设备默认不勾选');
+  assert.ok(!html.includes('id="g25On" checked'), 'G2.5 CXL 设备不得默认勾选');
+  assert.ok(html.includes('<label>期望保留时长<span class="req" title="必填">*</span></label>'), '标签已改为期望保留时长');
+  assert.ok(!html.includes('历史 KV 命中时间间隔'));
   assert.ok(!html.includes('期望历史 KV 命中时间间隔'));
   assert.ok(!html.includes('权重量化精度'), '已移除权重量化精度输入');
   assert.ok(!html.includes('仅参考，不影响KV存储'));
