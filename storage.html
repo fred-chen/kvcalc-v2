@@ -303,13 +303,6 @@
   .unit-row{display:flex;gap:6px;align-items:center}
   .unit-row input{flex:1;min-width:0}
   .unit-row select{width:112px;flex:0 0 auto}
-  .stor-action{display:flex;flex-direction:column;gap:6px;padding:2px 2px 4px}
-  .big-btn{width:100%;padding:15px 18px;border:0;border-radius:12px;
-    background:linear-gradient(135deg,#0f7c6c,#0b3a43);color:#fff;font-size:17px;
-    font-weight:750;letter-spacing:1.2px;cursor:pointer;box-shadow:0 8px 18px rgba(10,50,55,.28)}
-  .big-btn:hover{filter:brightness(1.06)}
-  .big-btn:active{transform:translateY(1px)}
-  .dirty-note{color:#b54708;font-weight:650}
   .warn-note{color:#b54708;font-weight:600}
   .rec-cards .rec-sub{font-size:12px}
   .note-tight{padding:0 16px 14px}
@@ -443,7 +436,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.03 · 2026-12</span>
+    <span class="badge" id="ver">v1.04 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -526,17 +519,13 @@
       </div>
     </section>
 
-    <div class="stor-action">
-      <button id="recoBtn" class="big-btn" type="button">推荐配比</button>
-      <div id="dirtyNote" class="hint dirty-note" hidden>参数已修改，请再次点击“推荐配比”。</div>
-    </div>
-    <div class="hint" style="padding:0 4px 6px;color:var(--dim);font-size:11.5px">本页只计算 KV 存储容量与读写带宽：GPU、TP/PP、PD、TTFT/decode SLA、HBM/G2 层均不作为输入。模型 KV 字节取自 HuggingFace 公开 config 与模型卡。</div>
+    <div class="hint" style="padding:0 4px 6px;color:var(--dim);font-size:11.5px">右侧结果随左侧输入自动更新，无需点击按钮。本页只计算 KV 存储容量与读写带宽：GPU、TP/PP、PD、TTFT/decode SLA、HBM/G2 层均不作为输入。模型 KV 字节取自 HuggingFace 公开 config 与模型卡。</div>
   </aside>
 
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.03 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
+    kvcalc-storage v1.04 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -914,7 +903,7 @@ function renderResults(r){
   const out = $("out");
   if(!out) return;
   if(!r || r.error){
-    out.innerHTML = `<div class="st-panel"><div class="st-panel-hd"><span class="st-idx">STORAGE ONLY</span><h3>推荐配比</h3></div><div class="alert" style="margin:16px 20px 0"><div class="h"><span class="x">!</span>参数需要调整</div><div>${esc((r && r.error) || "无法计算")}</div></div><div class="st-note" style="padding-top:12px">请修改左侧输入后再次点击“推荐配比”。</div></div>`;
+    out.innerHTML = `<div class="st-panel"><div class="st-panel-hd"><span class="st-idx">STORAGE ONLY</span><h3>推荐配比</h3></div><div class="alert" style="margin:16px 20px 0"><div class="h"><span class="x">!</span>参数需要调整</div><div>${esc((r && r.error) || "无法计算")}</div></div><div class="st-note" style="padding-top:12px">请修改左侧输入，右侧结果会自动更新。</div></div>`;
     return;
   }
   const c = r.cfg, m = r.m, kv = r.kv, w = r.volumes;
@@ -1095,14 +1084,13 @@ function renderResults(r){
   out.innerHTML = html;
 }
 
-function runRecommendation(){
+function recalc(){
+  const outEl = $("out");
+  const top = outEl && typeof outEl.scrollTop === "number" ? outEl.scrollTop : 0;
   const r = computeStorage(readCfg());
   renderResults(r);
-  if($("dirtyNote")) $("dirtyNote").hidden = true;
+  if(outEl && typeof outEl.scrollTop === "number") outEl.scrollTop = top;
   return r;
-}
-function markDirty(){
-  if($("dirtyNote")) $("dirtyNote").hidden = false;
 }
 function syncG25Fields(){
   const onEl = $("g25On");
@@ -1133,22 +1121,22 @@ function fillSelects(){
 
 function init(){
   fillSelects();
-  runRecommendation();
-  if($("model")) $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); updateModelHint(); markDirty(); });
-  if($("wq")) $("wq").addEventListener("change", () => { updateModelHint(); markDirty(); });
-  if($("kq")) $("kq").addEventListener("change", () => { updateModelHint(); markDirty(); });
-  if($("scenario")) $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); updateHitShow(); markDirty(); });
+  recalc();
+  if($("model")) $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); updateModelHint(); recalc(); });
+  if($("wq")) $("wq").addEventListener("change", () => { updateModelHint(); recalc(); });
+  if($("kq")) $("kq").addEventListener("change", () => { updateModelHint(); recalc(); });
+  if($("scenario")) $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); updateHitShow(); recalc(); });
   for(const id of ["histLen","newLen","outLen"]){
     const el = $(id);
-    if(el) el.addEventListener("input", () => { updateHitShow(); markDirty(); });
+    if(el) el.addEventListener("input", () => { updateHitShow(); recalc(); });
   }
-  if($("g25On")) $("g25On").addEventListener("change", () => { syncG25Fields(); markDirty(); });
+  if($("g25On")) $("g25On").addEventListener("change", () => { syncG25Fields(); recalc(); });
   for(const id of ["freshSessionPct","reqRate","reqUnit","hitInterval","hitIntervalUnit","g25SharePct","totalBwReq","g25CapTB","g25Bw","g4CapTB","g4Bw","dwpd","lifeYr"]){
     const el = $(id);
-    if(el) el.addEventListener("input", markDirty);
-    if(el && el.tagName === "SELECT") el.addEventListener("change", markDirty);
+    if(!el) continue;
+    if(el.tagName === "SELECT") el.addEventListener("change", recalc);
+    else el.addEventListener("input", recalc);
   }
-  if($("recoBtn")) $("recoBtn").addEventListener("click", runRecommendation);
 }
 
 if(typeof window !== "undefined" && window.document === document){ init(); }

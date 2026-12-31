@@ -48,7 +48,7 @@ function loadStorageCalculator(htmlPath = path.join(__dirname, '..', 'storage.ht
   const api = new Function(
     m[1] +
     '\n;return {computeStorage, readCfg, kvProfile, MODELS, SCENARIOS, B_P, B_LABEL, ' +
-    'bytes, fmt, fmtBw, renderResults, runRecommendation};'
+    'bytes, fmt, fmtBw, renderResults, recalc};'
   )();
 
   function setInputs(overrides = {}) {

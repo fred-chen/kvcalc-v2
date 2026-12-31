@@ -217,17 +217,38 @@ test('输出渲染：包含全部容量/读写量表、CXL 推荐与开关状态
   assert.ok(!html.includes('GB/节点'));
 });
 
-test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留', () => {
+test('动态更新：输入变化后 recalc 立即重算并刷新输出，无需按钮', () => {
+  const h2 = loadStorageCalculator();
+  h2.setInputs({ scenario: 'custom', histLen: 1000, newLen: 500, outLen: 100, reqRate: 100 });
+  const a = h2.api.recalc();
+  assert.ok(!a.error, a.error);
+  const htmlA = h2.document.getElementById('out').innerHTML;
+  h2.document.getElementById('histLen').value = '2000';
+  const b = h2.api.recalc();
+  assert.equal(b.capacity.historyBytes, 2 * a.capacity.historyBytes);
+  const htmlB = h2.document.getElementById('out').innerHTML;
+  assert.notEqual(htmlB, htmlA);
+  assert.ok(htmlB.includes('请求速率 100 次/小时'));
+  h2.document.getElementById('reqRate').value = '200';
+  const c = h2.api.recalc();
+  assert.equal(c.req.perHour, 200);
+  assert.equal(c.volumes.read.hour, 2 * b.volumes.read.hour);
+  assert.ok(h2.document.getElementById('out').innerHTML.includes('请求速率 200 次/小时'));
+});
+
+test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留；无推荐按钮', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
-  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"'];
+  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="recoBtn"','id="dirtyNote"'];
   for (const f of forbidden) assert.ok(!html.includes(f), `不应包含输入：${f}`);
-  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="totalBwReq"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"','id="recoBtn"']) {
+  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="totalBwReq"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"']) {
     assert.ok(html.includes(f), `缺少输入：${f}`);
   }
   assert.ok(html.includes('id="g25CapTB" value="6"'), '默认单台 CXL 容量 6 TB');
   assert.ok(html.includes('id="g25Bw" value="1536"'), '默认单台 CXL 带宽 1,536 GB/s');
   assert.ok(html.includes('包含 G2.5 CXL 设备'));
-  assert.ok(html.includes('>推荐配比</button>'));
+  assert.ok(!html.includes('<button'), '页面不应再有“推荐配比”按钮');
+  assert.ok(html.includes('右侧结果随左侧输入自动更新'));
+  assert.ok(html.includes('addEventListener("input", recalc)'), '数字输入应绑定动态重算');
 });
 
 test('存储页 KV profile 与主计算器一致（所有模型与 KV 精度）', () => {
