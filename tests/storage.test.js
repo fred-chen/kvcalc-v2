@@ -139,7 +139,7 @@ test('总带宽需求：由读带宽 + 写带宽自动计算，无需输入', ()
   assert.equal(r.g35.bwNeed, r.volumes.bwUsed * 0.8);
   assert.ok(!('bwInput' in r.volumes));
   assert.ok(!r.warnings.some(x => x.includes('低于流量')));
-  // 完成请求条数翻倍，总带宽同步翻倍
+  // 请求速率翻倍，总带宽同步翻倍
   const dbl = h.compute({ reqRate: 200 });
   assert.ok(!dbl.error, dbl.error);
   approx(dbl.volumes.bwUsed, 2 * r.volumes.bwUsed);
@@ -214,7 +214,7 @@ test('输入校验：G2.5 CXL 单台参数与持久化KV存储设备参数', () 
   assert.match(h.compute({ g25SharePct: 50, g25CapTB: 0 }).error, /G2.5 单台 CXL 设备容量/);
   assert.match(h.compute({ g25SharePct: 50, g25Bw: 0 }).error, /G2.5 单台 CXL 设备带宽/);
   assert.match(h.compute({ hitInterval: -1 }).error, /期望保留时长/);
-  assert.match(h.compute({ reqRate: -1 }).error, /完成请求条数/);
+  assert.match(h.compute({ reqRate: -1 }).error, /请求速率/);
   assert.match(h.compute({ histLen: -1 }).error, /历史前缀长度/);
   assert.match(h.compute({ freshSessionPct: 101 }).error, /新会话比例/);
   // share=0 时不要求 G2.5 CXL 单台参数；share=100 时不要求 G3.5 参数
@@ -294,7 +294,8 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.ok(html.includes('<label>新会话比例<span class="req" title="必填">*</span> <span class="q">%</span></label>'), '新会话比例标为必填');
   assert.ok(new RegExp('id="freshSessionPct"[^>]*\\brequired\\b').test(html), '新会话比例应标记 required');
   assert.ok(new RegExp('id="freshSessionPct"[^>]*aria-required="true"').test(html), '新会话比例应设置 aria-required');
-  assert.ok(html.includes('<label>完成请求条数<span class="req" title="必填">*</span></label>'));
+  assert.ok(html.includes('<label id="reqRateLabel">请求速率（RPM）<span class="req" title="必填">*</span></label>'));
+  assert.ok(html.includes('<select id="reqUnit"><option value="minute" selected>每分钟</option><option value="hour">每小时</option></select>'), '单位默认应为每分钟');
   assert.ok(html.includes('<label>期望保留时长<span class="req" title="必填">*</span></label>'));
   assert.ok(!html.includes('请求完成速率'));
   assert.ok(html.includes('.unit-row select{width:88px'), '单位下拉框宽度已收窄');
@@ -313,7 +314,7 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.match(blank.error, /请填写历史前缀长度/);
   assert.match(blank.error, /请填写每请求新增前缀/);
   assert.match(blank.error, /请填写输出长度/);
-  assert.match(blank.error, /请填写完成请求条数/);
+  assert.match(blank.error, /请填写请求速率/);
   assert.match(blank.error, /请填写期望保留时长/);
   assert.match(blank.error, /请填写新会话比例/);
   const oneMissing = hReq.compute({ outLen: '' });
