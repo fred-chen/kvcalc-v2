@@ -436,7 +436,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.04 · 2026-12</span>
+    <span class="badge" id="ver">v1.05 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -489,7 +489,7 @@
       <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 CXL / G3.5</span></div>
       <div class="bd">
         <div class="row two">
-          <div><label>期望历史 KV 命中时间间隔 <span class="q">历史前缀需保留多久</span></label>
+          <div><label>历史 KV 命中时间间隔</label>
             <div class="unit-row"><input type="number" id="hitInterval" value="2" min="0" max="100000" step="0.1">
               <select id="hitIntervalUnit"><option value="minute">分钟</option><option value="hour" selected>小时</option><option value="day">天</option></select></div>
           </div>
@@ -525,7 +525,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.04 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
+    kvcalc-storage v1.05 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -682,6 +682,14 @@ function bytes(v){
   if(a >= 1e3)  return (v / 1e3).toFixed(1) + " KB";
   return v.toFixed(0) + " B";
 }
+/* 容量（输入单位为 TB）：≥1000 TB → PB，≥1 TB → TB，否则 GB；不产生 k/M 前缀与单位混用 */
+function capTB(v){
+  if(v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if(a >= 1000) return (v / 1000).toLocaleString("zh", {maximumFractionDigits: 2}) + " PB";
+  if(a >= 1) return Number(v).toLocaleString("zh", {maximumFractionDigits: 2}) + " TB";
+  return Number(v * 1000).toLocaleString("zh", {maximumFractionDigits: 1}) + " GB";
+}
 function fmtBw(v, d = 1){
   if(v == null || !isFinite(v)) return "–";
   const a = Math.abs(v);
@@ -785,7 +793,7 @@ function computeStorage(cfg){
   if(!(cfg.outLen >= 1)) errors.push("输出长度需≥1");
   if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
   if(!(cfg.reqRate >= 0)) errors.push("请求完成速率需≥0");
-  if(!(cfg.hitInterval >= 0)) errors.push("期望历史 KV 命中时间间隔需≥0");
+  if(!(cfg.hitInterval >= 0)) errors.push("历史 KV 命中时间间隔需≥0");
   if(!(cfg.totalBwReq >= 0)) errors.push("总带宽需求需≥0");
   const intervalFactor = ({minute:1/60, hour:1, day:24})[cfg.hitIntervalUnit];
   const rateFactor = cfg.reqUnit === "minute" ? 60 : (cfg.reqUnit === "hour" ? 1 : null);
@@ -924,7 +932,7 @@ function renderResults(r){
       <div class="st-rec-big"><span class="n">${fmt(r.g25.devices, 0)}</span><span class="u">台</span></div>
       <div class="st-rec-facts">
         <div class="st-fact"><div class="k">G2.5 总容量需求（${fmt(pct, 1)}%）</div><div class="v">${bytes(r.g25.capBytes)}</div></div>
-        <div class="st-fact"><div class="k">单台 CXL 设备容量</div><div class="v">${fmt(r.g25.capTB, 1)} TB</div></div>
+        <div class="st-fact"><div class="k">单台 CXL 设备容量</div><div class="v">${capTB(r.g25.capTB)}</div></div>
         <div class="st-fact"><div class="k">G2.5 带宽需求</div><div class="v">${fmtBw(r.g25.bwNeed, 2)}</div></div>
         <div class="st-fact"><div class="k">单台 CXL 设备带宽</div><div class="v">${fmtBw(r.g25.bwGBs, 1)}</div></div>
         <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g25.capDevices, 0)} 台</div></div>
@@ -946,7 +954,7 @@ function renderResults(r){
         <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g35.capDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">带宽约束</div><div class="v">${fmt(r.g35.bwDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">写入寿命约束</div><div class="v">${fmt(r.g35.lifeDevices, 0)} 台</div></div>
-        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${fmt(r.g35.capTB, 0)} TB · ${fmtBw(r.g35.effBwGBs, 1)} 有效</div></div>
+        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${capTB(r.g35.capTB)} · ${fmtBw(r.g35.effBwGBs, 1)} 有效</div></div>
       </div>
       <div class="st-rec-line">实配容量 ${bytes(r.g35.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g35.actualBw, 1)}</div>
       <div class="st-rec-note">台数取容量、带宽、DWPD 写入寿命三项约束的最大值；带宽按输入 × 80% 有效折算。</div>
@@ -986,7 +994,7 @@ function renderResults(r){
       <div class="st-note" style="padding-top:12px">
         所需历史 KV 容量：<b>${bytes(r.capacity.historyBytes)}</b> = 请求速率 ${fmt(r.req.perHour, 2)} 次/小时 × 命中间隔 ${fmt(r.intervalH, 2)} h × 每请求历史 KV ${bytes(r.perReq.histBytes)}。<br>
         ${g25Enabled
-          ? `G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、带宽需求 ${fmtBw(r.g25.bwNeed, 2)}；单台 CXL 设备 ${fmt(r.g25.capTB, 1)} TB / ${fmtBw(r.g25.bwGBs, 1)}；容量约束 ${fmt(r.g25.capDevices, 0)} 台、带宽约束 ${fmt(r.g25.bwDevices, 0)} 台，推荐 <b>${fmt(r.g25.devices, 0)} 台</b>。`
+          ? `G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、带宽需求 ${fmtBw(r.g25.bwNeed, 2)}；单台 CXL 设备 ${capTB(r.g25.capTB)} / ${fmtBw(r.g25.bwGBs, 1)}；容量约束 ${fmt(r.g25.capDevices, 0)} 台、带宽约束 ${fmt(r.g25.bwDevices, 0)} 台，推荐 <b>${fmt(r.g25.devices, 0)} 台</b>。`
           : `未包含 G2.5 CXL 设备：G2.5 容量占比按 0% 计，全部容量与带宽需求由 G3.5 承担（容量 ${bytes(r.capacity.historyBytes)}、带宽 ${fmtBw(w.bwUsed, 2)}）。`}<br>
         G3.5 占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
         流量计算带宽：读 ${fmtBw(w.read.bw, 2)} + 写 ${fmtBw(w.write.bw, 2)} = <b>${fmtBw(w.bwAuto, 2)}</b>；输入总带宽需求 ${fmtBw(w.bwInput, 2)}；采用 <b>${fmtBw(w.bwUsed, 2)}</b>。<br>
@@ -998,7 +1006,7 @@ function renderResults(r){
           <thead><tr><th>项目</th><th class="num">数值</th><th>说明</th></tr></thead>
           <tbody>
             <tr><td>G2.5 总容量需求</td><td class="num">${bytes(r.g25.capBytes)}</td><td>历史 KV 容量 ${bytes(r.capacity.historyBytes)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
-            <tr><td>单台 CXL 设备容量</td><td class="num">${fmt(r.g25.capTB, 1)} TB（${Number(r.g25.capGB).toLocaleString("en-US", {maximumFractionDigits: 0})} GB）</td><td>默认 6 TB/台，可在左侧修改</td></tr>
+            <tr><td>单台 CXL 设备容量</td><td class="num">${capTB(r.g25.capTB)}</td><td>默认 6 TB/台，可在左侧修改</td></tr>
             <tr><td>G2.5 总带宽需求</td><td class="num">${fmtBw(r.g25.bwNeed, 2)}</td><td>总带宽需求 ${fmtBw(w.bwUsed, 2)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
             <tr><td>单台 CXL 设备带宽</td><td class="num">${fmtBw(r.g25.bwGBs, 1)}</td><td>默认 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销）</td></tr>
             <tr><td>容量约束</td><td class="num">${fmt(r.g25.capDevices, 0)} 台</td><td>G2.5 总容量需求 ÷ 单台容量，向上取整</td></tr>
@@ -1012,7 +1020,7 @@ function renderResults(r){
         <table class="grid">
           <thead><tr><th>约束</th><th class="num">需求 / 口径</th><th class="num">单设备能力</th><th class="num">约束台数</th></tr></thead>
           <tbody>
-            <tr><td>容量</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${fmt(r.g35.capTB, 0)} TB</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td></tr>
+            <tr><td>容量</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${capTB(r.g35.capTB)}</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td></tr>
             <tr><td>带宽</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.effBwGBs, 1)}（有效）</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td></tr>
             <tr><td>写入寿命</td><td class="num">${bytes(r.g35.dailyWriteGB * 1e9)}/日 · 目标 ${fmt(r.g35.targetLifeYr, 1)} 年</td><td class="num">DWPD ${fmt(r.g35.dwpd, 2)} × 额定 5 年</td><td class="num">${fmt(r.g35.lifeDevices, 0)} 台</td></tr>
             <tr class="hi"><td><b>推荐台数</b></td><td>取容量 / 带宽 / 寿命三项最大值</td><td>实配 ${bytes(r.g35.actualCapGB * 1e9)} · ${fmtBw(r.g35.actualBw, 1)}</td><td class="num"><b>${fmt(r.g35.devices, 0)} 台</b></td></tr>
@@ -1075,7 +1083,7 @@ function renderResults(r){
       <div class="st-note" style="padding-top:14px">
         <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定；权重量化精度不参与本页计算。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
         <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。请求完成速率按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
-        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与 G3.5；未包含 G2.5 CXL 设备时 G2.5 占比按 0% 计、全部由 G3.5 承担。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
+        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与 G3.5；未包含 G2.5 CXL 设备时 G2.5 占比按 0% 计、全部由 G3.5 承担。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
         <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；流量合计 = 读 + 写。采用总带宽 = max(流量合计, 用户输入总带宽)，再按 G2.5 热数据容量占比分摊到 G2.5 与 G3.5。<br>
         <b>设备：</b>G2.5 CXL 设备独立于计算节点，不依赖计算节点台数：G2.5 台数 = max(⌈G2.5 容量需求/单台 CXL 容量⌉, ⌈G2.5 带宽需求/单台 CXL 带宽⌉)；未包含 G2.5 时该项为 0。G3.5 台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。G3.5 写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。<br>
         <b>默认值：</b>G2.5 CXL 单台容量 6 TB；单台带宽按 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销；可手动修改）。

@@ -48,6 +48,22 @@ test('storage-only 默认：KV 容量/读写带宽与 G2.5 CXL 默认配置', ()
   assert.ok(r.g35.projectedLifeYr >= 5);
 });
 
+test('容量单位显示：GB/TB/PB 自动切换，不出现 k GB 等前缀混用', () => {
+  assert.equal(api.capTB(6), '6 TB');
+  assert.equal(api.capTB(21.01), '21.01 TB');
+  assert.equal(api.capTB(0.5), '500 GB');
+  assert.equal(api.capTB(1000), '1 PB');
+  assert.equal(api.capTB(21010), '21.01 PB');
+  // 大容量设备同样按 PB 显示
+  const big = h.compute({ g25CapTB: 21010, g4CapTB: 1500 });
+  assert.ok(!big.error, big.error);
+  api.renderResults(big);
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(html.includes('21.01 PB'));
+  assert.ok(html.includes('1.5 PB'));
+  assert.ok(!/\d+(?:\.\d+)?k (?:GB|TB|PB)/.test(html), '不得出现 k GB / k TB / k PB 这类显示');
+});
+
 test('请求速率单位：每分钟×1 等于每小时×60；命中间隔单位换算一致', () => {
   const hour = h.compute({ reqRate: 60, reqUnit: 'hour' });
   const minute = h.compute({ reqRate: 1, reqUnit: 'minute' });
@@ -193,6 +209,7 @@ test('输入校验：G2.5 CXL 单台参数与 G3.5 设备参数', () => {
   assert.match(h.compute({ g25SharePct: 150 }).error, /G2.5 热数据容量占比/);
   assert.match(h.compute({ g25SharePct: 50, g25CapTB: 0 }).error, /G2.5 单台 CXL 设备容量/);
   assert.match(h.compute({ g25SharePct: 50, g25Bw: 0 }).error, /G2.5 单台 CXL 设备带宽/);
+  assert.match(h.compute({ hitInterval: -1 }).error, /历史 KV 命中时间间隔/);
   assert.match(h.compute({ histLen: -1 }).error, /历史前缀长度/);
   assert.match(h.compute({ freshSessionPct: 101 }).error, /新会话比例/);
   // share=0 时不要求 G2.5 CXL 单台参数；share=100 时不要求 G3.5 参数
@@ -246,6 +263,9 @@ test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参�
   assert.ok(html.includes('id="g25CapTB" value="6"'), '默认单台 CXL 容量 6 TB');
   assert.ok(html.includes('id="g25Bw" value="1536"'), '默认单台 CXL 带宽 1,536 GB/s');
   assert.ok(html.includes('包含 G2.5 CXL 设备'));
+  assert.ok(html.includes('<label>历史 KV 命中时间间隔</label>'), '标签已缩短');
+  assert.ok(!html.includes('历史前缀需保留多久'));
+  assert.ok(!html.includes('期望历史 KV 命中时间间隔'));
   assert.ok(!html.includes('<button'), '页面不应再有“推荐配比”按钮');
   assert.ok(html.includes('右侧结果随左侧输入自动更新'));
   assert.ok(html.includes('addEventListener("input", recalc)'), '数字输入应绑定动态重算');

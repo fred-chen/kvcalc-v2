@@ -859,13 +859,13 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
 
 
-## 新增 storage-only KV 存储配比计算器（v1.04，主页面 v2.01.53）
+## 新增 storage-only KV 存储配比计算器（v1.05，主页面 v2.01.53）
 
 - 新页面：`storage.html`（发布副本 `kvcalc-storage.html`），独立于计算容量主页面；主页面页头加入“存储配比 ↗”入口。它**只计算 KV 存储容量与读写带宽，不包含 GPU、GPU 互联、RDMA 网络、TP/PP/PD、TTFT/decode SLA**；原由计算模型推导的请求完成速率改为用户输入。
 - 输入：
   - 模型：模型选择、权重量化精度（仅参考，不影响 KV）、KV 量化精度；单 token KV 由 `kvProfile` 给出（KV + indexer）。
   - 负载：负载场景、历史前缀 tok、每请求新增前缀 tok、输出长度 tok、历史前缀占比（只读）、新会话比例 %；新增请求完成速率（平均，单位可选每分钟/每小时，默认每小时）。
-  - KV 存储：期望历史 KV 命中时间间隔（单位可选分钟/小时/天，默认小时）、总带宽需求 GB/s（读+写合计；0=按流量自动，采用 `max(输入, 流量计算)`）；“包含 G2.5 CXL 设备”开关（默认包含）、G2.5 热数据容量占比 %（默认 20%，G3.5 承担剩余比例）、单台 CXL 设备容量 TB（默认 6）、单台 CXL 设备带宽 GB/s（默认 1,536）；G3.5 单设备容量 TB / 单设备带宽 GB/s（有效 80%）/ DWPD / 目标写入寿命年。已移除 HBM（G1）前缀缓存、G2 主机内存层、计算节点台数、忙时/闲时时段输入、设备台数手填和节点存储链路输入。
+  - KV 存储：历史 KV 命中时间间隔（单位可选分钟/小时/天，默认小时）、总带宽需求 GB/s（读+写合计；0=按流量自动，采用 `max(输入, 流量计算)`）；“包含 G2.5 CXL 设备”开关（默认包含）、G2.5 热数据容量占比 %（默认 20%，G3.5 承担剩余比例）、单台 CXL 设备容量 TB（默认 6）、单台 CXL 设备带宽 GB/s（默认 1,536）；G3.5 单设备容量 TB / 单设备带宽 GB/s（有效 80%）/ DWPD / 目标写入寿命年。已移除 HBM（G1）前缀缓存、G2 主机内存层、计算节点台数、忙时/闲时时段输入、设备台数手填和节点存储链路输入。
   - 输入变化后右侧结果自动实时重算并刷新（无需按钮；保留输出区滚动位置）；输出栏标题仍为“推荐配比”。
 - 计算口径（页面“口径与假设”同文）：
   - 新会话比例 p：有效历史 tokens = histLen×(1−p)；新增前缀 tokens = newLen + histLen×p；新增 KV =（新增前缀 + 输出长度）× 单 token KV；历史 KV = 有效历史 × 单 token KV。
@@ -877,6 +877,7 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
 - 输出：单 token KV、每请求历史/新增 KV、每小时/每日/每周历史/新增 KV、读写量、读/写带宽、所需历史 KV 容量、G2.5 CXL 设备推荐台数、G3.5 推荐台数、容量/带宽/寿命约束分解、预计写入寿命和口径说明。
 - 视觉（v1.02 起）：storage-only 输出区使用独立于主计算器 v2 的视觉系统——顶部汇总为深墨绿“STORAGE ONLY”仪表盘（五格数据以细线分隔，不用白底小卡）；推荐配比为 G2.5 青绿 / G3.5 琥珀双色卡片（顶部色条 + 徽标 + 事实格 + 主值）；明细与口径使用浅青账本面板（`01 · SIZING`、`02 · KV LEDGER`、`03 · BANDWIDTH`、`04 · NOTES` 编号章），表格改为虚线分隔 + 隔行浅底 + 关键行高亮；页面主色由蓝色改为青绿。窄屏下页头自动换行，输入标签允许换行不再截断。v1.03 增加“包含 G2.5 CXL 设备”开关状态，关闭时 G3.5 推荐卡占满整行。
 - 交互（v1.04）：移除底部“推荐配比”按钮和“参数已修改需重新点击”提示；任何输入变化（模型、精度、场景、文本/数字输入、下拉、G2.5 开关）都会即时重新计算并更新右侧输出，且保留输出区滚动位置。
-- 测试：`node --test tests/storage.test.js`（13 项：默认数值、单位换算、新会话、命中间隔、容量/带宽分摊、CXL 容量/带宽约束与 G3.5 寿命约束、包含/不包含 G2.5 开关、输入校验、输出渲染、动态更新、输入项清理/无按钮、与主页面 `kvProfile` 一致性）。
+- 显示（v1.05）：输入标签缩短为“历史 KV 命中时间间隔”；单台设备容量等容量显示按 GB/TB/PB 自动切换（<1 TB 用 GB，≥1 TB 用 TB，≥1000 TB 用 PB），不再出现 `k GB` 等前缀与单位混用。
+- 测试：`node --test tests/storage.test.js`（14 项：默认数值、容量单位、单位换算、新会话、命中间隔、容量/带宽分摊、CXL 容量/带宽约束与 G3.5 寿命约束、包含/不包含 G2.5 开关、输入校验、输出渲染、动态更新、输入项清理/无按钮/标签、与主页面 `kvProfile` 一致性）。
 - 部署：`kvcalc-storage.html` 发布到 GitHub Pages 根、NAS `/usr/share/nginx/html/`、chenp/big.chenp `/var/www/kvcalc-v2/`、www `/var/www/html/`；主页面新增入口并重新发布。
 - URL：<https://fred-chen.github.io/kvcalc-v2/kvcalc-storage.html> · <http://nas.chenp.net/kvcalc-storage.html> · <https://chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://big.chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://www.chenp.net/kvcalc-storage.html>
