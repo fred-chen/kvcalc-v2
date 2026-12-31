@@ -246,6 +246,10 @@ test('输出渲染：包含全部容量/读写量表、CXL 推荐与开关状态
   assert.ok(html.indexOf('每小时新增 KV 容量') < html.indexOf('存储相关指标'));
   assert.ok(html.indexOf('存储相关指标') < html.indexOf('SSD预测寿命'));
   assert.ok(!/undefined|NaN/.test(html), '输出不得出现 undefined/NaN');
+  const g35Start = html.indexOf('<article class="st-rec persist">');
+  const g35Card = html.slice(g35Start, html.indexOf('</article>', g35Start));
+  const g35Facts = [...g35Card.matchAll(/<div class="k">([^<]+)<\/div>/g)].map(m => m[1]);
+  assert.deepEqual(g35Facts, ['容量需求', '带宽需求', '单设备配置', '容量约束', '带宽约束', '写入寿命约束'], '持久化卡事实顺序应为：需求、单设备配置、约束');
   assert.ok(html.includes('推荐 G2.5 CXL 设备台数'));
   assert.ok(html.includes('6 TB'));
   assert.ok(html.includes('1,536 GB/s'));

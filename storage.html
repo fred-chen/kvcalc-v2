@@ -447,7 +447,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.11 · 2026-12</span>
+    <span class="badge" id="ver">v1.12 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -527,7 +527,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.11 · KV 存储配比计算器（G2.5 CXL 设备 + 持久化KV存储）。
+    kvcalc-storage v1.12 · KV 存储配比计算器（G2.5 CXL 设备 + 持久化KV存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -968,10 +968,10 @@ function renderResults(r){
       <div class="st-rec-facts">
         <div class="st-fact"><div class="k">容量需求</div><div class="v">${bytes(r.g35.capBytes)}</div></div>
         <div class="st-fact"><div class="k">带宽需求</div><div class="v">${fmtBw(r.g35.bwNeed, 2)}</div></div>
+        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${capTB(r.g35.capTB)} · ${fmtBw(r.g35.bwGBs, 1)}</div></div>
         <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g35.capDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">带宽约束</div><div class="v">${fmt(r.g35.bwDevices, 0)} 台</div></div>
         <div class="st-fact"><div class="k">写入寿命约束</div><div class="v">${fmt(r.g35.lifeDevices, 0)} 台</div></div>
-        <div class="st-fact"><div class="k">单设备配置</div><div class="v">${capTB(r.g35.capTB)} · ${fmtBw(r.g35.bwGBs, 1)}</div></div>
       </div>
       <div class="st-rec-line">实配容量 ${bytes(r.g35.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g35.actualBw, 1)}</div>
       <div class="st-rec-note">台数取容量、带宽、DWPD 写入寿命三项约束的最大值；单设备带宽直接使用输入值。</div>
