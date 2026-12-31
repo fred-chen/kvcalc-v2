@@ -277,11 +277,14 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
     assert.ok(new RegExp(`id="${id}"[^>]*\\brequired\\b`).test(html), `${id} 应标记必填`);
     assert.ok(new RegExp(`id="${id}"[^>]*aria-required="true"`).test(html), `${id} 应设置 aria-required`);
   }
+  assert.ok(html.includes('<label>新会话比例<span class="req" title="必填">*</span> <span class="q">%</span></label>'), '新会话比例标为必填');
+  assert.ok(new RegExp('id="freshSessionPct"[^>]*\\brequired\\b').test(html), '新会话比例应标记 required');
+  assert.ok(new RegExp('id="freshSessionPct"[^>]*aria-required="true"').test(html), '新会话比例应设置 aria-required');
   assert.ok(html.includes('<label>完成请求条数<span class="req" title="必填">*</span></label>'));
   assert.ok(html.includes('<label>期望保留时长<span class="req" title="必填">*</span></label>'));
   assert.ok(!html.includes('请求完成速率'));
   assert.ok(html.includes('.unit-row select{width:88px'), '单位下拉框宽度已收窄');
-  assert.ok((html.match(/class="req"/g) || []).length >= 6, '必填项与提示说明需红色星号');
+  assert.ok((html.match(/class="req"/g) || []).length >= 7, '必填项与提示说明需红色星号');
   assert.ok(html.includes('.req{color:var(--warn)'), '必填星号需为红色');
   assert.ok(html.includes('id="scenarioHint" class="scenario-hint" hidden'));
   assert.ok(html.includes('场景参数为业界数据搜集，仅供参考。'));
@@ -291,13 +294,14 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.ok(html.includes('$("scenarioHint").hidden = key === "custom"'), '仅预设场景显示提示');
   assert.ok(!html.includes('其余场景为初始估计'), '红字提示中不再包含“其余场景为初始估计”');
   const hReq = loadStorageCalculator();
-  const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '', reqRate: '', hitInterval: '' });
+  const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '', reqRate: '', hitInterval: '', freshSessionPct: '' });
   assert.ok(blank.error, '必填项为空时应报错');
   assert.match(blank.error, /请填写历史前缀长度/);
   assert.match(blank.error, /请填写每请求新增前缀/);
   assert.match(blank.error, /请填写输出长度/);
   assert.match(blank.error, /请填写完成请求条数/);
   assert.match(blank.error, /请填写期望保留时长/);
+  assert.match(blank.error, /请填写新会话比例/);
   const oneMissing = hReq.compute({ outLen: '' });
   assert.match(oneMissing.error, /请填写输出长度/);
   assert.ok(!oneMissing.error.includes('请填写历史前缀长度'));

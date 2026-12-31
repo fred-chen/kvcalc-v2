@@ -447,7 +447,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.08 · 2026-12</span>
+    <span class="badge" id="ver">v1.09 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -487,9 +487,9 @@
             <div class="unit-row"><input type="number" id="reqRate" value="" min="0" max="100000000" step="0.1" placeholder="必填" required aria-required="true" autocomplete="off">
               <select id="reqUnit"><option value="hour" selected>每小时</option><option value="minute">每分钟</option></select></div>
           </div>
-          <div><label>新会话比例 <span class="q">%</span></label><input type="number" id="freshSessionPct" value="5" min="0" max="100" step="0.1" autocomplete="off"></div>
+          <div><label>新会话比例<span class="req" title="必填">*</span> <span class="q">%</span></label><input type="number" id="freshSessionPct" value="5" min="0" max="100" step="0.1" placeholder="必填" required aria-required="true" autocomplete="off"></div>
         </div>
-        <div class="hint">完成请求条数按全天平均计，默认每小时；新会话无历史可复用，全部按新增 KV 计。选择预设场景会自动填入带 <span class="req">*</span> 的长度项；选择“自定义”时需手动填写。有效历史占比 = 历史前缀占比 × (1 − 新会话比例)。</div>
+        <div class="hint">完成请求条数按全天平均计，默认每小时；新会话无历史可复用，全部按新增 KV 计。选择预设场景会自动填入带 <span class="req">*</span> 的长度项；其余带 <span class="req">*</span> 的项需手动填写。有效历史占比 = 历史前缀占比 × (1 − 新会话比例)。</div>
       </div>
     </section>
 
@@ -531,7 +531,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.08 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
+    kvcalc-storage v1.09 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -777,7 +777,7 @@ function readCfg(){
     histLen: reqNum("histLen"),
     newLen: reqNum("newLen"),
     outLen: reqNum("outLen"),
-    freshSessionPct: stNum(stVal("freshSessionPct", 5), 5),
+    freshSessionPct: reqNum("freshSessionPct"),
     reqRate: reqNum("reqRate"),
     reqUnit: stVal("reqUnit", "hour"),
     hitInterval: reqNum("hitInterval"),
@@ -808,7 +808,8 @@ function computeStorage(cfg){
   else if(!(cfg.newLen >= 1)) errors.push("每请求新增前缀需≥1");
   if(!Number.isFinite(cfg.outLen)) errors.push("请填写输出长度");
   else if(!(cfg.outLen >= 1)) errors.push("输出长度需≥1");
-  if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
+  if(!Number.isFinite(cfg.freshSessionPct)) errors.push("请填写新会话比例");
+  else if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
   if(!Number.isFinite(cfg.reqRate)) errors.push("请填写完成请求条数");
   else if(!(cfg.reqRate >= 0)) errors.push("完成请求条数需≥0");
   if(!Number.isFinite(cfg.hitInterval)) errors.push("请填写期望保留时长");
