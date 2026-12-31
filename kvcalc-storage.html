@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kvcalc-storage · KV 存储配比计算器</title>
+<style>
+
+
+  :root{
+    --bg:#f6f8fb; --panel:#fff; --ink:#1b2430; --dim:#5b6675;
+    --line:#e2e8f0; --line2:#cfd8e3;
+    --brand:#2f6fdb; --brand-soft:#eaf1fd;
+    --gpu:#2f6fdb; --model:#7a4fd0; --load:#0f9d76;
+    --warn:#d92d20; --warn-bg:#fef3f2; --warn-line:#fda29b;
+    --ok:#067647; --ok-bg:#ecfdf3;
+    --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",
+         "Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  }
+  /* 左右两栏各自独立滚动：html/body 定高，两栏内部滚动 */
+  html,body{height:100%}
+  body{overflow:hidden}
+  .app{display:grid;grid-template-columns:420px minmax(0,1fr);
+       grid-template-rows:auto minmax(0,1fr);gap:18px;box-sizing:border-box;
+       height:100%;overflow:hidden;padding:18px;
+       max-width:1680px;margin:0 auto;align-items:stretch}
+  .app>.panel,.app>.results{
+       min-height:0;height:100%;overflow-y:auto;overflow-x:hidden;
+       scrollbar-width:thin;scrollbar-gutter:stable;padding-right:4px}
+  /* 关键：flex 子项默认 flex-shrink:1，会被压缩成重叠；禁止收缩后才能正常溢出滚动 */
+  .app>.panel>*, .app>.results>*{flex:0 0 auto}
+  .app>.panel::-webkit-scrollbar,.app>.results::-webkit-scrollbar{width:8px}
+  .app>.panel::-webkit-scrollbar-thumb,.app>.results::-webkit-scrollbar-thumb{
+       background:#c7d0dd;border-radius:4px}
+  @media (max-width:1080px){
+    body{overflow:auto}
+    .app{grid-template-columns:1fr;height:auto;overflow:visible;grid-template-rows:auto}
+    .app>.panel,.app>.results{overflow:visible;height:auto}
+  }
+
+  header.top{grid-column:1/-1;display:flex;align-items:baseline;gap:14px;
+    padding:2px 4px 10px;border-bottom:2px solid var(--brand)}
+  header.top h1{margin:0;font-size:22px;letter-spacing:.5px}
+  header.top .sub{color:var(--dim);font-size:13px}
+  header.top .badge{margin-left:auto;font-size:12px;color:var(--dim);
+    font-family:var(--mono)}
+
+  /* ---------- 左侧输入 ---------- */
+  .panel{display:flex;flex-direction:column;gap:14px;position:static}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+        box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  .card>.hd{display:flex;align-items:center;gap:9px;padding:11px 14px;
+    border-bottom:1px solid var(--line);border-radius:10px 10px 0 0}
+  .card>.hd .no{width:22px;height:22px;border-radius:6px;display:grid;
+    place-items:center;font-size:12px;font-weight:700;color:#fff}
+  .card>.hd h2{margin:0;font-size:14px;font-weight:650}
+  .card>.hd .tag{margin-left:auto;font-size:11px;color:var(--dim);
+    font-family:var(--mono)}
+  .card>.bd{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+  .b-gpu>.hd .no{background:var(--gpu)}   .b-gpu>.hd h2{color:var(--gpu)}
+  .b-model>.hd .no{background:var(--model)} .b-model>.hd h2{color:var(--model)}
+  .b-load>.hd .no{background:var(--load)} .b-load>.hd h2{color:var(--load)}
+  .b-kv>.hd .no{background:#7b5cd6}       .b-kv>.hd h2{color:#7b5cd6}
+  .b-kv.off .bd{opacity:.42;filter:grayscale(1);pointer-events:none;user-select:none}
+  .b-kv.off>.hd .no{background:#c5d0de}   .b-kv.off>.hd h2{color:var(--dim)}
+
+  .row{display:grid;grid-template-columns:1fr;gap:4px}
+  .row.two{grid-template-columns:1fr 1fr;gap:10px}
+  .row.three{grid-template-columns:1fr 1fr 1fr;gap:8px}
+  /* KV输入区统一字段行：左标签固定列，右控件拉伸；不把设备参数与节点参数配对 */
+  .kv-settings{display:flex;flex-direction:column;gap:9px}
+  .kv-group{display:flex;flex-direction:column;gap:7px}
+  .kv-group + .kv-group{border-top:1px solid var(--line);padding-top:9px}
+  .kv-subhead{font-size:11px;font-weight:700;color:#7b5cd6;letter-spacing:.2px}
+  .kv-field-row{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:10px;align-items:center}
+  .kv-field-row>label{white-space:normal;line-height:1.35}
+  .kv-field-row input{min-width:0}
+  .kv-field-row .g4n-ctl{display:flex;gap:6px;align-items:center}
+  .g4n-ctl input{flex:1;min-width:0}
+  .g4n-ctl .btn-mini{white-space:nowrap;flex-shrink:0}
+  #g4NRecNote{display:none;font-size:11px;line-height:1.45;margin-top:4px;color:#b42318}
+  .row.three label,.row.two label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  label{font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.2px}
+  label .q{color:#98a2b3;font-weight:500}
+  input[type=number],input[type=text],select{
+    width:100%;padding:7px 9px;border:1px solid var(--line2);border-radius:7px;
+    background:#fff;color:var(--ink);font:13px var(--mono);outline:none}
+  select{font-family:inherit}
+  input:focus,select:focus{border-color:var(--brand);
+    box-shadow:0 0 0 3px var(--brand-soft)}
+  .hint{font-size:11.5px;color:#8b95a5;line-height:1.45}
+  .help-btn{margin-left:0;width:21px;height:21px;border-radius:50%;border:1px solid var(--line2);
+    background:#fff;color:var(--dim);font-size:12px;font-weight:750;cursor:pointer;padding:0;
+    line-height:1;flex:0 0 auto}
+  .help-btn:hover{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+  .help-body{margin-top:8px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
+    background:#f8fafc;font-size:11.5px;color:#5b6678;line-height:1.55}
+  .help-body[hidden]{display:none}
+  details.adv{margin-top:2px;border:1px solid var(--line);border-radius:8px;background:#fbfcfe}
+  details.adv>summary{cursor:pointer;list-style:none;padding:8px 10px;font-size:12.5px;font-weight:700;color:var(--dim);display:flex;align-items:center;gap:8px}
+  details.adv>summary::-webkit-details-marker{display:none}
+  details.adv>summary::after{content:"▾";margin-left:auto;font-size:11px}
+  details.adv[open]>summary::after{content:"▴"}
+  details.adv .adv-body{padding:2px 10px 10px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line)}
+  .adv-row{display:flex;align-items:center;gap:8px}
+  .adv-row label{flex:1;font-size:12px;font-weight:600;color:var(--ink)}
+  .adv-row input,.adv-row select{width:120px;max-width:42%;}
+  /* 指标卡片统一规范：白底/细边框/相同圆角内边距；标题、数值、说明同层级字号 */
+  .kv-kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;
+    padding:12px 16px 16px;margin:0}
+  .kv-kpi,.kpi{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 12px;
+    display:flex;flex-direction:column;gap:2px;min-width:0}
+  .kv-kpi .cap,.kpi .k{font-size:11.5px;font-weight:600;color:var(--dim);line-height:1.35}
+  .kv-kpi .num,.kpi .v{font-family:var(--mono);font-size:20px;font-weight:700;line-height:1.15;
+    letter-spacing:-.5px;color:var(--ink);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kv-kpi .num .u,.kpi .u{font-size:11.5px;font-weight:500;margin-left:3px;color:var(--dim)}
+  .kv-kpi .sub,.kpi .s{font-size:11px;color:#98a2b3;line-height:1.45;margin-top:2px}
+  .sw{display:inline-flex;align-items:center;gap:7px;cursor:pointer;margin-left:auto}
+  .sw input{position:absolute;opacity:0;width:0;height:0}
+  .sw-track{width:38px;height:21px;border-radius:11px;background:#c5d0de;position:relative;
+       transition:background .16s ease;flex:0 0 auto}
+  .sw-track::after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;
+       border-radius:50%;background:#fff;transition:transform .16s ease;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+  .sw input:checked + .sw-track{background:#2f9e6e}
+  .sw input:checked + .sw-track::after{transform:translateX(17px)}
+  .sw-txt{font-size:12px;font-weight:700;color:var(--dim);min-width:2em}
+  .sw input:checked ~ .sw-txt{color:#2f9e6e}
+  .chk{display:flex;align-items:center;gap:8px;padding:8px 10px;
+    border:1px solid var(--line2);border-radius:8px;background:#fbfcfe;cursor:pointer}
+  .chk input{width:16px;height:16px;accent-color:var(--model);cursor:pointer}
+  .chk span{font-size:12.5px;font-weight:600}
+
+  .g4-progress{margin-top:7px;font-size:11.5px;color:var(--dim);line-height:1.4}
+  .g4-progress[hidden]{display:none}
+  .g4-progress-top{display:flex;justify-content:space-between;gap:8px;margin-bottom:4px}
+  .g4-progress-top span:last-child{font-family:var(--mono);color:var(--brand);font-weight:600}
+  .g4-progress-track{height:6px;border-radius:999px;background:#e4ecf5;overflow:hidden}
+  .g4-progress-fill{height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#5f8ff5,#2f9e6e);transition:width .18s ease}
+  .gpuSpec{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;
+    background:#f8fafc;border:1px solid var(--line);border-radius:8px;
+    padding:8px 10px;font-size:11.5px;font-family:var(--mono)}
+  .gpuSpec div{display:flex;justify-content:space-between;gap:6px;align-items:center}
+  .gpuSpec b{font-weight:600;color:var(--ink)}
+  .gpuSpec span{color:var(--dim)}
+  .gpuSpec input{width:92px;min-width:0;padding:4px 6px;font-size:12px;text-align:right}
+  .gpuSpec .gpu-edit-note{grid-column:1/-1;font-family:inherit;font-size:11px;color:var(--dim);line-height:1.45;display:block}
+
+  /* ---------- 右侧结果 ---------- */
+  .results{display:flex;flex-direction:column;gap:14px;min-width:0}
+  .hero{background:linear-gradient(180deg,#fff,#fbfcff);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .hero .t{padding:13px 16px;border-bottom:1px solid var(--line);
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .hero .t h3{margin:0;font-size:15px}
+  .pill{font-size:11.5px;padding:3px 9px;border-radius:999px;
+    border:1px solid var(--line2);background:#fff;font-family:var(--mono)}
+  .pill.on{border-color:var(--brand);background:var(--brand-soft);
+    color:var(--brand);font-weight:600}
+  .obj-opt{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--ink);cursor:pointer;white-space:nowrap}
+  .obj-opt input{width:15px;height:15px;accent-color:var(--brand);cursor:pointer}
+  .pill.red{border-color:var(--warn-line);background:var(--warn-bg);
+    color:var(--warn);font-weight:700}
+  .alerts{padding:0 16px}
+  .alert{margin:12px 0;border:1px solid var(--warn-line);border-radius:9px;
+    background:var(--warn-bg);padding:11px 13px}
+  .alert .h{color:var(--warn);font-weight:750;font-size:13.5px;
+    display:flex;align-items:center;gap:7px;margin-bottom:5px}
+  .alert .h .x{width:18px;height:18px;border-radius:50%;background:var(--warn);
+    color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}
+  .alert table{border-collapse:collapse;font-size:12.5px;font-family:var(--mono)}
+  .alert td{padding:2px 10px 2px 0}
+  .alert td.k{color:#7a271a}
+  .alert td.v{color:var(--warn);font-weight:700}
+  .alert td.t{color:#b42318}
+  .alert.warn{border-color:#fedf89;background:#fffaeb}
+  .alert.warn .h{color:#b54708}
+  .alert.warn .h .x{background:#dc6803}
+  .alert.mild{border:1px solid #e4e7ec;background:#f9fafb;padding:6px 10px;margin:8px 0;border-radius:8px}
+  .alert.mild .h{color:#667085;font-size:11.5px;font-weight:600;margin-bottom:0}
+  .alert.mild .h .x{display:none}
+  .alert.mild .mild-body{margin-top:2px;font-size:11px;color:#667085;font-weight:400;line-height:1.5}
+
+  .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 16px}
+  @media (max-width:1250px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
+  @media (max-width:900px){ .kpis,.kv-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
+  input:disabled,select:disabled{background:#f2f4f7 !important;color:#98a2b3 !important;
+    border-color:#e4e9f0 !important;cursor:not-allowed;opacity:.72}
+  .chk:has(input:disabled){opacity:.55;cursor:not-allowed}
+  .allD-ceil{display:flex;align-items:center;gap:14px;margin:14px 16px 8px;padding:14px 16px;
+    border:1px solid var(--brand);border-radius:10px;background:var(--brand-soft)}
+  .allD-ceil .num{font-family:var(--mono);font-size:32px;font-weight:800;line-height:1;color:var(--brand)}
+  .allD-ceil .num .u{font-size:13px;font-weight:600;margin-left:4px;color:var(--dim)}
+  .allD-ceil .cap{font-size:12.5px;font-weight:700;color:var(--ink)}
+  .allD-ceil .sub{font-size:11px;color:var(--dim);margin-top:2px}
+
+  /* 推荐配置：P/D 大卡片（节点数 + 形态 + 供给/吞吐） */
+  .rec-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;
+    padding:14px 16px 4px}
+  .rec-cards.one{grid-template-columns:1fr}
+  .rec-card{background:#fff;border:1px solid #e5edf7;border-left:4px solid var(--brand);
+    border-radius:14px;padding:13px 18px 14px 20px;
+    box-shadow:0 6px 18px rgba(36,59,100,.05);min-width:0}
+  .rec-card.p{border-left-color:#3b82f6}
+  .rec-card.d{border-left-color:#10b981}
+  .rec-card.solo{border-left-color:#2563eb}
+  .rec-h{font-size:12px;font-weight:700;color:#64748b;letter-spacing:.2px;
+    display:flex;align-items:center;gap:7px}
+  .rec-h::before{content:"";width:6px;height:6px;border-radius:50%;
+    background:currentColor;opacity:.55}
+  .rec-big{font-family:var(--mono);font-size:36px;font-weight:800;line-height:1.05;
+    color:#0f172a;letter-spacing:-1.2px;margin-top:6px}
+  .rec-unit{font-family:inherit;font-size:14px;font-weight:600;color:#64748b;
+    margin-left:8px;letter-spacing:0}
+  .rec-cfg{font-family:var(--mono);font-size:13px;font-weight:700;color:#243041;
+    margin-top:3px;overflow-wrap:anywhere}
+  .rec-line{font-family:var(--mono);font-size:13px;font-weight:650;color:#1e293b;
+    margin-top:12px;line-height:1.5;overflow-wrap:anywhere}
+  .rec-sub{font-family:var(--mono);font-size:12px;color:#8a97aa;margin-top:5px;
+    line-height:1.5;overflow-wrap:anywhere}
+  /* 一体化只有一张卡：左列节点数/形态，右列延迟/吞吐，避免横向空荡 */
+  .rec-cards.one .rec-card{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);
+    grid-template-areas:"h h" "big line" "cfg sub";column-gap:28px;align-items:start}
+  .rec-cards.one .rec-h{grid-area:h}
+  .rec-cards.one .rec-big{grid-area:big}
+  .rec-cards.one .rec-cfg{grid-area:cfg}
+  .rec-cards.one .rec-line{grid-area:line;margin-top:6px}
+  .rec-cards.one .rec-sub{grid-area:sub;margin-top:4px}
+  @media (max-width:1100px){ .rec-cards{grid-template-columns:1fr} }
+
+  .tbl{padding:0 16px 16px}
+  table.grid{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+  table.grid th,table.grid td{border-bottom:1px solid var(--line);
+    padding:7px 9px;text-align:left;vertical-align:top}
+  table.grid th{background:#f8fafc;font-size:11.5px;color:var(--dim);
+    font-weight:650;letter-spacing:.2px}
+  table.grid td{overflow-wrap:anywhere}
+  table.grid td.num{font-family:var(--mono);text-align:right;white-space:normal;word-break:break-word}
+  table.grid th.num{text-align:right;white-space:normal;word-break:break-word}
+  .hero table.grid{margin-left:16px;margin-right:16px;width:calc(100% - 32px)}
+  .fold table.grid{margin-left:16px;margin-right:16px;width:calc(100% - 32px)}
+  .fold .sect{padding-left:16px;padding-right:16px}
+  table.grid tr:last-child td{border-bottom:none}
+  table.grid td .warn{color:var(--warn);font-weight:700}
+  table.grid td .ok{color:var(--ok);font-weight:600}
+  .hero>.sect{padding-left:16px}
+  .sect{margin:16px 0 6px;font-size:12px;font-weight:700;color:var(--dim);
+    letter-spacing:.6px;text-transform:uppercase}
+  .note{font-size:11.5px;color:#8b95a5;padding:0 16px 14px;line-height:1.55}
+  .note code{background:#f1f5f9;padding:1px 4px;border-radius:4px;
+    font-family:var(--mono);font-size:11px}
+  .two-col{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:0 16px 16px}
+  @media (max-width:900px){ .two-col{grid-template-columns:1fr} }
+  .mini{border:1px solid var(--line);border-radius:9px;padding:11px 12px;background:#fff}
+  .mini h4{margin:0 0 8px;font-size:12.5px}
+  .mini .kv{display:flex;justify-content:space-between;font-size:12px;
+    padding:3px 0;border-bottom:1px dashed #eef2f7}
+  .mini .kv:last-child{border-bottom:none}
+  .mini .kv b{font-family:var(--mono);font-weight:600}
+  .reclist{margin:0;padding-left:18px;font-size:12.5px}
+  .reclist li{margin:3px 0}
+  .reclist code{font-family:var(--mono);background:#f1f5f9;padding:1px 4px;
+    border-radius:4px;font-size:11.5px}
+  footer{grid-column:1/-1;color:#98a2b3;font-size:11.5px;padding:8px 4px 2px;
+    border-top:1px solid var(--line)}
+
+
+  /* ---------- 折叠明细 / 输出区精简 ---------- */
+  details.fold{background:linear-gradient(180deg,#fff,#fbfcff);border:1px solid var(--line);
+    border-radius:12px;overflow:hidden;margin:0}
+  details.fold>summary{display:flex;align-items:center;gap:9px;padding:11px 15px;cursor:pointer;
+    list-style:none;font-size:13.5px;font-weight:650;color:var(--ink);user-select:none;flex-wrap:wrap}
+  details.fold>summary::-webkit-details-marker{display:none}
+  details.fold>summary:hover{background:#f7f9fc}
+  details.fold>summary .ft{font-weight:700;flex:0 0 auto}
+  details.fold>summary .chev{margin-left:auto;color:#98a2b3;font-size:11px;transition:transform .15s}
+  details.fold[open]>summary .chev{transform:rotate(180deg)}
+  details.fold>.fbody{border-top:1px solid var(--line)}
+  details.fold>.fbody>.t:first-child{display:none}
+  details.fold>.fbody>.kv-inner>.t:first-child{display:none}
+  details.fold.flat{border:0;border-top:1px solid var(--line);border-radius:0;gap:0}
+  details.fold.flat>summary{padding:9px 16px;font-size:12.5px;color:var(--dim)}
+  .btn-mini{border:1px solid var(--line2);background:#fff;color:var(--dim);font-size:11.5px;
+    font-weight:600;padding:4px 10px;border-radius:7px;cursor:pointer;margin-left:auto}
+  .btn-mini:hover{border-color:var(--brand);color:var(--brand)}
+  .btn-mini:disabled,.btn-mini[disabled]{background:#f2f4f7;border-color:var(--line);color:#98a2b3;cursor:not-allowed;opacity:.65}
+  .btn-mini:disabled:hover,.btn-mini[disabled]:hover{border-color:var(--line);color:#98a2b3}
+  .hero>.fold{margin:0}
+  .kv-card-tight .t{padding-top:10px}
+
+
+  /* ---------- storage-only 页面补充 ---------- */
+  header.top .navlink{margin-left:auto;font-size:12px;color:var(--brand);text-decoration:none;font-weight:650}
+  header.top .navlink:hover{text-decoration:underline}
+  header.top .badge{margin-left:0}
+  .unit-row{display:flex;gap:6px;align-items:center}
+  .unit-row input{flex:1;min-width:0}
+  .unit-row select{width:112px;flex:0 0 auto}
+  .stor-action{display:flex;flex-direction:column;gap:6px;padding:2px 2px 4px}
+  .big-btn{width:100%;padding:15px 18px;border:0;border-radius:12px;
+    background:linear-gradient(135deg,#2f6fdb,#1e4fa8);color:#fff;font-size:17px;
+    font-weight:750;letter-spacing:1.2px;cursor:pointer;box-shadow:0 6px 16px rgba(47,111,219,.25)}
+  .big-btn:hover{filter:brightness(1.06)}
+  .big-btn:active{transform:translateY(1px)}
+  .dirty-note{color:#b54708;font-weight:650}
+  .warn-note{color:#b54708;font-weight:600}
+  .rec-cards .rec-sub{font-size:12px}
+  .note-tight{padding:0 16px 14px}
+  .mono{font-family:var(--mono)}
+  .tag-ok{color:var(--ok)}
+  .tag-bad{color:var(--warn);font-weight:700}
+
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <h1>kvcalc-storage</h1>
+    <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
+    <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
+    <span class="badge" id="ver">v1.00 · 2026-12</span>
+  </header>
+
+  <aside class="panel">
+    <section class="card b-model">
+      <div class="hd"><div class="no">1</div><h2>模型</h2><span class="tag" id="modelTag">KV 参数</span></div>
+      <div class="bd">
+        <div class="row"><label>模型</label><select id="model"></select></div>
+        <div class="row two">
+          <div><label>权重量化精度 <span class="q">仅参考，不影响KV存储</span></label><select id="wq">
+            <option value="bf16">BF16 / FP16</option>
+            <option value="fp8">FP8</option>
+            <option value="fp4">FP4 / NVFP4</option>
+            <option value="int8">INT8</option>
+            <option value="int4">INT4</option>
+          </select></div>
+          <div><label>KV 量化精度</label><select id="kq">
+            <option value="bf16">BF16</option>
+            <option value="fp8">FP8</option>
+            <option value="fp4">FP4</option>
+          </select></div>
+        </div>
+        <div class="hint" id="modelHint"></div>
+      </div>
+    </section>
+
+    <section class="card b-load">
+      <div class="hd"><div class="no">2</div><h2>负载</h2><span class="tag" id="loadTag">请求 / 前缀</span></div>
+      <div class="bd">
+        <div class="row"><label>负载场景</label><select id="scenario"></select></div>
+        <div class="row two">
+          <div><label>历史前缀 <span class="q">tok（续会话可复用）</span></label><input type="number" id="histLen" value="123840" min="0" max="4194304" autocomplete="off"></div>
+          <div><label>每请求新增前缀 <span class="q">tok（需重算）</span></label><input type="number" id="newLen" value="5160" min="1" max="4194304" autocomplete="off"></div>
+        </div>
+        <div class="row two">
+          <div><label>输出长度 <span class="q">tok</span></label><input type="number" id="outLen" value="200" min="1" max="65536" autocomplete="off"></div>
+          <div><label>历史前缀占比 <span class="q">%</span></label><input type="text" id="hitShow" value="96%" readonly style="background:#f6f8fb"></div>
+        </div>
+        <div class="row two">
+          <div><label>请求完成速率 <span class="q">平均</span></label>
+            <div class="unit-row"><input type="number" id="reqRate" value="100" min="0" max="100000000" step="0.1" autocomplete="off">
+              <select id="reqUnit"><option value="hour" selected>每小时</option><option value="minute">每分钟</option></select></div>
+          </div>
+          <div><label>新会话比例 <span class="q">%</span></label><input type="number" id="freshSessionPct" value="5" min="0" max="100" step="0.1" autocomplete="off"></div>
+        </div>
+        <div class="hint">请求完成速率按全天平均计，默认每小时；新会话无历史可复用，全部按新增 KV 计。有效历史占比 = 历史前缀占比 × (1 − 新会话比例)。</div>
+      </div>
+    </section>
+
+    <section class="card b-kv" id="kvCard">
+      <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 / G3.5</span></div>
+      <div class="bd">
+        <div class="row two">
+          <div><label>期望历史 KV 命中时间间隔 <span class="q">历史前缀需保留多久</span></label>
+            <div class="unit-row"><input type="number" id="hitInterval" value="2" min="0" max="100000" step="0.1">
+              <select id="hitIntervalUnit"><option value="minute">分钟</option><option value="hour" selected>小时</option><option value="day">天</option></select></div>
+          </div>
+          <div><label>G2.5 热数据容量占比 <span class="q">%</span></label><input type="number" id="g25SharePct" value="20" min="0" max="100" step="1" autocomplete="off"></div>
+        </div>
+        <div class="row">
+          <label>总带宽需求 <span class="q">GB/s（读+写合计；0=按本页流量自动，采用 max(输入, 流量计算)）</span></label>
+          <input type="number" id="totalBwReq" value="0" min="0" max="100000000" step="0.1" autocomplete="off">
+        </div>
+        <div class="kv-settings">
+          <div class="kv-group">
+            <div class="kv-subhead">G2.5 RDMA 内存池（单节点）</div>
+            <div class="kv-field-row"><label>单节点容量 <span class="q">GB</span></label><input type="number" id="g25CapGB" value="640" min="0" max="1000000" step="1"></div>
+            <div class="kv-field-row"><label>单节点带宽 <span class="q">GB/s</span></label><input type="number" id="g25Bw" value="224" min="0" max="100000" step="1"></div>
+          </div>
+          <div class="kv-group">
+            <div class="kv-subhead">G3.5 持久化存储（单设备）</div>
+            <div class="kv-field-row"><label>单设备容量 <span class="q">TB</span></label><input type="number" id="g4CapTB" value="384" min="0" max="1000000" step="1"></div>
+            <div class="kv-field-row"><label title="持久化 KV 存储单设备物理带宽；计算按 80% 折算为有效带宽">单设备带宽 <span class="q">GB/s（有效 80%）</span></label><input type="number" id="g4Bw" value="240" min="0" max="100000" step="1"></div>
+            <div class="kv-field-row"><label>DWPD</label><input type="number" id="dwpd" value="1" min="0.1" max="1000" step="0.1"></div>
+            <div class="kv-field-row"><label>目标写入寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="0.1" max="50" step="0.1"></div>
+          </div>
+        </div>
+        <div class="hint">G2.5 容量占比同时按同一比例分摊容量、读写流量与带宽需求；G3.5 承担剩余部分。G3.5 带宽按输入 × 80% 有效折算；SSD 额定写入寿命按 DWPD × 5 年折算；未计副本/冗余/安全余量。</div>
+      </div>
+    </section>
+
+    <div class="stor-action">
+      <button id="recoBtn" class="big-btn" type="button">推荐配比</button>
+      <div id="dirtyNote" class="hint dirty-note" hidden>参数已修改，请再次点击“推荐配比”。</div>
+    </div>
+    <div class="hint" style="padding:0 4px 6px;color:var(--dim);font-size:11.5px">本页只计算 KV 存储容量与读写带宽：GPU、TP/PP、PD、TTFT/decode SLA、HBM/G2 层均不作为输入。模型 KV 字节取自 HuggingFace 公开 config 与模型卡。</div>
+  </aside>
+
+  <main class="results" id="out"></main>
+
+  <footer>
+    kvcalc-storage v1.00 · KV 存储配比计算器（G2.5 RDMA 内存池 + G3.5 持久化存储）。
+    模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
+    <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const B_P = {bf16:2, fp16:2, fp8:1, fp4:0.5, int8:1, int4:0.5};
+const B_LABEL = {bf16:"BF16", fp16:"FP16", fp8:"FP8", fp4:"FP4", int8:"INT8", int4:"INT4"};
+
+const MODELS = {
+  qwen38: {
+    n:"Qwen3.8-2.4T-A95B", id:"Qwen/Qwen3.8-2.4T-A95B",
+    total:2446.182725504, active:95.287866752, embedParams:2.03423744, ctx:262144, layers:92,
+    kvElem:47104, idxElem:0,
+    convElem:4239360, convBpe:2, recurrentElem:144703488, recurrentBpe:4, stateHeads:128,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
+    attnLayers:23, attnParams:39895618944, hidden:8192, moeTopk:10, experts:512, expertParams:2370.821947392,
+    kvh:4, heads:64, qheads:64, attnDim:512, topk:0,
+    arch:"23 层全注意力(GQA 4KV×256) + 69 层 Gated DeltaNet 线性注意力",
+    defaultWq:"bf16", weightBytes:4892365451008,
+    nativeLabel:"HF 全量 BF16（safetensors 参数全部 BF16）",
+    src:"HF config/safetensors：2.446T 总参数（含 1 层 MTP），文本主干激活 95.29B；attnParams 含 69 层 GDN + 23 层 GQA 的全部注意力权重"
+  },
+  qwen4: {
+    n:"Qwen4-35B-A3B", id:"Qwen/Qwen4-35B-A3B",
+    total:56.823261843, active:3.831985315, embedParams:0.50855936, ngramParams:20.480458752, ngramHost:true, ctx:1048576, layers:40,
+    kvElem:10240, idxElem:320, idxFixedBpe:2,
+    convElem:737280, convBpe:2, recurrentElem:15728640, recurrentBpe:4, stateHeads:32,
+    qsaPendingBytes:10336, pleContinuationBytes:147472,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV + BF16 QSA indexer（压缩比4，1 shared key head；FP8 KV 时 indexer 仍 BF16）",
+    attnLayers:10, attnParams:1297298560, hidden:2048, moeTopk:8, experts:256, expertParams:32.21225472,
+    kvh:2, heads:16, qheads:16, attnDim:512, topk:2048,
+    arch:"40 层 Qwen4 MoE：10×(3×(Gated DeltaNet + MoE) → (QSA 稀疏注意力 + MoE))；每层 8 路由+1 共享专家；PLE n-gram embedding 在 layer 2",
+    defaultWq:"bf16", weightBytes:113646523896, ngramBytes:40960917504,
+    nativeLabel:"HF 全量 BF16（1463 个 BF16 张量 + 3 个 I64 索引缓冲；含 20.48B n-gram 表）",
+    src:"HF config/safetensors：56.823B 总参数（含视觉塔 0.447B、MTP 0.859B、20.48B n-gram 表）；主语言模型 35.04B，逐 token 激活 3.83B（8/256 路由专家 + 1 共享 + 全部注意力/PLE 投影/超连接；含 token embedding+lm_head；不含 n-gram 表），prefill 激活 2.81B；attnParams 含 30 层 GDN + 10 层 QSA/indexer；QSA indexer index_qk_proj 13.11M params（10 层合计）、head_dim 128、KV heads 1；KV 仅 10 层全注意力 (2 KV×256)，QSA 压缩比 4；SGLang CUDA BF16 默认 --ple-offload-embedding：n-gram 表驻留主机内存，不计 GPU 权重（GPU 常驻 36.34B / 72.69GB）"
+  },
+  glm53: {
+    n:"GLM-5.3", id:"zai-org/GLM-5.3",
+    total:753.32994048, active:41.081816832, embedParams:0.95158272, ctx:1048576, layers:78,
+    kvElem:44928, idxElem:2688, defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（本工具部署默认；参考基线 BF16）",
+    attnLayers:78, attnParams:13068542208, hidden:6144, moeTopk:8, experts:256, expertParams:724.7757312,
+    kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
+    arch:"78 层 MLA(kv_lora 512 + rope 64) + DSA(index_topk 2048，21 层建 indexer K)",
+    defaultWq:"fp8", weightBytes:755617140416, activeBytes:43108245504, attnBytes:13076073024,
+    nativeLabel:"HF 原生 FP8 E4M3（block 128×128，动态激活；2.104B BF16 非量化参数 + F32 scale）",
+    src:"HF config/safetensors：753.33B 总参数（含 MTP 草稿层，非草稿主干 743.38B），激活 41.08B；config experts=256/topk=8/shared=1；HF checkpoint 默认 FP8 E4M3，safetensors 权重张量 755.617GB"
+  },
+  glm53flash: {
+    n:"GLM-5.3-Flash", id:"zai-org/GLM-5.3-Flash",
+    total:321.32303139, active:17.426254846, embedParams:0.63438848, ctx:1048576, layers:45,
+    kvElem:5632, idxElem:352, idxFixedBpe:1, idxScaleBytesPerToken:11,
+    convElem:2506752, convBpe:2, recurrentElem:35651584, recurrentBpe:4, stateHeads:64,
+    defaultKq:"fp8", kvDefaultLabel:"FP8 KV + FP8 indexer（indexer 11 层/pool4；参考 BF16 基线=11627 B/tok）",
+    attnLayers:11, attnParams:6056956544, hidden:4096, moeTopk:8, experts:288, expertParams:304.405807104,
+    kvh:1, heads:64, qheads:64, attnDim:512, topk:2048,
+    arch:"11 层 MLA + 34 层 KDA 线性注意力",
+    defaultWq:"fp8", weightBytes:328326771576, activeBytes:23729718782, attnBytes:11008841728,
+    nativeLabel:"HF 原生 FP8 E4M3（block 128×128，动态激活；6.926B BF16 非量化参数 + F32 scale）",
+    src:"HF config/safetensors：321.32B 总参数（含 0.56B 视觉塔与 MTP 草稿层），纯文本路径激活 17.43B；模型卡 320B/18B 为含视觉口径；HF checkpoint 默认 FP8 E4M3，权重张量 328.327GB"
+  },
+  dsv41: {
+    n:"DeepSeek-V4.1-Flash-1017", id:"deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    total:763.205315794, active:16, activePrefill:8, embedParams:0.6619136, ctx:1048576, layers:40,
+    kvElem:1280, idxElem:320, defaultKq:"fp4", nativeKvBytesPerToken:720, nativeIdxBytesPerToken:170,
+    kvDefaultLabel:"原生 FP4 global KV + MXFP4 indexer（含 scale；SWA 默认不计）",
+    attnLayers:40, attnParams:4.49e9, hidden:5120, moeTopk:6, experts:384, expertParams:543.5817984,
+    kvh:1, heads:64, qheads:64, attnDim:1024, topk:512,
+    defaultWq:"fp8", weightBytes:510286023000, activeBytes:11.753e9, attnBytes:4.49e9, expertBytes:271.7908992e9,
+    nativeLabel:"HF 原生混合精度（FP4 打包专家 + FP8 其余/BF16 非量化）",
+    arch:"40 层 CSA2 + SWA(128)：4 源层全局 KV 压缩 2/2/2/1；原生 FP4 KV",
+    src:"HF config/safetensors：763.21B 总参数 / 510.286GB（quant_method=fp8、expert_dtype=fp4，专家按 FP4 打包，含 Engram 约 196.6B、Draft/MTP）；技术报告 552B 主干 / 16B 激活（prefill 8B）"
+  },
+  qwen27b: {
+    n:"Qwen3.8-27B（标定用 · ai4090）", id:"Qwen/Qwen3.8-27B",
+    total:27.781427952, active:26.895998464, embedParams:1.2713984, ctx:262144, layers:64,
+    kvElem:32768, idxElem:0,
+    convElem:1474560, convBpe:2, recurrentElem:37748736, recurrentBpe:4, stateHeads:48,
+    defaultKq:"bf16", kvDefaultLabel:"BF16 KV（参考默认基线）",
+    attnLayers:16, attnParams:7239780864, hidden:5120, kvh:4, heads:24, qheads:24, attnDim:512, topk:0,
+    arch:"16 层全注意力(GQA 4KV×256) + 48 层 Gated DeltaNet 线性注意力",
+    defaultWq:"bf16", weightBytes:55562855904,
+    nativeLabel:"HF 全量 BF16（safetensors 参数全部 BF16）",
+    src:"HF safetensors：27.78B（含 0.885B 视觉塔）；纯文本主干激活 26.90B；attnParams 含 48 层 GDN + 16 层 GQA；config hidden=5120 / 24 头；HF checkpoint 默认 BF16，权重张量 55.563GB"
+  },
+  kimi31: {
+    n:"Kimi-K3.1-Pro", id:"moonshotai/Kimi-K3.1-Pro",
+    total:2780.110363392, active:97.555813696, embedParams:1.17440512, ctx:1048576, layers:93,
+    kvElem:13824, idxElem:3072, idxFixedBpe:1, idxScaleBytesPerToken:96,
+    kvPackedBytesPerToken:15744, kvDefaultLabel:"SGLang packed FP8 MLA（656 B/row）+ FP8 indexer",
+    convElem:7630848, convBpe:2, recurrentElem:108527616, recurrentBpe:4, stateHeads:96,
+    defaultKq:"fp8",
+    attnLayers:24, attnParams:28385187136, hidden:7168, moeTopk:16, experts:896, expertParams:2722.740830208,
+    kvh:1, heads:96, qheads:96, attnDim:320, topk:2048,
+    arch:"24 层 Gated DSA(MLA) + 69 层 KDA 线性注意力",
+    defaultWq:"fp4", weightBytes:1561217377280,
+    activeBytes:123700456064, attnBytes:56770374272, expertBytes:1446456066048,
+    nativeLabel:"HF 原生 MXFP4-pack 路由专家（group 32，0.53125 B/参数含 scale）+ BF16/F32 非专家",
+    src:"HF config/safetensors：2.780T / 1561.217GB；text_config quantization_config 为 compressed-tensors mxfp4-pack-quantized（专家 U8 2.722T 参数，0.5B 权重 + 1B/32 参数 scale）；其余 BF16/F32；文本主干激活 97.56B（16 路由 + 2 共享）；模型卡 2.8T/104B 含多模态/视觉口径"
+  }
+};
+
+const SCENARIOS = {
+  coding: {n:"编程 (Coding)",        inLen:129000, outLen:200,  hist:96},
+  agent:  {n:"智能体 (Agent)",       inLen:110000, outLen:300,  hist:94},
+  chat:   {n:"多轮对话",             inLen:3000,  outLen:350,  hist:50},
+  math:   {n:"数学推理",             inLen:400,   outLen:4000, hist:10},
+  doc:    {n:"文档理解",             inLen:45000, outLen:900,  hist:25},
+  sci:    {n:"科学研究",             inLen:60000, outLen:5000, hist:30},
+  custom: {n:"自定义（手动填长度）",  inLen:8192,  outLen:512,  hist:0}
+};
+
+function kvProfile(m, kq){
+  const b = B_P[kq] || 1;
+  if(m.nativeKvBytesPerToken != null && kq === m.defaultKq){
+    return {kvBytesTok:m.nativeKvBytesPerToken, idxBytesTok:m.nativeIdxBytesPerToken || 0};
+  }
+  let kvBytesTok = (m.kvElem || 0) * b;
+  if(m.kvPackedBytesPerToken != null && kq === 'fp8') kvBytesTok = m.kvPackedBytesPerToken;
+  let idxBytesTok = (m.idxElem || 0) * b;
+  if(m.idxFixedBpe != null) idxBytesTok = (m.idxElem || 0) * m.idxFixedBpe + (m.idxScaleBytesPerToken || 0);
+  return {kvBytesTok, idxBytesTok};
+}
+
+const ST_RATED_LIFE_YR = 5;
+const ST_G4_BW_EFF = 0.8;
+
+function stClamp(v, lo, hi){ return Math.min(hi, Math.max(lo, v)); }
+function stNum(v, def){
+  const n = typeof v === "number" ? v : parseFloat(v);
+  return Number.isFinite(n) ? n : def;
+}
+function stVal(id, def){
+  const el = $(id);
+  return el ? el.value : def;
+}
+function fmt(v, d = 1){
+  if(v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if(a >= 1e9) return (v / 1e9).toLocaleString("zh", {maximumFractionDigits: 2}) + "G";
+  if(a >= 1e6) return (v / 1e6).toLocaleString("zh", {maximumFractionDigits: 2}) + "M";
+  if(a >= 1e3) return (v / 1e3).toLocaleString("zh", {maximumFractionDigits: 2}) + "k";
+  return Number(v).toLocaleString("zh", {maximumFractionDigits: d});
+}
+function bytes(v){
+  if(v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if(a >= 1e15) return (v / 1e15).toFixed(2) + " PB";
+  if(a >= 1e12) return (v / 1e12).toFixed(2) + " TB";
+  if(a >= 1e9)  return (v / 1e9).toFixed(2) + " GB";
+  if(a >= 1e6)  return (v / 1e6).toFixed(1) + " MB";
+  if(a >= 1e3)  return (v / 1e3).toFixed(1) + " KB";
+  return v.toFixed(0) + " B";
+}
+function fmtBw(v, d = 1){
+  if(v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if(a >= 1000) return (v / 1000).toLocaleString("zh", {maximumFractionDigits: 2}) + " TB/s";
+  return Number(v).toLocaleString("zh", {maximumFractionDigits: d}) + " GB/s";
+}
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function pb(v){
+  if(v == null || !isFinite(v)) return "–";
+  return v >= 1000 ? (v / 1000).toFixed(2) + "T" : v.toFixed(1).replace(/\.0$/, "") + "B";
+}
+
+/* 选项与联动 */
+function syncModelWeight(){
+  const m = MODELS[stVal("model", "")];
+  if(m && m.defaultWq && $("wq")) $("wq").value = m.defaultWq;
+}
+function syncModelKv(){
+  const m = MODELS[stVal("model", "")];
+  if(m && m.defaultKq && $("kq")) $("kq").value = m.defaultKq;
+}
+function updateModelHint(){
+  const m = MODELS[stVal("model", "")];
+  const el = $("modelHint");
+  if(!m || !el) return;
+  let kq = stVal("kq", m.defaultKq);
+  if(!(kq in B_P)) kq = m.defaultKq;
+  const kv = kvProfile(m, kq);
+  const total = kv.kvBytesTok + kv.idxBytesTok;
+  el.innerHTML = `<b>${esc(m.n)}</b> · ${esc(m.arch || "")}<br>` +
+    `单 token KV：<b>${bytes(total)}</b>（KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}）<br>` +
+    `模型默认 KV：${esc(m.kvDefaultLabel || m.defaultKq)} · 上下文上限 ${fmt(m.ctx, 0)} tok<br>` +
+    `当前权重精度 ${B_LABEL[stVal("wq", m.defaultWq)] || "—"}（仅参考，不影响 KV 存储）· HF 默认权重 ${esc(m.nativeLabel || "")}`;
+}
+function syncScenario(){
+  const key = stVal("scenario", "coding");
+  const s = SCENARIOS[key];
+  if(!s) return;
+  if($("loadTag")) $("loadTag").textContent = s.n;
+  if(key === "custom") return;
+  const hist = Math.round(s.inLen * (s.hist || 0) / 100);
+  if($("histLen")) $("histLen").value = hist;
+  if($("newLen")) $("newLen").value = Math.max(1, s.inLen - hist);
+  if($("outLen")) $("outLen").value = s.outLen;
+}
+function syncLoadInputs(){
+  const custom = stVal("scenario", "coding") === "custom";
+  for(const id of ["histLen","newLen","outLen"]){
+    const el = $(id);
+    if(el) el.disabled = !custom;
+  }
+}
+function updateHitShow(){
+  const h = Math.max(0, stNum($("histLen") ? $("histLen").value : 0, 0));
+  const n = Math.max(1, stNum($("newLen") ? $("newLen").value : 1, 1));
+  if($("hitShow")) $("hitShow").value = Math.round(h / Math.max(1, h + n) * 100) + "%";
+}
+
+function readCfg(){
+  return {
+    model: stVal("model", "glm53"),
+    wq: stVal("wq", "fp8"),
+    kq: stVal("kq", "fp8"),
+    scenario: stVal("scenario", "coding"),
+    histLen: stNum(stVal("histLen", 123840), 123840),
+    newLen: stNum(stVal("newLen", 5160), 5160),
+    outLen: stNum(stVal("outLen", 200), 200),
+    freshSessionPct: stNum(stVal("freshSessionPct", 5), 5),
+    reqRate: stNum(stVal("reqRate", 100), 100),
+    reqUnit: stVal("reqUnit", "hour"),
+    hitInterval: stNum(stVal("hitInterval", 2), 2),
+    hitIntervalUnit: stVal("hitIntervalUnit", "hour"),
+    g25SharePct: stNum(stVal("g25SharePct", 20), 20),
+    totalBwReq: stNum(stVal("totalBwReq", 0), 0),
+    g25CapGB: stNum(stVal("g25CapGB", 640), 640),
+    g25Bw: stNum(stVal("g25Bw", 224), 224),
+    g4CapTB: stNum(stVal("g4CapTB", 384), 384),
+    g4Bw: stNum(stVal("g4Bw", 240), 240),
+    dwpd: stNum(stVal("dwpd", 1), 1),
+    lifeYr: stNum(stVal("lifeYr", 5), 5)
+  };
+}
+
+function computeStorage(cfg){
+  const m = MODELS[cfg.model];
+  if(!m) return {error:"未选择模型"};
+  if(!(cfg.kq in B_P)) return {error:"KV 量化精度无效"};
+  const kv = kvProfile(m, cfg.kq);
+  const kvTok = (kv.kvBytesTok || 0) + (kv.idxBytesTok || 0);
+  if(!(kvTok > 0)) return {error:"当前模型的 KV 字节为 0"};
+
+  const errors = [];
+  if(!(cfg.histLen >= 0)) errors.push("历史前缀长度需≥0");
+  if(!(cfg.newLen >= 1)) errors.push("每请求新增前缀需≥1");
+  if(!(cfg.outLen >= 1)) errors.push("输出长度需≥1");
+  if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
+  if(!(cfg.reqRate >= 0)) errors.push("请求完成速率需≥0");
+  if(!(cfg.hitInterval >= 0)) errors.push("期望历史 KV 命中时间间隔需≥0");
+  if(!(cfg.g25SharePct >= 0 && cfg.g25SharePct <= 100)) errors.push("G2.5 热数据容量占比需在 0–100%");
+  if(!(cfg.totalBwReq >= 0)) errors.push("总带宽需求需≥0");
+  const intervalFactor = ({minute:1/60, hour:1, day:24})[cfg.hitIntervalUnit];
+  const rateFactor = cfg.reqUnit === "minute" ? 60 : (cfg.reqUnit === "hour" ? 1 : null);
+  if(intervalFactor == null) errors.push("命中时间间隔单位无效");
+  if(rateFactor == null) errors.push("请求速率单位无效");
+  const share = cfg.g25SharePct / 100;
+  if(share > 0){
+    if(!(cfg.g25CapGB > 0)) errors.push("G2.5 单节点容量需>0");
+    if(!(cfg.g25Bw > 0)) errors.push("G2.5 单节点带宽需>0");
+  }
+  if(share < 1){
+    if(!(cfg.g4CapTB > 0)) errors.push("G3.5 单设备容量需>0");
+    if(!(cfg.g4Bw > 0)) errors.push("G3.5 单设备带宽需>0");
+    if(!(cfg.dwpd > 0)) errors.push("DWPD 需>0");
+    if(!(cfg.lifeYr > 0)) errors.push("目标写入寿命需>0");
+  }
+  if(errors.length) return {error:errors.join("；")};
+
+  const p = stClamp(cfg.freshSessionPct, 0, 100) / 100;
+  const intervalH = cfg.hitInterval * intervalFactor;
+  const reqPerHour = cfg.reqRate * rateFactor;
+  const reqPerDay = reqPerHour * 24;
+  const reqPerWeek = reqPerHour * 168;
+
+  const histEff = cfg.histLen * (1 - p);
+  const newPromptEff = cfg.newLen + cfg.histLen * p;
+  const newWithOut = newPromptEff + cfg.outLen;
+  const totalReqTokens = histEff + newWithOut;
+
+  const histBytes = histEff * kvTok;
+  const newPromptBytes = newPromptEff * kvTok;
+  const outBytes = cfg.outLen * kvTok;
+  const newBytes = newWithOut * kvTok;
+  const totalReqBytes = totalReqTokens * kvTok;
+
+  const readHour = reqPerHour * histBytes;
+  const writeHour = reqPerHour * newBytes;
+  const readDay = readHour * 24, readWeek = readHour * 168;
+  const writeDay = writeHour * 24, writeWeek = writeHour * 168;
+  const bwRead = readHour / 3600 / 1e9;
+  const bwWrite = writeHour / 3600 / 1e9;
+  const bwAuto = bwRead + bwWrite;
+  const bwInput = Math.max(0, cfg.totalBwReq);
+  const bwUsed = Math.max(bwAuto, bwInput);
+
+  const historyCapBytes = reqPerHour * intervalH * histBytes;
+  const g25CapBytes = historyCapBytes * share;
+  const g35CapBytes = historyCapBytes * (1 - share);
+  const g25BwNeed = bwUsed * share;
+  const g35BwNeed = bwUsed * (1 - share);
+
+  const g25CapGB = cfg.g25CapGB > 0 ? cfg.g25CapGB : 0;
+  const g25Bw = cfg.g25Bw > 0 ? cfg.g25Bw : 0;
+  const g25CapDevices = (share > 0 && g25CapBytes > 0 && g25CapGB > 0)
+    ? Math.ceil(g25CapBytes / 1e9 / g25CapGB) : 0;
+  const g25BwDevices = (share > 0 && g25BwNeed > 0 && g25Bw > 0)
+    ? Math.ceil(g25BwNeed / g25Bw) : 0;
+  const g25Nodes = Math.max(g25CapDevices, g25BwDevices);
+  const g25ActualCapGB = g25Nodes * g25CapGB;
+  const g25ActualBw = g25Nodes * g25Bw;
+
+  const devCapGB = (share < 1 && cfg.g4CapTB > 0) ? cfg.g4CapTB * 1000 : 0;
+  const devEffBw = (share < 1 && cfg.g4Bw > 0) ? cfg.g4Bw * ST_G4_BW_EFF : 0;
+  const g35CapDevices = (share < 1 && g35CapBytes > 0 && devCapGB > 0)
+    ? Math.ceil(g35CapBytes / 1e9 / devCapGB) : 0;
+  const g35BwDevices = (share < 1 && g35BwNeed > 0 && devEffBw > 0)
+    ? Math.ceil(g35BwNeed / devEffBw) : 0;
+  const dailyWriteG35GB = (share < 1 && cfg.dwpd > 0 && cfg.lifeYr > 0)
+    ? (writeDay * (1 - share)) / 1e9 : 0;
+  const g35LifeDevices = (share < 1 && dailyWriteG35GB > 0 && devCapGB > 0 && cfg.dwpd > 0 && cfg.lifeYr > 0)
+    ? Math.ceil(dailyWriteG35GB * cfg.lifeYr / (devCapGB * cfg.dwpd * ST_RATED_LIFE_YR)) : 0;
+  const g35Devices = Math.max(g35CapDevices, g35BwDevices, g35LifeDevices);
+  const g35ActualCapGB = g35Devices * devCapGB;
+  const g35ActualBw = g35Devices * devEffBw;
+  const g35ProjectedLife = (g35Devices > 0 && dailyWriteG35GB > 0 && devCapGB > 0 && cfg.dwpd > 0)
+    ? (g35Devices * devCapGB * cfg.dwpd * ST_RATED_LIFE_YR / dailyWriteG35GB)
+    : (dailyWriteG35GB > 0 ? 0 : Infinity);
+
+  const warnings = [];
+  if(bwInput > 0 && bwInput < bwAuto - 1e-12){
+    warnings.push(`输入的总带宽需求 ${fmtBw(bwInput, 2)} 低于流量计算值 ${fmtBw(bwAuto, 2)}（按本页流量计算的合计带宽），推荐按较大值 ${fmtBw(bwUsed, 2)} 计算。`);
+  }
+  if(g35LifeDevices > Math.max(g35CapDevices, g35BwDevices)){
+    warnings.push(`G3.5 推荐台数由写入寿命约束决定（寿命需 ${g35LifeDevices} 台，容量需 ${g35CapDevices} 台、带宽需 ${g35BwDevices} 台）。`);
+  }
+  if(reqPerHour === 0) warnings.push("请求完成速率为 0，按流量规划的容量与带宽需求均为 0；推荐数量为 0。");
+  if(share === 0) warnings.push("G2.5 容量占比为 0，不推荐 G2.5 内存池节点。");
+  if(share === 1) warnings.push("G2.5 容量占比为 100%，G3.5 持久化层不承担容量/流量，不推荐 G3.5 设备。");
+
+  return {
+    cfg, m, kv, kvTok,
+    tokens: {histLen:cfg.histLen, newLen:cfg.newLen, outLen:cfg.outLen, histEff, newPromptEff, newWithOut, totalReqTokens},
+    perReq: {histBytes, newPromptBytes, outBytes, newBytes, totalReqBytes},
+    req: {perHour:reqPerHour, perDay:reqPerDay, perWeek:reqPerWeek},
+    intervalH,
+    volumes: {
+      read: {hour:readHour, day:readDay, week:readWeek, bw:bwRead},
+      write: {hour:writeHour, day:writeDay, week:writeWeek, bw:bwWrite},
+      bwAuto, bwInput, bwUsed
+    },
+    capacity: {historyBytes:historyCapBytes, share, g25Bytes:g25CapBytes, g35Bytes:g35CapBytes},
+    g25: {capBytes:g25CapBytes, bwNeed:g25BwNeed, capGB:g25CapGB, bwGBs:g25Bw, capDevices:g25CapDevices, bwDevices:g25BwDevices, nodes:g25Nodes, actualCapGB:g25ActualCapGB, actualBw:g25ActualBw},
+    g35: {capBytes:g35CapBytes, bwNeed:g35BwNeed, capGB:devCapGB, capTB:cfg.g4CapTB, bwGBs:cfg.g4Bw, effBwGBs:devEffBw, capDevices:g35CapDevices, bwDevices:g35BwDevices, lifeDevices:g35LifeDevices, devices:g35Devices, actualCapGB:g35ActualCapGB, actualBw:g35ActualBw, dailyWriteGB:dailyWriteG35GB, projectedLifeYr:g35ProjectedLife, targetLifeYr:cfg.lifeYr, dwpd:cfg.dwpd, ratedLifeYr:ST_RATED_LIFE_YR},
+    warnings
+  };
+}
+
+function renderResults(r){
+  const out = $("out");
+  if(!out) return;
+  if(!r || r.error){
+    out.innerHTML = `<div class="hero"><div class="t"><h3>推荐配比</h3></div><div class="alert"><div class="h"><span class="x">!</span>参数需要调整</div><div>${esc((r && r.error) || "无法计算")}</div></div><div class="note">请修改左侧输入后再次点击“推荐配比”。</div></div>`;
+    return;
+  }
+  const c = r.cfg, m = r.m, kv = r.kv, w = r.volumes;
+  const pct = (r.capacity.share * 100);
+  const life = isFinite(r.g35.projectedLifeYr) ? `${fmt(r.g35.projectedLifeYr, 1)} 年` : "—（无 G3.5 写入）";
+  const warningsHtml = r.warnings.length ? `<div class="alerts">${r.warnings.map(x => `<div class="alert warn" style="margin:10px 0"><div class="h"><span class="x">!</span>提示</div><div style="font-size:12px;line-height:1.6;color:#93370d">${esc(x)}</div></div>`).join("")}</div>` : "";
+  const kpi = (label, value, unit, sub) => `<div class="kpi"><div class="k">${label}</div><div class="v">${value}${unit ? `<span class="u">${unit}</span>` : ""}</div><div class="s">${sub}</div></div>`;
+  const recG25 = `<div class="rec-card" style="border-left-color:#7b5cd6">
+      <div class="rec-h">G2.5 RDMA 内存池</div>
+      <div class="rec-big">${fmt(r.g25.nodes, 0)}<span class="rec-unit">节点</span></div>
+      <div class="rec-line">容量需求 ${bytes(r.g25.capBytes)} · 带宽需求 ${fmtBw(r.g25.bwNeed, 2)}</div>
+      <div class="rec-sub">单节点 ${fmt(r.g25.capGB, 0)} GB / ${fmtBw(r.g25.bwGBs, 1)}（有效） · 容量约束 ${fmt(r.g25.capDevices, 0)} 节点 · 带宽约束 ${fmt(r.g25.bwDevices, 0)} 节点</div>
+    </div>`;
+  const recG35 = `<div class="rec-card" style="border-left-color:#10b981">
+      <div class="rec-h">G3.5 持久化存储</div>
+      <div class="rec-big">${fmt(r.g35.devices, 0)}<span class="rec-unit">台</span></div>
+      <div class="rec-line">容量需求 ${bytes(r.g35.capBytes)} · 带宽需求 ${fmtBw(r.g35.bwNeed, 2)}</div>
+      <div class="rec-sub">单设备 ${fmt(r.g35.capTB, 0)} TB / ${fmtBw(r.g35.effBwGBs, 1)}（有效） · 容量约束 ${fmt(r.g35.capDevices, 0)} 台 · 带宽约束 ${fmt(r.g35.bwDevices, 0)} 台 · 寿命约束 ${fmt(r.g35.lifeDevices, 0)} 台</div>
+    </div>`;
+  const rowKV = (label, val, sub = "") => `<tr><td>${label}</td><td class="num">${bytes(val)}</td><td>${sub}</td></tr>`;
+  const timeRow = (label, read, write, bwR, bwW, bwSum) => `<tr><td>${label}</td><td class="num">${bytes(read)}</td><td class="num">${bytes(write)}</td><td class="num">${fmtBw(bwR, 2)}</td><td class="num">${fmtBw(bwW, 2)}</td><td class="num">${fmtBw(bwSum, 2)}</td></tr>`;
+  const html = `
+    <div class="hero">
+      <div class="t"><h3>KV 存储配比结果</h3>
+        <span class="pill">${esc(m.n)}</span><span class="pill">${B_LABEL[c.kq] || c.kq}</span>
+        <span class="pill">命中间隔 ${fmt(r.intervalH, 2)} h</span><span class="pill">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>
+      </div>
+      <div class="kpis">
+        ${kpi("单 token KV", bytes(r.kvTok), "/token", `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}`)}
+        ${kpi("每请求 KV", bytes(r.perReq.totalReqBytes), "", `历史 ${bytes(r.perReq.histBytes)} · 新增 ${bytes(r.perReq.newBytes)}`)}
+        ${kpi("每日 KV 容量", bytes(r.volumes.read.day + r.volumes.write.day), "", `历史 ${bytes(r.volumes.read.day)} · 新增 ${bytes(r.volumes.write.day)}`)}
+        ${kpi("写带宽", fmtBw(w.write.bw, 2), "", `每小时写入量 ${bytes(w.write.hour)}`)}
+        ${kpi("读带宽", fmtBw(w.read.bw, 2), "", `每小时读入量 ${bytes(w.read.hour)}`)}
+      </div>
+    </div>
+
+    <div class="hero">
+      <div class="t"><h3>推荐配比</h3><span class="pill">G2.5 ${fmt(r.g25.nodes, 0)} 节点</span><span class="pill">G3.5 ${fmt(r.g35.devices, 0)} 台</span></div>
+      <div class="rec-cards">${recG25}${recG35}</div>
+      ${warningsHtml}
+      <div class="note">
+        所需历史 KV 容量：<b>${bytes(r.capacity.historyBytes)}</b> = 请求速率 ${fmt(r.req.perHour, 2)} 次/小时 × 命中间隔 ${fmt(r.intervalH, 2)} h × 每请求历史 KV ${bytes(r.perReq.histBytes)}。<br>
+        G2.5 热数据容量占比 ${fmt(pct, 1)}%：容量 ${bytes(r.g25.capBytes)}、带宽 ${fmtBw(r.g25.bwNeed, 2)}；G3.5 占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
+        流量计算带宽：读 ${fmtBw(w.read.bw, 2)} + 写 ${fmtBw(w.write.bw, 2)} = <b>${fmtBw(w.bwAuto, 2)}</b>；输入总带宽需求 ${fmtBw(w.bwInput, 2)}；采用 <b>${fmtBw(w.bwUsed, 2)}</b>。<br>
+        G3.5 预计写入寿命：<b>${life}</b>（目标 ${fmt(r.g35.targetLifeYr, 1)} 年，DWPD ${fmt(r.g35.dwpd, 2)}，额定 5 年折算）。
+      </div>
+      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
+        <thead><tr><th>存储层</th><th class="num">容量需求</th><th class="num">单节点/台容量</th><th class="num">容量约束</th><th class="num">带宽需求</th><th class="num">单节点/台带宽</th><th class="num">带宽约束</th><th class="num">寿命约束</th><th class="num">推荐数量</th><th class="num">实配容量</th><th class="num">实配带宽</th></tr></thead>
+        <tbody>
+          <tr><td>G2.5 RDMA 内存池</td><td class="num">${bytes(r.g25.capBytes)}</td><td class="num">${fmt(r.g25.capGB, 0)} GB</td><td class="num">${fmt(r.g25.capDevices, 0)} 节点</td><td class="num">${fmtBw(r.g25.bwNeed, 2)}</td><td class="num">${fmtBw(r.g25.bwGBs, 1)}</td><td class="num">${fmt(r.g25.bwDevices, 0)} 节点</td><td class="num">—</td><td class="num"><b>${fmt(r.g25.nodes, 0)} 节点</b></td><td class="num">${bytes(r.g25.actualCapGB * 1e9)}</td><td class="num">${fmtBw(r.g25.actualBw, 1)}</td></tr>
+          <tr><td>G3.5 持久化存储</td><td class="num">${bytes(r.g35.capBytes)}</td><td class="num">${fmt(r.g35.capTB, 0)} TB</td><td class="num">${fmt(r.g35.capDevices, 0)} 台</td><td class="num">${fmtBw(r.g35.bwNeed, 2)}</td><td class="num">${fmtBw(r.g35.effBwGBs, 1)}</td><td class="num">${fmt(r.g35.bwDevices, 0)} 台</td><td class="num">${fmt(r.g35.lifeDevices, 0)} 台</td><td class="num"><b>${fmt(r.g35.devices, 0)} 台</b></td><td class="num">${bytes(r.g35.actualCapGB * 1e9)}</td><td class="num">${fmtBw(r.g35.actualBw, 1)}</td></tr>
+        </tbody>
+      </table>
+      <div class="note" style="padding-top:0">单节点/台带宽：G2.5 为输入的节点有效带宽；G3.5 为单设备物理带宽 × 80% 后的有效带宽。容量/带宽需求按 G2.5 容量占比同比例分摊；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
+    </div>
+
+    <div class="hero">
+      <div class="t"><h3>KV 容量明细</h3><span class="pill">请求速率 ${fmt(r.req.perHour, 2)} 次/小时</span></div>
+      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
+        <thead><tr><th>项目</th><th class="num">容量</th><th>说明</th></tr></thead>
+        <tbody>
+          ${rowKV("单 token KV（KV + indexer）", r.kvTok, `KV ${bytes(kv.kvBytesTok)}${kv.idxBytesTok ? ` + indexer ${bytes(kv.idxBytesTok)}` : ""}；${B_LABEL[c.kq] || c.kq}`)}
+          ${rowKV("每请求历史 KV", r.perReq.histBytes, `有效历史 tok = histLen × (1 − 新会话比例) = ${fmt(r.tokens.histEff, 0)} tok`)}
+          ${rowKV("每请求新增 KV", r.perReq.newBytes, `新增前缀 ${fmt(r.tokens.newPromptEff, 0)} tok（含新会话全量）+ 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
+          ${rowKV("每请求合计 KV", r.perReq.totalReqBytes, `输入 ${fmt(r.tokens.histLen + r.tokens.newLen, 0)} + 输出 ${fmt(r.tokens.outLen, 0)} tok`)}
+          ${rowKV("每小时历史 KV（读）", r.volumes.read.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求历史 KV`)}
+          ${rowKV("每小时新增 KV（写）", r.volumes.write.hour, `${fmt(r.req.perHour, 2)} 次/小时 × 每请求新增 KV`)}
+          ${rowKV("每日历史 KV（读）", r.volumes.read.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求历史 KV`)}
+          ${rowKV("每日新增 KV（写）", r.volumes.write.day, `${fmt(r.req.perDay, 0)} 次/日 × 每请求新增 KV`)}
+          ${rowKV("每周历史 KV（读）", r.volumes.read.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求历史 KV`)}
+          ${rowKV("每周新增 KV（写）", r.volumes.write.week, `${fmt(r.req.perWeek, 0)} 次/周 × 每请求新增 KV`)}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="hero">
+      <div class="t"><h3>读写量与带宽</h3><span class="pill">平均请求速率口径</span></div>
+      <table class="grid" style="margin:0 16px 16px;width:calc(100% - 32px)">
+        <thead><tr><th>时段</th><th class="num">读入量</th><th class="num">读带宽</th><th class="num">写入量</th><th class="num">写带宽</th><th class="num">读写合计带宽</th></tr></thead>
+        <tbody>
+          ${timeRow("每小时", r.volumes.read.hour, r.volumes.write.hour, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+          ${timeRow("每日", r.volumes.read.day, r.volumes.write.day, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+          ${timeRow("每周", r.volumes.read.week, r.volumes.write.week, r.volumes.read.bw, r.volumes.write.bw, w.bwAuto)}
+        </tbody>
+      </table>
+      <div class="note" style="padding-top:0">读写带宽为对应时段平均（GB/s），按 1 GB = 10⁹ 字节；读入量按历史 KV 100% 命中计，写入量按新增 KV 计；每小时/每日/每周读写带宽相同（平均速率恒定），总带宽需求输入高于流量时按输入值推荐。<br>
+        逐项：每小时写入量 ${bytes(w.write.hour)}、每日写入量 ${bytes(w.write.day)}、每周写入量 ${bytes(w.write.week)}；每小时读入量 ${bytes(w.read.hour)}、每日读入量 ${bytes(w.read.day)}、每周读入量 ${bytes(w.read.week)}。每日 KV 容量：历史 ${bytes(w.read.day)} / 新增 ${bytes(w.write.day)}。</div>
+    </div>
+
+    <div class="hero">
+      <div class="t"><h3>口径与假设</h3></div>
+      <div class="note">
+        <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定；权重量化精度不参与本页计算。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
+        <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。请求完成速率按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
+        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。该容量按 G2.5 热数据占比分给 G2.5 与 G3.5；读写流量与带宽按同一比例分摊。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
+        <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；流量合计 = 读 + 写。采用总带宽 = max(流量合计, 用户输入总带宽)。<br>
+        <b>设备：</b>G2.5 节点数 = max(⌈容量需求/单节点容量⌉, ⌈带宽需求/单节点带宽⌉)；G3.5 台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。G3.5 写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。
+      </div>
+    </div>`;
+  out.innerHTML = html;
+}
+
+function runRecommendation(){
+  const r = computeStorage(readCfg());
+  renderResults(r);
+  if($("dirtyNote")) $("dirtyNote").hidden = true;
+  return r;
+}
+function markDirty(){
+  if($("dirtyNote")) $("dirtyNote").hidden = false;
+}
+function fillSelects(){
+  if($("model")){
+    $("model").innerHTML = Object.entries(MODELS).map(([k, v]) => `<option value="${k}">${esc(v.n)}</option>`).join("");
+    $("model").value = "glm53";
+  }
+  if($("scenario")){
+    $("scenario").innerHTML = Object.entries(SCENARIOS).map(([k, v]) => `<option value="${k}">${esc(v.n)}</option>`).join("");
+    $("scenario").value = "coding";
+  }
+  syncModelWeight();
+  syncModelKv();
+  syncScenario();
+  syncLoadInputs();
+  updateHitShow();
+  updateModelHint();
+}
+
+function init(){
+  fillSelects();
+  runRecommendation();
+  if($("model")) $("model").addEventListener("change", () => { syncModelWeight(); syncModelKv(); updateModelHint(); markDirty(); });
+  if($("wq")) $("wq").addEventListener("change", () => { updateModelHint(); markDirty(); });
+  if($("kq")) $("kq").addEventListener("change", () => { updateModelHint(); markDirty(); });
+  if($("scenario")) $("scenario").addEventListener("change", () => { syncScenario(); syncLoadInputs(); updateHitShow(); markDirty(); });
+  for(const id of ["histLen","newLen","outLen"]){
+    const el = $(id);
+    if(el) el.addEventListener("input", () => { updateHitShow(); markDirty(); });
+  }
+  for(const id of ["freshSessionPct","reqRate","reqUnit","hitInterval","hitIntervalUnit","g25SharePct","totalBwReq","g25CapGB","g25Bw","g4CapTB","g4Bw","dwpd","lifeYr"]){
+    const el = $(id);
+    if(el) el.addEventListener("input", markDirty);
+    if(el && el.tagName === "SELECT") el.addEventListener("change", markDirty);
+  }
+  if($("recoBtn")) $("recoBtn").addEventListener("click", runRecommendation);
+}
+
+if(typeof window !== "undefined" && window.document === document){ init(); }
+</script>
+</body>
+</html>

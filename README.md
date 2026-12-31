@@ -1,8 +1,8 @@
 # kvcalc-v2
 
-大模型推理容量计算器 **v2.01.52** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
+大模型推理容量计算器 **v2.01.53** · 计算节点 + HBM + 现实工作集缓存模型（默认2小时理想工作集，高级可选命中分布） + 分层叠加收益对比 + 并发吞吐模型 + D-only 理论天花板 + 可选推荐目标。
 
-单文件 `index.html`，零依赖、纯前端，双击即可用；同一份文件发布到 GitHub Pages 与 NAS。
+主计算器为单文件 `index.html`（另附可选的 storage-only KV 存储配比计算器 `storage.html`），零依赖、纯前端，双击即可用；同一批文件发布到 GitHub Pages 与 NAS。
 
 **本计算器的范围：** 只计算最大并发请求数（已接收、排队/prefill/decode 的请求）。**不建模在线人数、订阅人数或可卖席位**；如何把请求并发转为在线/订阅人数属于商务策略选择，不在本工具范围内。缓存只保存历史前缀KV：先求理想全命中请求率R85→全量工作集参考时间（默认2小时，可在KV高级调整）理想池C_full=参考时间不重复理想请求数×histLen×kvTok；忙时窗口仅用于忙闲负荷加权/SSD日写入，不参与KV工作集；当前配置总池容量/C_full=容量比例r；按KV命中分布F(r)得到有效历史前缀覆盖，实际命中=有效历史前缀占比×F(r)；有效历史占比=(1-新会话比例)×续会话历史占比；层按容量份额/读回/带宽/慢层约束；不做逐请求LRU复用距离或年龄模型。
 
@@ -257,6 +257,7 @@ node tests/kvcalc.test.js                 # 140 项单元测试；自动多进�
 KV_TEST_JOBS=1 node tests/kvcalc.test.js  # 串行单进程（原行为，用于对照/调试）
 KV_TEST_JOBS=8 node tests/kvcalc.test.js  # 覆盖并发进程数（默认取 CPU 核数与 6 的较小值）
 node --test tests/kvcalc.test.js          # node:test 标准入口（单文件内串行，不自动分派）
+node --test tests/storage.test.js         # storage-only KV 存储配比计算器测试
 node tests/sweep.js                       # 参数扫描，报告写入 tests/sweep-report.txt
 ```
 
@@ -856,3 +857,23 @@ KV持久化存储“设备台数”输入旁新增“推荐”按钮：
   - `active` 仍为 3.831985315B（不含 ngram 表），`activePrefill=2.814866595B`，每 token 激活权重与 decode roofline 不因 ngram 表变化；每 token 的 ngram 查表（16 head × 128 维 × BF16 ≈ 4 KB/token 主机读）未单独计入带宽/延迟模型（相对 7.66GB/token 的激活权重读取可忽略，SGLang 异步预取掩盖 PCIe 延迟）。
   - UI：“模型权重总量（GPU 驻留）”显示扣除后的 GPU 权重，并新增“n-gram / PLE 表（主机内存）”行显示 40.96GB；每 token 激活权重标注不含 ngram 表；模型提示显示 GPU 常驻权重 36.34B / 主机 ngram 表 20.48B。
 - 使用前提：本工具按 SGLang CUDA BF16 默认（`--ple-offload-embedding`）假设 ngram 表在主机内存、不计 GPU 显存；若加 `--no-ple-offload-embedding`（或 NPU 等平台行为不同），需把该表加回 GPU 权重。工具未建模主机 RAM 容量约束；SGLang 文档提示 BF16 约需 38GiB 以上主机内存。
+
+
+## 新增 storage-only KV 存储配比计算器（v1.00，主页面 v2.01.53）
+
+- 新页面：`storage.html`（发布副本 `kvcalc-storage.html`），独立于计算容量主页面；主页面页头加入“存储配比 ↗”入口。它**只计算 KV 存储容量与读写带宽，不包含 GPU、GPU 互联、RDMA 网络、TP/PP/PD、TTFT/decode SLA**；原由计算模型推导的请求完成速率改为用户输入。
+- 输入：
+  - 模型：模型选择、权重量化精度（仅参考，不影响 KV）、KV 量化精度；单 token KV 由 `kvProfile` 给出（KV + indexer）。
+  - 负载：负载场景、历史前缀 tok、每请求新增前缀 tok、输出长度 tok、历史前缀占比（只读）、新会话比例 %；新增请求完成速率（平均，单位可选每分钟/每小时，默认每小时）。
+  - KV 存储：期望历史 KV 命中时间间隔（单位可选分钟/小时/天，默认小时）、G2.5 热数据容量占比 %（默认 20%，G3.5 承担剩余比例）、总带宽需求 GB/s（读+写合计；0=按流量自动，采用 `max(输入, 流量计算)`）；G2.5 单节点容量 GB / 单节点带宽 GB/s；G3.5 单设备容量 TB / 单设备带宽 GB/s（有效 80%）/ DWPD / 目标写入寿命年。已移除 HBM（G1）前缀缓存、G2 主机内存层、忙时/闲时时段输入、设备台数手填和节点存储链路输入。
+  - 所有输入区之外有一个大按钮“推荐配比”；点击后生成右侧结果。输入修改后提示“参数已修改，请再次点击推荐配比”。
+- 计算口径（页面“口径与假设”同文）：
+  - 新会话比例 p：有效历史 tokens = histLen×(1−p)；新增前缀 tokens = newLen + histLen×p；新增 KV =（新增前缀 + 输出长度）× 单 token KV；历史 KV = 有效历史 × 单 token KV。
+  - 每小时/每日/每周 KV 容量与读写量 = 平均请求速率 × 每请求对应 KV × 时间换算（1h/24h/168h）；写带宽 = 每小时写入量÷3600，读带宽 = 每小时读入量÷3600，流量合计 = 读+写。
+  - 所需历史 KV 容量 = 平均请求速率 × 命中时间间隔 × 每请求有效历史 KV；按 G2.5 容量占比同比例分摊容量、读写流量与带宽需求到 G2.5/G3.5（组合配比）。
+  - 推荐台数：G2.5 节点数 = max(⌈G2.5 容量需求/单节点容量⌉, ⌈G2.5 带宽需求/单节点带宽⌉)；G3.5 台数 = max(⌈G3.5 容量需求/单设备容量⌉, ⌈G3.5 带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。写入寿命约束按 DWPD × 5 年额定 TBW 与目标寿命折算；预计寿命 = 工程台数×单台容量×DWPD×5 / G3.5 日写入量。
+  - 读写流量按 G2.5 容量占比同比例分摊；历史 KV 按 100% 命中计（容量按命中时间间隔配置）；未建模副本/冗余、安全余量、功耗和成本；不包含 GPU 计算能力与 SLA 推荐。
+- 输出：单 token KV、每请求历史/新增 KV、每小时/每日/每周历史/新增 KV、读写量、读/写带宽、所需历史 KV 容量、G2.5/G3.5 推荐节点/台数、容量/带宽/寿命约束分解、预计写入寿命和口径说明。
+- 测试：`node --test tests/storage.test.js`（11 项：默认数值、单位换算、新会话、命中间隔、容量/带宽分摊、寿命约束、输入校验、输出渲染、输入项清理、与主页面 `kvProfile` 一致性）。
+- 部署：`kvcalc-storage.html` 发布到 GitHub Pages 根、NAS `/usr/share/nginx/html/`、chenp/big.chenp `/var/www/kvcalc-v2/`、www `/var/www/html/`；主页面新增入口并重新发布。
+- URL：<https://fred-chen.github.io/kvcalc-v2/kvcalc-storage.html> · <http://nas.chenp.net/kvcalc-storage.html> · <https://chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://big.chenp.net/kv-calc-v2/kvcalc-storage.html> · <https://www.chenp.net/kvcalc-storage.html>
