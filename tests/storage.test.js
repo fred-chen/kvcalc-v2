@@ -224,6 +224,13 @@ test('输出渲染：包含全部容量/读写量表、CXL 推荐与开关状态
   for (const s of ['单 token KV', '每请求历史 KV', '每请求新增 KV', '每日历史 KV（读）', '每日新增 KV（写）', '每小时写入量', '每日写入量', '每周写入量', '写带宽', '每小时读入量', '每日读入量', '每周读入量', '读带宽', 'G2.5 CXL 设备', 'G3.5 持久化存储', '推荐配比', 'G2.5 热数据容量占比']) {
     assert.ok(html.includes(s), `输出缺少：${s}`);
   }
+  for (const s of ['业务产出', '存储相关指标', '单 token KV 大小', '每请求 KV 大小', '每小时 KV 容量', '每小时新增 KV 容量', '每小时读写量', '每日读写量', 'SSD 预期寿命']) {
+    assert.ok(html.includes(s), `顶部汇总缺少：${s}`);
+  }
+  assert.ok(!html.includes('STORAGE ONLY'), '不再显示 STORAGE ONLY 字样');
+  assert.ok(html.indexOf('业务产出') < html.indexOf('每小时新增 KV 容量'));
+  assert.ok(html.indexOf('每小时新增 KV 容量') < html.indexOf('存储相关指标'));
+  assert.ok(html.indexOf('存储相关指标') < html.indexOf('SSD 预期寿命'));
   assert.ok(!/undefined|NaN/.test(html), '输出不得出现 undefined/NaN');
   assert.ok(html.includes('推荐 G2.5 CXL 设备台数'));
   assert.ok(html.includes('6 TB'));
@@ -269,6 +276,7 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
   assert.ok(html.includes('https://arxiv.org/html/2608.00101v1'));
   assert.ok(html.includes('https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon'));
   assert.ok(html.includes('$("scenarioHint").hidden = key === "custom"'), '仅预设场景显示提示');
+  assert.ok(!html.includes('其余场景为初始估计'), '红字提示中不再包含“其余场景为初始估计”');
   const hReq = loadStorageCalculator();
   const blank = hReq.compute({ scenario: 'custom', histLen: '', newLen: '', outLen: '' });
   assert.ok(blank.error, '必填项为空时应报错');
@@ -282,7 +290,7 @@ test('负载默认：自定义场景、关联参数为空必填；预设场景�
 
 test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留；无推荐按钮', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
-  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="recoBtn"','id="dirtyNote"'];
+  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"','id="wq"','id="recoBtn"','id="dirtyNote"'];
   for (const f of forbidden) assert.ok(!html.includes(f), `不应包含输入：${f}`);
   for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="totalBwReq"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"']) {
     assert.ok(html.includes(f), `缺少输入：${f}`);
@@ -293,6 +301,9 @@ test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参�
   assert.ok(html.includes('<label>历史 KV 命中时间间隔</label>'), '标签已缩短');
   assert.ok(!html.includes('历史前缀需保留多久'));
   assert.ok(!html.includes('期望历史 KV 命中时间间隔'));
+  assert.ok(!html.includes('权重量化精度'), '已移除权重量化精度输入');
+  assert.ok(!html.includes('仅参考，不影响KV存储'));
+  assert.ok(!html.includes('STORAGE ONLY'));
   assert.ok(!html.includes('<button'), '页面不应再有“推荐配比”按钮');
   assert.ok(html.includes('右侧结果随左侧输入自动更新'));
   assert.ok(html.includes('addEventListener("input", recalc)'), '数字输入应绑定动态重算');
