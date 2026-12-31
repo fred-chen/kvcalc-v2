@@ -8,7 +8,7 @@ const h = loadStorageCalculator();
 const api = h.api;
 const approx = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(a), Math.abs(b)), `${a} vs ${b}`);
 
-test('storage-only 默认：单token/每请求/每日 KV 与读写带宽', () => {
+test('storage-only 默认：KV 容量/读写带宽与 G2.5 CXL 默认配置', () => {
   const r = h.compute();
   assert.ok(!r.error, r.error);
   assert.equal(r.kvTok, 47616, 'GLM-5.3 FP8 KV：44928+2688 B/token');
@@ -30,15 +30,20 @@ test('storage-only 默认：单token/每请求/每日 KV 与读写带宽', () =>
   approx(r.volumes.write.bw, r.volumes.write.hour / 3600 / 1e9);
   approx(r.volumes.bwAuto, r.volumes.read.bw + r.volumes.write.bw);
   assert.equal(r.capacity.historyBytes, 100 * 2 * 117648 * 47616, '2h 命中间隔');
-  // 默认 G2.5 20% / G3.5 80%，1 节点 / 1 台即可满足（容量、带宽与寿命都不超 1 台/节点）
+  // 默认 G2.5 20% / G3.5 80%
   assert.equal(r.g25.capBytes, r.capacity.historyBytes * 0.2);
   assert.equal(r.g35.capBytes, r.capacity.historyBytes * 0.8);
-  // G2.5 是计算节点内内存池：128 台节点均摊，每节点约 1.75 GB；当前 640 GB/节点满足
-  approx(r.g25.memPerNodeGB, r.g25.capBytes / 1e9 / 128);
-  approx(r.g25.bwPerNode, r.g25.bwNeed / 128);
-  assert.equal(r.g25.capOk, true);
-  assert.equal(r.g25.bwOk, true);
-  assert.equal(r.g25.computeNodes, 128);
+  // G2.5 为独立 CXL 设备：默认单台 6 TB、单台带宽 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s
+  assert.equal(r.g25.enabled, true);
+  assert.equal(r.g25.capTB, 6);
+  assert.equal(r.g25.capGB, 6000);
+  assert.equal(r.g25.bwGBs, 1536);
+  assert.equal(r.g25.devices, Math.max(r.g25.capDevices, r.g25.bwDevices));
+  assert.equal(r.g25.capDevices, Math.ceil(r.g25.capBytes / 1e9 / 6000));
+  assert.equal(r.g25.bwDevices, Math.ceil(r.g25.bwNeed / 1536));
+  assert.equal(r.g25.devices, 1);
+  assert.equal(r.g25.actualCapGB, 6000);
+  assert.equal(r.g25.actualBw, 1536);
   assert.equal(r.g35.devices, 1);
   assert.ok(r.g35.projectedLifeYr >= 5);
 });
@@ -51,14 +56,15 @@ test('请求速率单位：每分钟×1 等于每小时×60；命中间隔单位
   assert.equal(minute.volumes.read.hour, hour.volumes.read.hour);
   assert.equal(minute.volumes.write.day, hour.volumes.write.day);
   assert.equal(minute.capacity.historyBytes, hour.capacity.historyBytes);
-  assert.equal(minute.g25.memPerNodeGB, hour.g25.memPerNodeGB);
-  assert.equal(minute.g25.bwPerNode, hour.g25.bwPerNode);
-  assert.equal(minute.g25.capOk, hour.g25.capOk);
+  assert.equal(minute.g25.devices, hour.g25.devices);
+  assert.equal(minute.g25.capBytes, hour.g25.capBytes);
+  assert.equal(minute.g25.bwNeed, hour.g25.bwNeed);
   assert.equal(minute.g35.devices, hour.g35.devices);
   const minuteInterval = h.compute({ hitInterval: 120, hitIntervalUnit: 'minute' });
   const hourInterval = h.compute({ hitInterval: 2, hitIntervalUnit: 'hour' });
   assert.equal(minuteInterval.capacity.historyBytes, hourInterval.capacity.historyBytes);
   assert.equal(minuteInterval.g25.capBytes, hourInterval.g25.capBytes);
+  assert.equal(minuteInterval.g25.devices, hourInterval.g25.devices);
 });
 
 test('新会话比例：有效历史下降，新增前缀含新会话全量；100% 时历史读为 0', () => {
@@ -89,22 +95,23 @@ test('命中时间间隔：容量线性增长，带宽不变；G2.5/G3.5 容量�
   assert.equal(s50.g25.capBytes, s50.capacity.historyBytes * 0.5);
   assert.equal(s50.g35.capBytes, s50.capacity.historyBytes * 0.5);
   const s0 = h.compute({ g25SharePct: 0 });
-  assert.equal(s0.g25.memPerNodeGB, 0);
   assert.equal(s0.g25.capBytes, 0);
   assert.equal(s0.g25.bwNeed, 0);
-  assert.equal(s0.g25.bwPerNode, 0);
+  assert.equal(s0.g25.capDevices, 0);
+  assert.equal(s0.g25.bwDevices, 0);
+  assert.equal(s0.g25.devices, 0);
   assert.ok(s0.g35.devices > 0);
   const s100 = h.compute({ g25SharePct: 100 });
   assert.equal(s100.g35.devices, 0);
   assert.equal(s100.g35.capBytes, 0);
-  assert.ok(s100.g25.memPerNodeGB > 0);
-  // 计算节点台数：总需求不变时，每节点需求与节点数成反比
-  const n64 = h.compute({ computeNodes: 64 });
-  const n128 = h.compute({ computeNodes: 128 });
-  const n256 = h.compute({ computeNodes: 256 });
-  approx(n128.g25.memPerNodeGB, n64.g25.memPerNodeGB / 2);
-  approx(n256.g25.memPerNodeGB, n64.g25.memPerNodeGB / 4);
-  assert.equal(n128.g35.devices, n64.g35.devices, 'G3.5 独立设备台数不受计算节点台数影响');
+  assert.ok(s100.g25.capBytes > 0);
+  assert.ok(s100.g25.devices > 0);
+  // 命中间隔拉长后，G2.5 CXL 设备由容量约束决定台数
+  const longHold = h.compute({ hitInterval: 168 });
+  assert.ok(!longHold.error, longHold.error);
+  assert.equal(longHold.g25.capDevices, 4, '默认 168h 下 G2.5 容量约 18.82 TB，6 TB/台需 4 台');
+  assert.equal(longHold.g25.bwDevices, 1);
+  assert.equal(longHold.g25.devices, 4);
 });
 
 test('总带宽需求：输入作为需求；低于流量计算时取流量值并告警', () => {
@@ -113,33 +120,61 @@ test('总带宽需求：输入作为需求；低于流量计算时取流量值�
   assert.equal(high.volumes.bwUsed, 10);
   assert.equal(high.g25.bwNeed, 2);
   assert.equal(high.g35.bwNeed, 8);
+  assert.equal(high.g25.bwDevices, Math.ceil(2 / 1536));
   assert.ok(high.g35.devices >= Math.ceil(8 / (240 * 0.8)));
   assert.ok(!high.warnings.some(x => x.includes('低于流量')));
   assert.equal(high.g25.bwNeed, 10 * 0.2);
-  approx(high.g25.bwPerNode, 2 / 128);
   const low = h.compute({ totalBwReq: 0.001 });
   approx(low.volumes.bwUsed, autoR.volumes.bwAuto);
   assert.ok(low.warnings.some(x => x.includes('低于流量')));
 });
 
-test('推荐配比：G2.5 按每计算节点内存/带宽校核；G3.5 按容量/带宽/寿命分别取整并取最大', () => {
-  const r = h.compute({ computeNodes: 10, g25SharePct: 30, g25CapGB: 100, g25Bw: 1, g4CapTB: 1, g4Bw: 10, totalBwReq: 2 });
+test('推荐配比：G2.5 CXL 按容量/带宽约束取最大；G3.5 按容量/带宽/寿命取最大', () => {
+  const r = h.compute({ g25SharePct: 30, g25CapTB: 0.1, g25Bw: 1, g4CapTB: 1, g4Bw: 10, totalBwReq: 2 });
   assert.ok(!r.error, r.error);
   assert.equal(r.g25.bwNeed, 0.6);
-  approx(r.g25.memPerNodeGB, r.g25.capBytes / 1e9 / 10);
-  approx(r.g25.bwPerNode, 0.6 / 10);
-  assert.equal(r.g25.capOk, r.g25.memPerNodeGB <= 100);
-  assert.equal(r.g25.bwOk, true);
-  approx(r.g25.availableCapGB, 10 * 100);
+  assert.equal(r.g25.capDevices, Math.ceil(r.g25.capBytes / 1e9 / 100));
+  assert.equal(r.g25.bwDevices, Math.ceil(0.6 / 1));
+  assert.equal(r.g25.devices, Math.max(r.g25.capDevices, r.g25.bwDevices));
+  assert.equal(r.g25.actualCapGB, r.g25.devices * 100);
+  assert.equal(r.g25.actualBw, r.g25.devices * 1);
   const eff = 10 * 0.8;
   assert.equal(r.g35.bwDevices, Math.ceil(1.4 / eff));
   assert.equal(r.g35.capDevices, Math.ceil(r.g35.capBytes / 1e9 / 1000));
   assert.equal(r.g35.devices, Math.max(r.g35.capDevices, r.g35.bwDevices, r.g35.lifeDevices));
-  // 每节点 G2.5 容量不足时给出告警，但仍输出每节点需求
-  const tight = h.compute({ computeNodes: 10, g25SharePct: 30, g25CapGB: 1, g25Bw: 1 });
-  assert.ok(!tight.error, '容量不足不应阻止推荐');
-  assert.equal(tight.g25.capOk, false);
-  assert.ok(tight.warnings.some(x => x.includes('每计算节点内存需求')));
+  // 带宽约束主导的 G2.5 推荐
+  const bwBound = h.compute({ g25SharePct: 100, g25CapTB: 6, g25Bw: 1, totalBwReq: 2.5 });
+  assert.ok(!bwBound.error, bwBound.error);
+  assert.equal(bwBound.g25.bwNeed, 2.5);
+  assert.equal(bwBound.g25.bwDevices, 3);
+  assert.equal(bwBound.g25.capDevices, Math.ceil(bwBound.g25.capBytes / 1e9 / 6000));
+  assert.equal(bwBound.g25.devices, 3);
+  assert.equal(bwBound.g35.devices, 0);
+  assert.ok(bwBound.warnings.some(x => x.includes('带宽约束决定')));
+});
+
+test('包含/不包含 G2.5：关闭后全部容量与带宽由 G3.5 承担', () => {
+  const off = h.compute({ g25On: false });
+  assert.ok(!off.error, off.error);
+  assert.equal(off.g25.enabled, false);
+  assert.equal(off.capacity.share, 0);
+  assert.equal(off.g25.devices, 0);
+  assert.equal(off.g25.capBytes, 0);
+  assert.equal(off.g25.bwNeed, 0);
+  assert.equal(off.g35.capBytes, off.capacity.historyBytes);
+  assert.equal(off.g35.bwNeed, off.volumes.bwUsed);
+  assert.ok(off.g35.devices > 0);
+  assert.ok(off.warnings.some(x => x.includes('未包含 G2.5 CXL 设备')));
+  api.renderResults(off);
+  const html = h.document.getElementById('out').innerHTML;
+  assert.ok(!/undefined|NaN/.test(html), '关闭 G2.5 时输出不得出现 undefined/NaN');
+  assert.ok(html.includes('不包含 G2.5 CXL 设备'));
+  assert.ok(html.includes('st-rec-grid one'));
+  assert.ok(!html.includes('推荐 G2.5 CXL 设备台数'), '关闭时应隐藏 G2.5 推荐卡/表');
+  assert.ok(html.includes('全部容量与带宽需求由 G3.5 承担'));
+  // 关闭时忽略 G2.5 输入是否有效
+  const offInvalid = h.compute({ g25On: false, g25SharePct: 150, g25CapTB: 0, g25Bw: 0 });
+  assert.ok(!offInvalid.error, offInvalid.error);
 });
 
 test('G3.5 写入寿命约束：高写入但低历史容量时由 DWPD 决定台数', () => {
@@ -152,48 +187,46 @@ test('G3.5 写入寿命约束：高写入但低历史容量时由 DWPD 决定台
   assert.ok(r.warnings.some(x => x.includes('写入寿命约束')));
 });
 
-test('输入校验：计算节点台数与 G3.5 设备参数；G2.5 当前配置不足时告警而非报错', () => {
-  assert.match(h.compute({ computeNodes: 0 }).error, /计算节点台数/);
-  assert.match(h.compute({ computeNodes: 128.5 }).error, /计算节点台数/);
+test('输入校验：G2.5 CXL 单台参数与 G3.5 设备参数', () => {
   assert.match(h.compute({ g25SharePct: 50, g4CapTB: 0 }).error, /G3.5 单设备容量/);
   assert.match(h.compute({ g25SharePct: 50, g4Bw: 0 }).error, /G3.5 单设备带宽/);
   assert.match(h.compute({ g25SharePct: 150 }).error, /G2.5 热数据容量占比/);
+  assert.match(h.compute({ g25SharePct: 50, g25CapTB: 0 }).error, /G2.5 单台 CXL 设备容量/);
+  assert.match(h.compute({ g25SharePct: 50, g25Bw: 0 }).error, /G2.5 单台 CXL 设备带宽/);
   assert.match(h.compute({ histLen: -1 }).error, /历史前缀长度/);
   assert.match(h.compute({ freshSessionPct: 101 }).error, /新会话比例/);
-  // G2.5 当前单节点容量/带宽可以为 0（表示尚未配置），但应输出每节点需求并告警
-  const noG25 = h.compute({ g25SharePct: 50, g25CapGB: 0, g25Bw: 0 });
-  assert.ok(!noG25.error, noG25.error);
-  assert.ok(noG25.warnings.some(x => x.includes('每计算节点内存需求')));
-  assert.ok(noG25.warnings.some(x => x.includes('每计算节点带宽需求')));
-  assert.equal(noG25.g25.capOk, false);
-  assert.equal(noG25.g25.bwOk, false);
-  // share=0 时不要求 G2.5 参数；share=100 时不要求 G3.5 参数
-  assert.ok(!h.compute({ g25SharePct: 0, g25CapGB: 0, g25Bw: 0 }).error);
+  // share=0 时不要求 G2.5 CXL 单台参数；share=100 时不要求 G3.5 参数
+  assert.ok(!h.compute({ g25SharePct: 0, g25CapTB: 0, g25Bw: 0 }).error);
   assert.ok(!h.compute({ g25SharePct: 100, g4CapTB: 0, g4Bw: 0, dwpd: 0, lifeYr: 0 }).error);
 });
 
-test('输出渲染：包含全部要求的容量/读写量表与推荐配比，无 undefined/NaN', () => {
+test('输出渲染：包含全部容量/读写量表、CXL 推荐与开关状态，无 undefined/NaN', () => {
   const r = h.compute();
   api.renderResults(r);
   const html = h.document.getElementById('out').innerHTML;
-  for (const s of ['单 token KV', '每请求历史 KV', '每请求新增 KV', '每日历史 KV（读）', '每日新增 KV（写）', '每小时写入量', '每日写入量', '每周写入量', '写带宽', '每小时读入量', '每日读入量', '每周读入量', '读带宽', 'G2.5 RDMA 内存池', 'G3.5 持久化存储', '推荐配比', 'G2.5 热数据容量占比']) {
+  for (const s of ['单 token KV', '每请求历史 KV', '每请求新增 KV', '每日历史 KV（读）', '每日新增 KV（写）', '每小时写入量', '每日写入量', '每周写入量', '写带宽', '每小时读入量', '每日读入量', '每周读入量', '读带宽', 'G2.5 CXL 设备', 'G3.5 持久化存储', '推荐配比', 'G2.5 热数据容量占比']) {
     assert.ok(html.includes(s), `输出缺少：${s}`);
   }
   assert.ok(!/undefined|NaN/.test(html), '输出不得出现 undefined/NaN');
-  assert.ok(html.includes('每计算节点 G2.5 内存需求'));
-  assert.ok(html.includes('计算节点台数'));
-  assert.ok(html.includes('GB/节点'));
-  assert.ok(html.includes('G3.5 持久化存储'));
+  assert.ok(html.includes('推荐 G2.5 CXL 设备台数'));
+  assert.ok(html.includes('6 TB'));
+  assert.ok(html.includes('1,536 GB/s'));
   assert.ok(html.includes('1 台'));
+  assert.ok(!html.includes('每计算节点'));
+  assert.ok(!html.includes('RDMA 内存池'));
+  assert.ok(!html.includes('GB/节点'));
 });
 
-test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2层，保留storage-only输入与大按钮', () => {
+test('页面输入项：去除GPU/并行/SLA/忙闲与HBM/G2主机层；CXL 参数与开关保留', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'storage.html'), 'utf8');
-  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g25On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"'];
+  const forbidden = ['id="gpu"','id="gpuPerNode"','id="nodes"','id="nodesPerDomain"','id="rdmaBW"','id="nvBW"','id="pcieBW"','id="ddrBW"','id="tpForce"','id="ppForce"','id="pdMode"','id="ttftTarget"','id="tpsTarget"','id="busyFrom"','id="busyTo"','id="busyLoad"','id="idleLoad"','id="g1On"','id="g2On"','id="g4On"','id="g2GB"','id="nodeStoreBw"','id="g4N"','id="computeNodes"','id="g25CapGB"'];
   for (const f of forbidden) assert.ok(!html.includes(f), `不应包含输入：${f}`);
-  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="computeNodes"','id="g25SharePct"','id="totalBwReq"','id="g25CapGB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"','id="recoBtn"']) {
+  for (const f of ['id="model"','id="kq"','id="histLen"','id="newLen"','id="outLen"','id="reqRate"','id="reqUnit"','id="freshSessionPct"','id="hitInterval"','id="g25On"','id="g25SharePct"','id="totalBwReq"','id="g25CapTB"','id="g25Bw"','id="g4CapTB"','id="g4Bw"','id="dwpd"','id="lifeYr"','id="recoBtn"']) {
     assert.ok(html.includes(f), `缺少输入：${f}`);
   }
+  assert.ok(html.includes('id="g25CapTB" value="6"'), '默认单台 CXL 容量 6 TB');
+  assert.ok(html.includes('id="g25Bw" value="1536"'), '默认单台 CXL 带宽 1,536 GB/s');
+  assert.ok(html.includes('包含 G2.5 CXL 设备'));
   assert.ok(html.includes('>推荐配比</button>'));
 });
 

@@ -78,6 +78,7 @@
   .kv-settings{display:flex;flex-direction:column;gap:9px}
   .kv-group{display:flex;flex-direction:column;gap:7px}
   .kv-group + .kv-group{border-top:1px solid var(--line);padding-top:9px}
+  .kv-group.off > .kv-subhead,.kv-group.off > .hint{opacity:.45}
   .kv-subhead{font-size:11px;font-weight:700;color:#7b5cd6;letter-spacing:.2px}
   .kv-field-row{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:10px;align-items:center}
   .kv-field-row>label{white-space:normal;line-height:1.35}
@@ -320,7 +321,7 @@
   .panel .row.two label,.panel .row.three label{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.35}
 
   /* ---------- storage-only 输出：独立视觉系统 ----------
-     深墨绿仪表盘（汇总）+ 青绿/琥珀双色推荐卡（G2.5 内存池 / G3.5 持久层）
+     深墨绿仪表盘（汇总）+ 青绿/琥珀双色推荐卡（G2.5 CXL 设备 / G3.5 持久层）
      + 浅青账本式明细面板。刻意不用主计算器 v2 的蓝色白卡语言。 */
   .results{
     --st-ink:#0b2029; --st-ink2:#0c2732; --st-ink-soft:#12333f;
@@ -383,6 +384,8 @@
 
   /* 推荐配比：顶部色条 + 徽标 + 事实格，取代主计算器的左粗边大卡 */
   .st-rec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:16px 20px 6px}
+  .st-rec-grid.one{grid-template-columns:minmax(0,1fr)}
+  .st-rec-grid.one .st-rec-facts{grid-template-columns:repeat(3,minmax(0,1fr))}
   .st-rec{position:relative;border:1px solid var(--st-line);border-radius:14px;padding:15px 16px;
     background:#fff;overflow:hidden;min-width:0}
   .st-rec::before{content:"";position:absolute;left:0;top:0;right:0;height:4px;background:var(--st-teal)}
@@ -412,6 +415,7 @@
     color:#47635f;overflow-wrap:anywhere}
   .st-rec-note{margin-top:6px;font-size:11px;line-height:1.55;color:#8aa19c;overflow-wrap:anywhere}
   @media (max-width:1100px){ .st-rec-grid{grid-template-columns:1fr} }
+  @media (max-width:900px){ .st-rec-grid.one .st-rec-facts{grid-template-columns:repeat(2,minmax(0,1fr))} }
 
   /* 面板内说明、小标题与表格 */
   .st-note{padding:0 20px 16px;font-size:11.5px;line-height:1.65;color:#617d79}
@@ -439,7 +443,7 @@
     <h1>kvcalc-storage</h1>
     <span class="sub">KV 存储配比计算器 · 只算存储容量与带宽，不包含计算节点/并行/SLA</span>
     <a class="navlink" href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">计算容量 v2 ↗</a>
-    <span class="badge" id="ver">v1.02 · 2026-12</span>
+    <span class="badge" id="ver">v1.03 · 2026-12</span>
   </header>
 
   <aside class="panel">
@@ -489,25 +493,26 @@
     </section>
 
     <section class="card b-kv" id="kvCard">
-      <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 / G3.5</span></div>
+      <div class="hd"><div class="no">3</div><h2>KV 存储</h2><span class="tag">G2.5 CXL / G3.5</span></div>
       <div class="bd">
         <div class="row two">
           <div><label>期望历史 KV 命中时间间隔 <span class="q">历史前缀需保留多久</span></label>
             <div class="unit-row"><input type="number" id="hitInterval" value="2" min="0" max="100000" step="0.1">
               <select id="hitIntervalUnit"><option value="minute">分钟</option><option value="hour" selected>小时</option><option value="day">天</option></select></div>
           </div>
-          <div><label>计算节点台数 <span class="q">G2.5 池所在节点</span></label><input type="number" id="computeNodes" value="128" min="1" max="1000000" step="1" autocomplete="off"></div>
-        </div>
-        <div class="row two">
-          <div><label>G2.5 热数据容量占比 <span class="q">%</span></label><input type="number" id="g25SharePct" value="20" min="0" max="100" step="1" autocomplete="off"></div>
           <div><label>总带宽需求 <span class="q">GB/s（读+写合计）</span></label><input type="number" id="totalBwReq" value="0" min="0" max="100000000" step="0.1" autocomplete="off"></div>
         </div>
-        <div class="hint">总带宽需求 0=按本页流量自动计算；实际采用 max(输入, 流量计算)。G2.5 是计算节点内部的内存池，由“计算节点台数”把 G2.5 总容量/带宽需求换算为每节点内存/带宽。</div>
+        <div class="hint">总带宽需求 0=按本页流量自动计算；实际采用 max(输入, 流量计算)。G2.5 与 G3.5 按 G2.5 热数据容量占比分摊容量与带宽需求。</div>
         <div class="kv-settings">
-          <div class="kv-group">
-            <div class="kv-subhead">G2.5 RDMA 内存池（计算节点内，单节点配置）</div>
-            <div class="kv-field-row"><label>当前每节点 G2.5 容量 <span class="q">GB/节点</span></label><input type="number" id="g25CapGB" value="640" min="0" max="1000000" step="1"></div>
-            <div class="kv-field-row"><label>当前每节点 G2.5 带宽 <span class="q">GB/s/节点</span></label><input type="number" id="g25Bw" value="224" min="0" max="100000" step="1"></div>
+          <div class="kv-group" id="g25Group">
+            <label class="chk"><input type="checkbox" id="g25On" checked><span>包含 G2.5 CXL 设备</span></label>
+            <div class="kv-subhead">G2.5 CXL 设备（独立设备，单台配置）</div>
+            <div class="row two">
+              <div><label>单台容量 <span class="q">TB</span></label><input type="number" id="g25CapTB" value="6" min="0" max="1000000" step="0.1"></div>
+              <div><label>单台带宽 <span class="q">GB/s</span></label><input type="number" id="g25Bw" value="1536" min="0" max="100000000" step="0.1"></div>
+            </div>
+            <div class="kv-field-row"><label>G2.5 热数据容量占比 <span class="q">%</span></label><input type="number" id="g25SharePct" value="20" min="0" max="100" step="1" autocomplete="off"></div>
+            <div class="hint">默认单台容量 6 TB；单台带宽按 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销，可手动修改）。</div>
           </div>
           <div class="kv-group">
             <div class="kv-subhead">G3.5 持久化存储（单设备）</div>
@@ -517,7 +522,7 @@
             <div class="kv-field-row"><label>目标写入寿命 <span class="q">年</span></label><input type="number" id="lifeYr" value="5" min="0.1" max="50" step="0.1"></div>
           </div>
         </div>
-        <div class="hint">G2.5 容量占比同时按同一比例分摊容量、读写流量与带宽需求；G3.5 承担剩余部分。G2.5 每节点容量/带宽为当前计算节点可提供的配置，用于校核推荐值是否够用；G3.5 带宽按输入 × 80% 有效折算；SSD 额定写入寿命按 DWPD × 5 年折算；未计副本/冗余/安全余量。</div>
+        <div class="hint">G2.5 CXL 设备独立于计算节点，按 G2.5 热数据容量占比与 G3.5 分摊容量和带宽需求；取消勾选“包含 G2.5 CXL 设备”后，G3.5 承担全部容量与带宽需求。G3.5 带宽按输入 × 80% 有效折算；SSD 额定写入寿命按 DWPD × 5 年折算；未计副本/冗余/安全余量。</div>
       </div>
     </section>
 
@@ -531,7 +536,7 @@
   <main class="results" id="out"></main>
 
   <footer>
-    kvcalc-storage v1.02 · KV 存储配比计算器（G2.5 RDMA 内存池 + G3.5 持久化存储）。
+    kvcalc-storage v1.03 · KV 存储配比计算器（G2.5 CXL 设备 + G3.5 持久化存储）。
     模型 KV 参数取自 HuggingFace 公开 config 与模型卡；存储设备参数由用户输入。与 <a href="https://fred-chen.github.io/kvcalc-v2/" target="_blank" rel="noopener">kvcalc-v2 计算容量计算器</a> 配套使用。
     <div style="margin-top:4px">场景数据来源网站：<a href="https://arxiv.org/html/2612.11778v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2612.11778v1</a>（coding/agent 生产 trace）；AI coding 分位交叉参考 <a href="https://arxiv.org/html/2608.00101v1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">arxiv.org/html/2608.00101v1</a>；百炼 trace 数据 <a href="https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">github.com/alibaba-edu/qwen-bailian-usagetraces-anon</a>（Qwen-Bailian匿名KVCache trace）；其余为初始估计。</div>
   </footer>
@@ -765,11 +770,11 @@ function readCfg(){
     reqUnit: stVal("reqUnit", "hour"),
     hitInterval: stNum(stVal("hitInterval", 2), 2),
     hitIntervalUnit: stVal("hitIntervalUnit", "hour"),
-    computeNodes: stNum(stVal("computeNodes", 128), 128),
+    g25On: $("g25On") ? !!$("g25On").checked : true,
     g25SharePct: stNum(stVal("g25SharePct", 20), 20),
     totalBwReq: stNum(stVal("totalBwReq", 0), 0),
-    g25CapGB: stNum(stVal("g25CapGB", 640), 640),
-    g25Bw: stNum(stVal("g25Bw", 224), 224),
+    g25CapTB: stNum(stVal("g25CapTB", 6), 6),
+    g25Bw: stNum(stVal("g25Bw", 1536), 1536),
     g4CapTB: stNum(stVal("g4CapTB", 384), 384),
     g4Bw: stNum(stVal("g4Bw", 240), 240),
     dwpd: stNum(stVal("dwpd", 1), 1),
@@ -792,16 +797,20 @@ function computeStorage(cfg){
   if(!(cfg.freshSessionPct >= 0 && cfg.freshSessionPct <= 100)) errors.push("新会话比例需在 0–100%");
   if(!(cfg.reqRate >= 0)) errors.push("请求完成速率需≥0");
   if(!(cfg.hitInterval >= 0)) errors.push("期望历史 KV 命中时间间隔需≥0");
-  if(!(cfg.g25SharePct >= 0 && cfg.g25SharePct <= 100)) errors.push("G2.5 热数据容量占比需在 0–100%");
   if(!(cfg.totalBwReq >= 0)) errors.push("总带宽需求需≥0");
   const intervalFactor = ({minute:1/60, hour:1, day:24})[cfg.hitIntervalUnit];
   const rateFactor = cfg.reqUnit === "minute" ? 60 : (cfg.reqUnit === "hour" ? 1 : null);
   if(intervalFactor == null) errors.push("命中时间间隔单位无效");
   if(rateFactor == null) errors.push("请求速率单位无效");
-  if(!(cfg.computeNodes >= 1) || !Number.isInteger(cfg.computeNodes)) errors.push("计算节点台数需为≥1的整数");
-  if(!(cfg.g25CapGB >= 0)) errors.push("当前每节点 G2.5 容量需≥0");
-  if(!(cfg.g25Bw >= 0)) errors.push("当前每节点 G2.5 带宽需≥0");
-  const share = cfg.g25SharePct / 100;
+  const g25On = cfg.g25On !== false;
+  if(g25On && !(cfg.g25SharePct >= 0 && cfg.g25SharePct <= 100)) errors.push("G2.5 热数据容量占比需在 0–100%");
+  if(g25On && !(cfg.g25CapTB >= 0)) errors.push("G2.5 单台 CXL 设备容量需≥0");
+  if(g25On && !(cfg.g25Bw >= 0)) errors.push("G2.5 单台 CXL 设备带宽需≥0");
+  if(g25On && cfg.g25SharePct > 0){
+    if(!(cfg.g25CapTB > 0)) errors.push("G2.5 单台 CXL 设备容量需>0");
+    if(!(cfg.g25Bw > 0)) errors.push("G2.5 单台 CXL 设备带宽需>0");
+  }
+  const share = g25On ? cfg.g25SharePct / 100 : 0;
   if(share < 1){
     if(!(cfg.g4CapTB > 0)) errors.push("G3.5 单设备容量需>0");
     if(!(cfg.g4Bw > 0)) errors.push("G3.5 单设备带宽需>0");
@@ -843,16 +852,15 @@ function computeStorage(cfg){
   const g25BwNeed = bwUsed * share;
   const g35BwNeed = bwUsed * (1 - share);
 
-  const g25CapGB = cfg.g25CapGB >= 0 ? cfg.g25CapGB : 0;
-  const g25Bw = cfg.g25Bw >= 0 ? cfg.g25Bw : 0;
-  const computeNodes = cfg.computeNodes;
-  const g25TotalCapGB = g25CapBytes / 1e9;
-  const g25MemPerNodeGB = (share > 0 && computeNodes > 0) ? g25TotalCapGB / computeNodes : 0;
-  const g25BwPerNode = (share > 0 && computeNodes > 0) ? g25BwNeed / computeNodes : 0;
-  const g25CapOk = g25MemPerNodeGB <= g25CapGB + 1e-9;
-  const g25BwOk = g25BwPerNode <= g25Bw + 1e-9;
-  const g25AvailableCapGB = computeNodes * g25CapGB;
-  const g25AvailableBw = computeNodes * g25Bw;
+  const g25CapGB = cfg.g25CapTB > 0 ? cfg.g25CapTB * 1000 : 0;
+  const g25Bw = cfg.g25Bw > 0 ? cfg.g25Bw : 0;
+  const g25CapDevices = (share > 0 && g25CapBytes > 0 && g25CapGB > 0)
+    ? Math.ceil(g25CapBytes / 1e9 / g25CapGB) : 0;
+  const g25BwDevices = (share > 0 && g25BwNeed > 0 && g25Bw > 0)
+    ? Math.ceil(g25BwNeed / g25Bw) : 0;
+  const g25Devices = Math.max(g25CapDevices, g25BwDevices);
+  const g25ActualCapGB = g25Devices * g25CapGB;
+  const g25ActualBw = g25Devices * g25Bw;
 
   const devCapGB = (share < 1 && cfg.g4CapTB > 0) ? cfg.g4CapTB * 1000 : 0;
   const devEffBw = (share < 1 && cfg.g4Bw > 0) ? cfg.g4Bw * ST_G4_BW_EFF : 0;
@@ -879,9 +887,9 @@ function computeStorage(cfg){
     warnings.push(`G3.5 推荐台数由写入寿命约束决定（寿命需 ${g35LifeDevices} 台，容量需 ${g35CapDevices} 台、带宽需 ${g35BwDevices} 台）。`);
   }
   if(reqPerHour === 0) warnings.push("请求完成速率为 0，按流量规划的容量与带宽需求均为 0；推荐数量为 0。");
-  if(share > 0 && !g25CapOk) warnings.push(`G2.5 每计算节点内存需求 ${fmt(g25MemPerNodeGB, 2)} GB 超过当前每节点容量 ${fmt(g25CapGB, 2)} GB；请将每计算节点 G2.5 内存提高到至少 ${fmt(g25MemPerNodeGB, 2)} GB，或增加计算节点台数。`);
-  if(share > 0 && !g25BwOk) warnings.push(`G2.5 每计算节点带宽需求 ${fmtBw(g25BwPerNode, 2)} 超过当前每节点带宽 ${fmtBw(g25Bw, 2)}；请提高每节点 G2.5 带宽到至少 ${fmtBw(g25BwPerNode, 2)}，或增加计算节点台数。`);
-  if(share === 0) warnings.push("G2.5 容量占比为 0，G2.5 不需配置容量/带宽。");
+  if(!g25On) warnings.push("未包含 G2.5 CXL 设备：G2.5 容量占比按 0% 计，全部容量与带宽需求由 G3.5 承担。");
+  else if(share === 0) warnings.push("G2.5 热数据容量占比为 0%，无需配置 G2.5 CXL 设备。");
+  else if(g25BwDevices > g25CapDevices) warnings.push(`G2.5 CXL 设备台数由带宽约束决定（带宽需 ${g25BwDevices} 台，容量需 ${g25CapDevices} 台）。`);
   if(share === 1) warnings.push("G2.5 容量占比为 100%，G3.5 持久化层不承担容量/流量，不推荐 G3.5 设备。");
 
   return {
@@ -895,8 +903,8 @@ function computeStorage(cfg){
       write: {hour:writeHour, day:writeDay, week:writeWeek, bw:bwWrite},
       bwAuto, bwInput, bwUsed
     },
-    capacity: {historyBytes:historyCapBytes, share, g25Bytes:g25CapBytes, g35Bytes:g35CapBytes},
-    g25: {capBytes:g25CapBytes, bwNeed:g25BwNeed, capGB:g25CapGB, bwGBs:g25Bw, computeNodes, memPerNodeGB:g25MemPerNodeGB, bwPerNode:g25BwPerNode, capOk:g25CapOk, bwOk:g25BwOk, availableCapGB:g25AvailableCapGB, availableBw:g25AvailableBw},
+    capacity: {historyBytes:historyCapBytes, share, g25Enabled:g25On, g25Bytes:g25CapBytes, g35Bytes:g35CapBytes},
+    g25: {enabled:g25On, capBytes:g25CapBytes, bwNeed:g25BwNeed, capTB:cfg.g25CapTB, capGB:g25CapGB, bwGBs:g25Bw, capDevices:g25CapDevices, bwDevices:g25BwDevices, devices:g25Devices, actualCapGB:g25ActualCapGB, actualBw:g25ActualBw},
     g35: {capBytes:g35CapBytes, bwNeed:g35BwNeed, capGB:devCapGB, capTB:cfg.g4CapTB, bwGBs:cfg.g4Bw, effBwGBs:devEffBw, capDevices:g35CapDevices, bwDevices:g35BwDevices, lifeDevices:g35LifeDevices, devices:g35Devices, actualCapGB:g35ActualCapGB, actualBw:g35ActualBw, dailyWriteGB:dailyWriteG35GB, projectedLifeYr:g35ProjectedLife, targetLifeYr:cfg.lifeYr, dwpd:cfg.dwpd, ratedLifeYr:ST_RATED_LIFE_YR},
     warnings
   };
@@ -914,26 +922,27 @@ function renderResults(r){
   const life = isFinite(r.g35.projectedLifeYr) ? `${fmt(r.g35.projectedLifeYr, 1)} 年` : "—（无 G3.5 写入）";
   const warningsHtml = r.warnings.length ? `<div class="alerts">${r.warnings.map(x => `<div class="alert warn" style="margin:10px 0"><div class="h"><span class="x">!</span>提示</div><div style="font-size:12px;line-height:1.6;color:#93370d">${esc(x)}</div></div>`).join("")}</div>` : "";
   const kpi = (label, value, unit, sub) => `<div class="st-kpi"><div class="k">${label}</div><div class="v">${value}${unit ? `<span class="u">${unit}</span>` : ""}</div><div class="s">${sub}</div></div>`;
+  const g25Enabled = !!r.g25.enabled;
   const g25State = pct <= 0
     ? { cls: "ok", txt: "无需配置" }
-    : (r.g25.capOk && r.g25.bwOk
-        ? { cls: "ok", txt: "当前配置满足" }
-        : { cls: "bad", txt: "当前配置不足" });
+    : { cls: "ok", txt: "独立 CXL 设备" };
   const recG25 = `<article class="st-rec pool">
       <div class="st-rec-top">
-        <span class="st-rec-badge">G2.5 RDMA 内存池 · 计算节点内</span>
+        <span class="st-rec-badge">G2.5 CXL 设备 · 独立设备</span>
         <span class="st-rec-state ${g25State.cls}">${g25State.txt}</span>
       </div>
-      <div class="st-rec-label">每计算节点内存需求</div>
-      <div class="st-rec-big"><span class="n">${fmt(r.g25.memPerNodeGB, 2)}</span><span class="u">GB / 计算节点</span></div>
+      <div class="st-rec-label">推荐 G2.5 CXL 设备台数</div>
+      <div class="st-rec-big"><span class="n">${fmt(r.g25.devices, 0)}</span><span class="u">台</span></div>
       <div class="st-rec-facts">
         <div class="st-fact"><div class="k">G2.5 总容量需求（${fmt(pct, 1)}%）</div><div class="v">${bytes(r.g25.capBytes)}</div></div>
-        <div class="st-fact"><div class="k">计算节点台数</div><div class="v">${fmt(c.computeNodes, 0)} 台</div></div>
-        <div class="st-fact"><div class="k">每节点带宽需求</div><div class="v">${fmtBw(r.g25.bwPerNode, 2)}</div></div>
-        <div class="st-fact"><div class="k">当前每节点配置</div><div class="v">${fmt(r.g25.capGB, 0)} GB · ${fmtBw(r.g25.bwGBs, 1)}</div></div>
+        <div class="st-fact"><div class="k">单台 CXL 设备容量</div><div class="v">${fmt(r.g25.capTB, 1)} TB</div></div>
+        <div class="st-fact"><div class="k">G2.5 带宽需求</div><div class="v">${fmtBw(r.g25.bwNeed, 2)}</div></div>
+        <div class="st-fact"><div class="k">单台 CXL 设备带宽</div><div class="v">${fmtBw(r.g25.bwGBs, 1)}</div></div>
+        <div class="st-fact"><div class="k">容量约束</div><div class="v">${fmt(r.g25.capDevices, 0)} 台</div></div>
+        <div class="st-fact"><div class="k">带宽约束</div><div class="v">${fmt(r.g25.bwDevices, 0)} 台</div></div>
       </div>
-      <div class="st-rec-line">当前容量 ${r.g25.capOk ? "满足" : "不足"} · 当前带宽 ${r.g25.bwOk ? "满足" : "不足"} · 当前集群可用 ${bytes(r.g25.availableCapGB * 1e9)} / ${fmtBw(r.g25.availableBw, 1)}</div>
-      <div class="st-rec-note">G2.5 位于计算节点内部，随计算节点台数配置，不单独推荐“存储节点”。</div>
+      <div class="st-rec-line">实配容量 ${bytes(r.g25.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g25.actualBw, 1)}</div>
+      <div class="st-rec-note">台数取容量与带宽约束的最大值；G2.5 CXL 设备独立于计算节点，不依赖计算节点台数。</div>
     </article>`;
   const recG35 = `<article class="st-rec persist">
       <div class="st-rec-top">
@@ -962,7 +971,7 @@ function renderResults(r){
         <h3>KV 存储配比结果</h3>
         <div class="st-chips">
           <span class="st-chip">${esc(m.n)}</span><span class="st-chip">${B_LABEL[c.kq] || c.kq}</span>
-          <span class="st-chip">命中间隔 ${fmt(r.intervalH, 2)} h</span><span class="st-chip">计算节点 ${fmt(c.computeNodes, 0)} 台</span><span class="st-chip">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>
+          <span class="st-chip">命中间隔 ${fmt(r.intervalH, 2)} h</span><span class="st-chip">${g25Enabled ? `G2.5 CXL 设备 ${fmt(r.g25.devices, 0)} 台` : "不包含 G2.5 CXL 设备"}</span>${g25Enabled ? `<span class="st-chip">G2.5 热数据容量占比 ${fmt(pct, 1)}%</span>` : ""}
         </div>
       </div>
       <div class="st-kpis">
@@ -979,33 +988,36 @@ function renderResults(r){
         <span class="st-idx">01 · SIZING</span>
         <h3>推荐配比</h3>
         <div class="st-tags">
-          <span class="st-tag teal">G2.5 ${fmt(r.g25.memPerNodeGB, 2)} GB/节点</span>
+          ${g25Enabled ? `<span class="st-tag teal">G2.5 ${fmt(r.g25.devices, 0)} 台</span>` : `<span class="st-tag">G2.5 未包含</span>`}
           <span class="st-tag amber">G3.5 ${fmt(r.g35.devices, 0)} 台</span>
         </div>
       </div>
-      <div class="st-rec-grid">${recG25}${recG35}</div>
+      <div class="st-rec-grid${g25Enabled ? "" : " one"}">${g25Enabled ? recG25 : ""}${recG35}</div>
       ${warningsHtml}
       <div class="st-note" style="padding-top:12px">
         所需历史 KV 容量：<b>${bytes(r.capacity.historyBytes)}</b> = 请求速率 ${fmt(r.req.perHour, 2)} 次/小时 × 命中间隔 ${fmt(r.intervalH, 2)} h × 每请求历史 KV ${bytes(r.perReq.histBytes)}。<br>
-        G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、每计算节点内存需求 <b>${fmt(r.g25.memPerNodeGB, 2)} GB</b>（总容量 ÷ ${fmt(c.computeNodes, 0)} 台节点）、每节点带宽需求 ${fmtBw(r.g25.bwPerNode, 2)}；当前每节点配置容量 ${fmt(r.g25.capGB, 0)} GB（${r.g25.capOk ? "满足" : "不足"}）、带宽 ${fmtBw(r.g25.bwGBs, 1)}（${r.g25.bwOk ? "满足" : "不足"}）。<br>
+        ${g25Enabled
+          ? `G2.5 热数据容量占比 ${fmt(pct, 1)}%：总容量 ${bytes(r.g25.capBytes)}、带宽需求 ${fmtBw(r.g25.bwNeed, 2)}；单台 CXL 设备 ${fmt(r.g25.capTB, 1)} TB / ${fmtBw(r.g25.bwGBs, 1)}；容量约束 ${fmt(r.g25.capDevices, 0)} 台、带宽约束 ${fmt(r.g25.bwDevices, 0)} 台，推荐 <b>${fmt(r.g25.devices, 0)} 台</b>。`
+          : `未包含 G2.5 CXL 设备：G2.5 容量占比按 0% 计，全部容量与带宽需求由 G3.5 承担（容量 ${bytes(r.capacity.historyBytes)}、带宽 ${fmtBw(w.bwUsed, 2)}）。`}<br>
         G3.5 占 ${fmt(100 - pct, 1)}%：容量 ${bytes(r.g35.capBytes)}、带宽 ${fmtBw(r.g35.bwNeed, 2)}。<br>
         流量计算带宽：读 ${fmtBw(w.read.bw, 2)} + 写 ${fmtBw(w.write.bw, 2)} = <b>${fmtBw(w.bwAuto, 2)}</b>；输入总带宽需求 ${fmtBw(w.bwInput, 2)}；采用 <b>${fmtBw(w.bwUsed, 2)}</b>。<br>
         G3.5 预计写入寿命：<b>${life}</b>（目标 ${fmt(r.g35.targetLifeYr, 1)} 年，DWPD ${fmt(r.g35.dwpd, 2)}，额定 5 年折算）。
       </div>
-      <div class="st-sect">G2.5 RDMA 内存池（随计算节点配置）</div>
+      ${g25Enabled ? `<div class="st-sect">G2.5 CXL 设备（独立设备，按容量 / 带宽推荐）</div>
       <div class="st-table">
         <table class="grid">
           <thead><tr><th>项目</th><th class="num">数值</th><th>说明</th></tr></thead>
           <tbody>
             <tr><td>G2.5 总容量需求</td><td class="num">${bytes(r.g25.capBytes)}</td><td>历史 KV 容量 ${bytes(r.capacity.historyBytes)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
-            <tr><td>计算节点台数</td><td class="num">${fmt(c.computeNodes, 0)} 台</td><td>G2.5 RDMA 内存池位于计算节点内部，随节点配置</td></tr>
-            <tr class="hi"><td><b>每计算节点 G2.5 内存需求</b></td><td class="num"><b>${fmt(r.g25.memPerNodeGB, 2)} GB/节点</b></td><td>总容量需求 ÷ 计算节点台数</td></tr>
-            <tr><td>当前每节点 G2.5 容量</td><td class="num">${fmt(r.g25.capGB, 2)} GB/节点</td><td><span class="${r.g25.capOk ? "ok" : "warn"}">${r.g25.capOk ? "满足" : "不足"}</span>；当前集群合计 ${bytes(r.g25.availableCapGB * 1e9)}</td></tr>
-            <tr><td>每计算节点 G2.5 带宽需求</td><td class="num">${fmtBw(r.g25.bwPerNode, 2)}/节点</td><td>G2.5 带宽需求 ${fmtBw(r.g25.bwNeed, 2)} ÷ 计算节点台数</td></tr>
-            <tr><td>当前每节点 G2.5 带宽</td><td class="num">${fmtBw(r.g25.bwGBs, 2)}/节点</td><td><span class="${r.g25.bwOk ? "ok" : "warn"}">${r.g25.bwOk ? "满足" : "不足"}</span>；当前集群合计 ${fmtBw(r.g25.availableBw, 2)}</td></tr>
+            <tr><td>单台 CXL 设备容量</td><td class="num">${fmt(r.g25.capTB, 1)} TB（${Number(r.g25.capGB).toLocaleString("en-US", {maximumFractionDigits: 0})} GB）</td><td>默认 6 TB/台，可在左侧修改</td></tr>
+            <tr><td>G2.5 总带宽需求</td><td class="num">${fmtBw(r.g25.bwNeed, 2)}</td><td>总带宽需求 ${fmtBw(w.bwUsed, 2)} × G2.5 占比 ${fmt(pct, 1)}%</td></tr>
+            <tr><td>单台 CXL 设备带宽</td><td class="num">${fmtBw(r.g25.bwGBs, 1)}</td><td>默认 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销）</td></tr>
+            <tr><td>容量约束</td><td class="num">${fmt(r.g25.capDevices, 0)} 台</td><td>G2.5 总容量需求 ÷ 单台容量，向上取整</td></tr>
+            <tr><td>带宽约束</td><td class="num">${fmt(r.g25.bwDevices, 0)} 台</td><td>G2.5 总带宽需求 ÷ 单台带宽，向上取整</td></tr>
+            <tr class="hi"><td><b>推荐 G2.5 CXL 设备台数</b></td><td class="num"><b>${fmt(r.g25.devices, 0)} 台</b></td><td>max(容量约束, 带宽约束)；实配容量 ${bytes(r.g25.actualCapGB * 1e9)} · 实配带宽 ${fmtBw(r.g25.actualBw, 1)}</td></tr>
           </tbody>
         </table>
-      </div>
+      </div>` : ""}
       <div class="st-sect">G3.5 持久化存储（独立设备）</div>
       <div class="st-table">
         <table class="grid">
@@ -1018,7 +1030,7 @@ function renderResults(r){
           </tbody>
         </table>
       </div>
-      <div class="st-note" style="padding-top:0">G2.5 每节点容量/带宽为当前计算节点可提供的配置，用于校核推荐值；如不满足，请提高每节点 G2.5 内存/带宽或增加计算节点台数。G3.5 单设备有效带宽 = 输入带宽 × 80%；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
+      <div class="st-note" style="padding-top:0">G2.5 CXL 设备独立于计算节点，台数取容量与带宽约束的最大值；未包含 G2.5 时全部需求由 G3.5 承担。G3.5 单设备有效带宽 = 输入带宽 × 80%；G3.5 台数同时满足容量、带宽与 DWPD 写入寿命约束。</div>
     </div>
 
     <div class="st-panel">
@@ -1074,9 +1086,10 @@ function renderResults(r){
       <div class="st-note" style="padding-top:14px">
         <b>模型：</b>单 token KV = KV + indexer，由当前模型与 KV 量化精度决定；权重量化精度不参与本页计算。混合线性注意力的状态 checkpoint 未计入 KV 字节。<br>
         <b>负载：</b>历史前缀 = 续会话可复用前缀；每请求新增前缀 = 需重算的新增提示词；新会话比例 p：有效历史 = histLen × (1−p)，新增前缀 = newLen + histLen × p。请求完成速率按全天平均计（每小时/每分钟），不建模忙时/闲时；输出长度计入新增 KV。<br>
-        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。该容量按 G2.5 热数据占比分给 G2.5 与 G3.5；读写流量与带宽按同一比例分摊。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
-        <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；流量合计 = 读 + 写。采用总带宽 = max(流量合计, 用户输入总带宽)。<br>
-        <b>设备：</b>G2.5 RDMA 内存池位于计算节点内：每计算节点 G2.5 内存需求 = G2.5 总容量需求 ÷ 计算节点台数；每节点 G2.5 带宽需求 = G2.5 总带宽需求 ÷ 计算节点台数；用当前每节点 G2.5 容量/带宽校核是否满足，不能作为独立“存储节点”增加。G3.5 台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。G3.5 写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。
+        <b>容量：</b>所需历史 KV 容量 = 平均请求速率 × 期望命中时间间隔 × 每请求有效历史 KV（历史前缀工作集口径）。容量与带宽需求按 G2.5 热数据容量占比分给 G2.5 与 G3.5；未包含 G2.5 CXL 设备时 G2.5 占比按 0% 计、全部由 G3.5 承担。新 KV 写入量按流量单独列出，不另乘以命中时间间隔计入容量。<br>
+        <b>带宽：</b>读带宽 = 每小时读入量 ÷ 3600；写带宽 = 每小时写入量 ÷ 3600；流量合计 = 读 + 写。采用总带宽 = max(流量合计, 用户输入总带宽)，再按 G2.5 热数据容量占比分摊到 G2.5 与 G3.5。<br>
+        <b>设备：</b>G2.5 CXL 设备独立于计算节点，不依赖计算节点台数：G2.5 台数 = max(⌈G2.5 容量需求/单台 CXL 容量⌉, ⌈G2.5 带宽需求/单台 CXL 带宽⌉)；未包含 G2.5 时该项为 0。G3.5 台数 = max(⌈容量需求/单设备容量⌉, ⌈带宽需求/(单设备带宽×80%)⌉, 写入寿命约束台数)。G3.5 写入寿命按 DWPD × 5 年额定 TBW 折算，并按目标寿命反推所需台数；未计副本、冗余、安全余量、功耗与成本。<br>
+        <b>默认值：</b>G2.5 CXL 单台容量 6 TB；单台带宽按 12 × PCIe 6.0 x16 单向 128 GB/s = 1,536 GB/s（协议理论值，未扣 Flit/FEC 开销；可手动修改）。
       </div>
     </div>`;
   out.innerHTML = html;
@@ -1091,6 +1104,15 @@ function runRecommendation(){
 function markDirty(){
   if($("dirtyNote")) $("dirtyNote").hidden = false;
 }
+function syncG25Fields(){
+  const onEl = $("g25On");
+  const on = onEl ? !!onEl.checked : true;
+  for(const id of ["g25SharePct","g25CapTB","g25Bw"]){
+    const el = $(id);
+    if(el) el.disabled = !on;
+  }
+  if($("g25Group")) $("g25Group").classList.toggle("off", !on);
+}
 function fillSelects(){
   if($("model")){
     $("model").innerHTML = Object.entries(MODELS).map(([k, v]) => `<option value="${k}">${esc(v.n)}</option>`).join("");
@@ -1104,6 +1126,7 @@ function fillSelects(){
   syncModelKv();
   syncScenario();
   syncLoadInputs();
+  syncG25Fields();
   updateHitShow();
   updateModelHint();
 }
@@ -1119,7 +1142,8 @@ function init(){
     const el = $(id);
     if(el) el.addEventListener("input", () => { updateHitShow(); markDirty(); });
   }
-  for(const id of ["freshSessionPct","reqRate","reqUnit","hitInterval","hitIntervalUnit","computeNodes","g25SharePct","totalBwReq","g25CapGB","g25Bw","g4CapTB","g4Bw","dwpd","lifeYr"]){
+  if($("g25On")) $("g25On").addEventListener("change", () => { syncG25Fields(); markDirty(); });
+  for(const id of ["freshSessionPct","reqRate","reqUnit","hitInterval","hitIntervalUnit","g25SharePct","totalBwReq","g25CapTB","g25Bw","g4CapTB","g4Bw","dwpd","lifeYr"]){
     const el = $(id);
     if(el) el.addEventListener("input", markDirty);
     if(el && el.tagName === "SELECT") el.addEventListener("change", markDirty);

@@ -6,8 +6,8 @@ const DEFAULT_INPUTS = {
   model: 'glm53', wq: 'fp8', kq: 'fp8', scenario: 'coding',
   histLen: 123840, newLen: 5160, outLen: 200, freshSessionPct: 5,
   reqRate: 100, reqUnit: 'hour',
-  hitInterval: 2, hitIntervalUnit: 'hour', computeNodes: 128, g25SharePct: 20, totalBwReq: 0,
-  g25CapGB: 640, g25Bw: 224, g4CapTB: 384, g4Bw: 240, dwpd: 1, lifeYr: 5
+  hitInterval: 2, hitIntervalUnit: 'hour', g25On: true, g25SharePct: 20, totalBwReq: 0,
+  g25CapTB: 6, g25Bw: 1536, g4CapTB: 384, g4Bw: 240, dwpd: 1, lifeYr: 5
 };
 
 function makeElement(id) {
@@ -55,7 +55,12 @@ function loadStorageCalculator(htmlPath = path.join(__dirname, '..', 'storage.ht
     const all = Object.assign({}, DEFAULT_INPUTS, overrides);
     for (const [id, v] of Object.entries(all)) {
       const el = document.getElementById(id);
-      if (el) el.value = String(v);
+      if (!el) continue;
+      if (id === 'g25On') {
+        el.checked = (v === true || v === 'true' || v === 1 || v === '1');
+      } else {
+        el.value = String(v);
+      }
     }
     return all;
   }
